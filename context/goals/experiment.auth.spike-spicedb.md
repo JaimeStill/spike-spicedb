@@ -1,6 +1,6 @@
 # goal · experiment.auth.spike-spicedb
 
-- **State:** building
+- **State:** brief ready
 - **Task:** foundation
 - **Branch:** foundation
 
@@ -59,7 +59,7 @@ Two-way. Nothing is released.
 ## Progress
 
 slices 3/3 committed · standards done (758ae21, c5a7c99) · spec done, 1 gap closed · editor done
-- redirect, brief 1: `mise run scenario` starts with a matrix of each user's permissions
+- redirect, brief 1: `mise run scenario` starts with a matrix of each user's permissions: done (ecd222f, 70ccf13), spec closed
 
 ## Decisions
 
