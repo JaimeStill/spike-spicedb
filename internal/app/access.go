@@ -3,11 +3,13 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	v1 "github.com/authzed/authzed-go/proto/authzed/api/v1"
 	authzed "github.com/authzed/authzed-go/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 
 	"github.com/JaimeStill/spike-spicedb/schema"
 )
@@ -79,6 +81,31 @@ func (a *access) allowed(ctx context.Context, freshness *v1.ZedToken, subject *v
 		return false, err
 	}
 	return response.Permissionship == v1.CheckPermissionResponse_PERMISSIONSHIP_HAS_PERMISSION, nil
+}
+
+func (a *access) allowedAmong(ctx context.Context, freshness *v1.ZedToken, items []*v1.CheckBulkPermissionsRequestItem) (map[question]bool, error) {
+	response, err := a.client.CheckBulkPermissions(ctx, &v1.CheckBulkPermissionsRequest{
+		Consistency: &v1.Consistency{
+			Requirement: &v1.Consistency_AtLeastAsFresh{AtLeastAsFresh: freshness},
+		},
+		Items: items,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(response.Pairs) != len(items) {
+		return nil, fmt.Errorf("%d answers to %d checks", len(response.Pairs), len(items))
+	}
+	granted := make(map[question]bool, len(items))
+	for _, pair := range response.Pairs {
+		if failure := pair.GetError(); failure != nil {
+			return nil, status.ErrorProto(failure)
+		}
+		asked := pair.Request
+		granted[question{asked.Subject.Object.ObjectId, asked.Permission, asked.Resource.ObjectId}] =
+			pair.GetItem().GetPermissionship() == v1.CheckPermissionResponse_PERMISSIONSHIP_HAS_PERMISSION
+	}
+	return granted, nil
 }
 
 func relationship(resource *v1.ObjectReference, relation string, subject *v1.SubjectReference) *v1.Relationship {

@@ -160,6 +160,9 @@ func (s *scenario) run(ctx context.Context) error {
 		return fmt.Errorf("write the relationships: %w", err)
 	}
 	r := report{access: s.access, objects: objects, out: s.out}
+	if err := r.matrix(ctx, written); err != nil {
+		return err
+	}
 	for _, e := range append(expectations, revocation.before) {
 		if err := r.check(ctx, written, e); err != nil {
 			return err

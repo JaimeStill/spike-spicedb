@@ -37,9 +37,10 @@ mise run scenario
 ```
 
 The program in [cmd/scenario](cmd/scenario) creates directories and files through blobfs, writes the
-schema, the tree's relationships, and the grants to SpiceDB, then asks SpiceDB who may do what. Last,
-it revokes one grant and repeats that grant's check. It prints each check's expected and actual
-answer, and exits nonzero if any differ. The tree and the expected answers are in
+schema, the tree's relationships, and the grants to SpiceDB, then asks SpiceDB who may do what. It
+starts with a matrix of each user's permissions on each path, then prints each check's expected and
+actual answer. Last, it revokes one grant, which the matrix still shows, and repeats that grant's
+check. It exits nonzero if any answer differs from the expected one. The tree and the expected answers are in
 [internal/app/scenario.go](internal/app/scenario.go). You can run it again at any time: it gives the
 same result, and finishes a run that was interrupted.
 

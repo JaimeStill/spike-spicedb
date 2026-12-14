@@ -4,8 +4,10 @@
 //     runs the scenario over both, and returns the process's exit code.
 //
 // The scenario writes the tree first, then every relationship in one atomic
-// write, and checks at least as fresh as that write. It then revokes one of
-// the grants, and repeats that grant's check at least as fresh as the revoke.
+// write, and checks at least as fresh as that write: first every permission of
+// every user on every path, printed as a matrix, then the expected answers. It
+// then revokes one of the grants, and repeats that grant's check at least as
+// fresh as the revoke.
 //
 // Each step converges, so a run repeats with the same result and finishes one
 // that was interrupted: blobfs ensures the directories and files, SpiceDB
