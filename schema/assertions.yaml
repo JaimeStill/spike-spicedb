@@ -7,15 +7,23 @@ relationships: |-
   group:engineering#member@user:nora
   group:staff#member@group:engineering#member
   group:staff#member@user:sam
+  group:writers#member@user:wes
+  group:leads#member@user:lena
 
   directory:root#owner@user:olivia
   directory:root#editor@user:eli
   directory:root#viewer@user:vera
   file:handbook#parent@directory:root
   file:handbook#editor@user:finn
+  file:notes#parent@directory:root
+  file:notes#owner@group:leads#member
+  file:notes#editor@group:writers#member
+  file:notes#viewer@group:staff#member
 
   directory:projects#parent@directory:root
   directory:projects#access_parent@directory:root
+  directory:projects#owner@group:leads#member
+  directory:projects#editor@group:writers#member
   directory:projects#viewer@group:staff#member
   file:roadmap#parent@directory:projects
   file:roadmap#viewer@user:finn
@@ -47,6 +55,11 @@ assertions:
     - "directory:projects#view@user:nora"
     - "file:roadmap#view@user:nora"
     - "file:roadmap#view@user:sam"
+    - "directory:projects#edit@user:wes"
+    - "directory:projects#manage@user:lena"
+    - "file:notes#view@user:nora"
+    - "file:notes#edit@user:wes"
+    - "file:notes#manage@user:lena"
 
     - "file:roadmap#granted@user:finn"
     - "file:roadmap#view@user:finn"
@@ -80,6 +93,10 @@ assertions:
     - "directory:root#view@user:nora"
     - "file:handbook#view@user:nora"
     - "file:roadmap#edit@user:nora"
+    - "directory:projects#manage@user:wes"
+    - "file:notes#edit@user:nora"
+    - "file:notes#manage@user:nora"
+    - "file:notes#manage@user:wes"
 
     - "directory:projects#view@user:finn"
     - "file:roadmap#edit@user:finn"
