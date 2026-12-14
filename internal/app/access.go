@@ -44,10 +44,18 @@ func (a *access) close() error {
 }
 
 func (a *access) touch(ctx context.Context, relationships []*v1.Relationship) (*v1.ZedToken, error) {
+	return a.write(ctx, v1.RelationshipUpdate_OPERATION_TOUCH, relationships)
+}
+
+func (a *access) remove(ctx context.Context, relationships []*v1.Relationship) (*v1.ZedToken, error) {
+	return a.write(ctx, v1.RelationshipUpdate_OPERATION_DELETE, relationships)
+}
+
+func (a *access) write(ctx context.Context, operation v1.RelationshipUpdate_Operation, relationships []*v1.Relationship) (*v1.ZedToken, error) {
 	updates := make([]*v1.RelationshipUpdate, len(relationships))
 	for i, r := range relationships {
 		updates[i] = &v1.RelationshipUpdate{
-			Operation:    v1.RelationshipUpdate_OPERATION_TOUCH,
+			Operation:    operation,
 			Relationship: r,
 		}
 	}

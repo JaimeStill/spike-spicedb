@@ -37,11 +37,13 @@ var memberships = []struct {
 	{"staff", members("engineering")},
 }
 
-var grants = []struct {
+type grant struct {
 	path     string
 	relation string
 	subject  *v1.SubjectReference
-}{
+}
+
+var grants = []grant{
 	{"/", "owner", user("olivia")},
 	{"/", "editor", user("eli")},
 	{"/", "viewer", user("vera")},
@@ -72,10 +74,12 @@ func (a answer) String() string {
 	return "refused"
 }
 
-var expectations = []struct {
+type expectation struct {
 	rule   string
 	checks []check
-}{
+}
+
+var expectations = []expectation{
 	{"A reader inherits its access from the directory above", []check{
 		{"vera", "view", "/", allowed},
 		{"vera", "view", "/projects", allowed},
@@ -126,6 +130,20 @@ var expectations = []struct {
 	}},
 }
 
+var revocation = struct {
+	grant  grant
+	before expectation
+	after  expectation
+}{
+	grant: grant{"/projects/roadmap.md", "editor", user("finn")},
+	before: expectation{"Before a file's grant is revoked, its holder is allowed", []check{
+		{"finn", "edit", "/projects/roadmap.md", allowed},
+	}},
+	after: expectation{"After it is revoked, the next check that carries the revoke's token refuses its holder", []check{
+		{"finn", "edit", "/projects/roadmap.md", refused},
+	}},
+}
+
 type scenario struct {
 	tree   *tree
 	access *access
@@ -141,7 +159,20 @@ func (s *scenario) run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("write the relationships: %w", err)
 	}
-	return s.verify(ctx, objects, written)
+	r := report{access: s.access, objects: objects, out: s.out}
+	for _, e := range append(expectations, revocation.before) {
+		if err := r.check(ctx, written, e); err != nil {
+			return err
+		}
+	}
+	revoked, err := s.access.remove(ctx, []*v1.Relationship{revocation.grant.relationship(objects)})
+	if err != nil {
+		return fmt.Errorf("revoke the grant: %w", err)
+	}
+	if err := r.check(ctx, revoked, revocation.after); err != nil {
+		return err
+	}
+	return r.summarize()
 }
 
 func (s *scenario) buildTree(ctx context.Context) (map[string]*v1.ObjectReference, []*v1.Relationship, error) {
@@ -179,37 +210,50 @@ func assignments(objects map[string]*v1.ObjectReference) []*v1.Relationship {
 		assigned = append(assigned, relationship(object("group", m.group), "member", m.subject))
 	}
 	for _, g := range grants {
-		assigned = append(assigned, relationship(objects[g.path], g.relation, g.subject))
+		assigned = append(assigned, g.relationship(objects))
 	}
 	return assigned
 }
 
-func (s *scenario) verify(ctx context.Context, objects map[string]*v1.ObjectReference, freshness *v1.ZedToken) error {
-	checked, mismatched := 0, 0
-	for _, e := range expectations {
-		if _, err := fmt.Fprintln(s.out, e.rule); err != nil {
+func (g grant) relationship(objects map[string]*v1.ObjectReference) *v1.Relationship {
+	return relationship(objects[g.path], g.relation, g.subject)
+}
+
+type report struct {
+	access     *access
+	objects    map[string]*v1.ObjectReference
+	out        io.Writer
+	checked    int
+	mismatched int
+}
+
+func (r *report) check(ctx context.Context, freshness *v1.ZedToken, e expectation) error {
+	if _, err := fmt.Fprintln(r.out, e.rule); err != nil {
+		return err
+	}
+	for _, c := range e.checks {
+		got, err := r.access.allowed(ctx, freshness, user(c.user), c.permission, r.objects[c.path])
+		if err != nil {
+			return fmt.Errorf("check %s %s %s: %w", c.user, c.permission, c.path, err)
+		}
+		actual, result := answer(got), "ok"
+		r.checked++
+		if actual != c.expected {
+			result = "MISMATCH"
+			r.mismatched++
+		}
+		if _, err := fmt.Fprintf(r.out, "  %-8s  %-6s  %-6s  %-29s  expected %s, actual %s\n",
+			result, c.user, c.permission, c.path, c.expected, actual); err != nil {
 			return err
 		}
-		for _, c := range e.checks {
-			got, err := s.access.allowed(ctx, freshness, user(c.user), c.permission, objects[c.path])
-			if err != nil {
-				return fmt.Errorf("check %s %s %s: %w", c.user, c.permission, c.path, err)
-			}
-			actual, result := answer(got), "ok"
-			checked++
-			if actual != c.expected {
-				result = "MISMATCH"
-				mismatched++
-			}
-			if _, err := fmt.Fprintf(s.out, "  %-8s  %-6s  %-6s  %-29s  expected %s, actual %s\n",
-				result, c.user, c.permission, c.path, c.expected, actual); err != nil {
-				return err
-			}
-		}
 	}
-	if mismatched > 0 {
-		return fmt.Errorf("%d of %d checks gave an unexpected answer", mismatched, checked)
+	return nil
+}
+
+func (r *report) summarize() error {
+	if r.mismatched > 0 {
+		return fmt.Errorf("%d of %d checks gave an unexpected answer", r.mismatched, r.checked)
 	}
-	_, err := fmt.Fprintf(s.out, "%d checks, every answer as expected\n", checked)
+	_, err := fmt.Fprintf(r.out, "%d checks, every answer as expected\n", r.checked)
 	return err
 }

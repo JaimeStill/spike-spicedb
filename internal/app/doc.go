@@ -4,11 +4,15 @@
 //     runs the scenario over both, and returns the process's exit code.
 //
 // The scenario writes the tree first, then every relationship in one atomic
-// write, and checks at least as fresh as that write. Each step converges, so
-// a run repeats with the same result and finishes one that was interrupted:
-// blobfs ensures the directories and files, and SpiceDB touches the
-// relationships. A run adds relationships and never removes one it no longer
-// names; `mise run db:reset` starts over.
+// write, and checks at least as fresh as that write. It then revokes one of
+// the grants, and repeats that grant's check at least as fresh as the revoke.
+//
+// Each step converges, so a run repeats with the same result and finishes one
+// that was interrupted: blobfs ensures the directories and files, SpiceDB
+// touches the relationships, which writes the revoked grant again, and
+// deleting a grant that is already gone is no error. A run ends with that
+// grant revoked. It never removes a relationship it no longer names;
+// `mise run db:reset` starts over.
 //
 // Directories and files carry blobfs's ids in SpiceDB. A directory's id is
 // minted when it is first created. A file's is fixed, because blobfs's

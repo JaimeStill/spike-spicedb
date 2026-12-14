@@ -37,13 +37,14 @@ mise run scenario
 ```
 
 The program in [cmd/scenario](cmd/scenario) creates directories and files through blobfs, writes the
-schema, the tree's relationships, and the grants to SpiceDB, then asks SpiceDB who may do what. It
-prints each check's expected and actual answer, and exits nonzero if any differ. The tree and the
-expected answers are in [internal/app/scenario.go](internal/app/scenario.go). You can run it again at
-any time: it gives the same result, and finishes a run that was interrupted.
+schema, the tree's relationships, and the grants to SpiceDB, then asks SpiceDB who may do what. Last,
+it revokes one grant and repeats that grant's check. It prints each check's expected and actual
+answer, and exits nonzero if any differ. The tree and the expected answers are in
+[internal/app/scenario.go](internal/app/scenario.go). You can run it again at any time: it gives the
+same result, and finishes a run that was interrupted.
 
 If you remove a grant or change the tree in that file, run `mise run db:reset` and `mise run db:up`
-first, because the program never deletes what an earlier run wrote.
+first, because the program deletes the one grant it revokes and nothing else.
 
 ## Run the check
 
