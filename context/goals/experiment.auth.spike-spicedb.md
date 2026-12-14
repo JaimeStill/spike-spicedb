@@ -58,7 +58,7 @@ Two-way. Nothing is released.
 
 ## Progress
 
-slices 3/3 committed · standards done (758ae21, c5a7c99) · spec — · editor —
+slices 3/3 committed · standards done (758ae21, c5a7c99) · spec done, 1 gap closed · editor —
 
 ## Decisions
 

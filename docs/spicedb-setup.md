@@ -59,8 +59,8 @@ what running it on PostgreSQL 19.0 showed. Each entry is marked:
 - **Observed:** the same lag can hide a new grant. With grants written and checked back to back,
   `minimize_latency` refused 9 of 10 right after the write. After 6 seconds with no checks, it
   refused none of 9.
-- So whether `minimize_latency` sees a write depends on what was checked moments before. Only the
-  token was right every time.
+- **Observed:** in these runs, `minimize_latency` missed a write only when another check had run
+  moments before. That isn't a guarantee: only the token was right every time.
 
 ## Errors a provider must tell apart
 
