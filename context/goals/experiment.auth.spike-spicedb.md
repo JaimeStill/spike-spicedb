@@ -1,8 +1,8 @@
 # goal · experiment.auth.spike-spicedb
 
-- **State:** idle
-- **Task:** none
-- **Branch:** none
+- **State:** building
+- **Task:** foundation
+- **Branch:** foundation
 
 ## Tasks
 
@@ -55,6 +55,10 @@ its documentation.
 **Door**
 
 Two-way. Nothing is released.
+
+## Progress
+
+slices 0/3 committed · standards — · spec — · editor —
 
 ## Decisions
 
