@@ -1,4 +1,4 @@
-# The tools the check and currency run, and their tasks.
+# The tools the tasks run, the module list the check and currency share, and the tasks.
 min_version = "2026.10.4"
 
 [settings]
@@ -12,12 +12,15 @@ go = "1.27.5"
 golangci-lint = "2.16.0"
 jq = "1.8.2"
 
+[env]
+GO_MODULES = "."
+
 [tasks.check]
-description = "Validate the SpiceDB schema against its assertions, then run lint-context and lint-references; needs no running service and writes nothing"
+description = "Validate the SpiceDB schema against its assertions, then build, vet, format, fix, tidy, test, and lint every module in GO_MODULES, then run lint-context and lint-references; needs no running service and writes nothing"
 run = "scripts/check.sh"
 
 [tasks.currency]
-description = "Report every mise.toml pin and every compose Dockerfile's base image behind its latest, exiting nonzero if any or if a scan fails; writes nothing"
+description = "Report every mise.toml pin, every go directive and direct requirement in GO_MODULES, and every compose Dockerfile's base image behind its latest, exiting nonzero if any or if a scan fails; writes nothing"
 run = "scripts/currency.sh"
 quiet = true
 
@@ -32,3 +35,8 @@ run = "docker compose down"
 [tasks."db:reset"]
 description = "Stop the development PostgreSQL and SpiceDB and delete their data"
 run = "docker compose down -v"
+
+[tasks.scenario]
+description = "Build the scenario's tree in the development PostgreSQL on POSTGRES_PORT (default 5446) and its relationships in SpiceDB on SPICEDB_PORT (default 50051), and print each check's expected and actual answer, exiting nonzero on a mismatch; a repeat gives the same result"
+env = { DATABASE_DSN = "postgres://app:app@127.0.0.1:{{ get_env(name='POSTGRES_PORT', default='5446') }}/app?sslmode=disable", SPICEDB_ENDPOINT = "127.0.0.1:{{ get_env(name='SPICEDB_PORT', default='50051') }}", SPICEDB_KEY = "spike-spicedb" }
+run = "go run ./cmd/scenario"

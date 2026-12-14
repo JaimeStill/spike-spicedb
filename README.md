@@ -4,7 +4,8 @@ This spike tests whether [SpiceDB](https://authzed.com/docs/spicedb) can decide 
 system that owns its own data, while that system stays independent of SpiceDB's client and keeps its
 lists exact. [context/README.md](context/README.md) has the question and the evidence it needs.
 
-So far it starts SpiceDB and PostgreSQL, and tests the SpiceDB schema.
+So far it starts SpiceDB and PostgreSQL, tests the SpiceDB schema, and runs a scenario that checks
+who may do what in a tree kept by [blobfs](https://github.com/standards-lab/blobfs).
 
 ## Run the stack
 
@@ -22,21 +23,35 @@ mise run db:up
 | SpiceDB, gRPC without TLS | `127.0.0.1:50051` | `SPICEDB_PORT` | preshared key `spike-spicedb` |
 
 The PostgreSQL server has two databases: `app`, for the service's own tree, and `spicedb`, where
-SpiceDB keeps its schema and relationships. SpiceDB starts with no schema. Write this repository's:
-
-```sh
-zed schema write schema/schema.zed --endpoint 127.0.0.1:50051 --token spike-spicedb --insecure
-```
+SpiceDB keeps its schema and relationships. SpiceDB starts with no schema; the scenario writes it.
 
 `mise run db:down` stops both services and keeps their data. `mise run db:reset` stops them and
 deletes it.
 
-## Test the schema
+## Run the scenario
+
+With the stack running:
+
+```sh
+mise run scenario
+```
+
+The program in [cmd/scenario](cmd/scenario) creates directories and files through blobfs, writes the
+schema, the tree's relationships, and the grants to SpiceDB, then asks SpiceDB who may do what. It
+prints each check's expected and actual answer, and exits nonzero if any differ. The tree and the
+expected answers are in [internal/app/scenario.go](internal/app/scenario.go). You can run it again at
+any time: it gives the same result, and finishes a run that was interrupted.
+
+If you remove a grant or change the tree in that file, run `mise run db:reset` and `mise run db:up`
+first, because the program never deletes what an earlier run wrote.
+
+## Run the check
 
 [schema/schema.zed](schema/schema.zed) defines who may read, edit, and manage each directory and
 file, as [the access model](context/access-model.md) plans.
 [schema/assertions.yaml](schema/assertions.yaml) holds an example tree and the answers the schema
-must give for it, allowed and refused. The check tests them without a running service:
+must give for it, allowed and refused. The check tests them, then builds, tests, and lints the Go
+code. It needs no running service:
 
 ```sh
 mise run check
