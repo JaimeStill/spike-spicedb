@@ -70,7 +70,7 @@ func (t *tree) ensureDirectory(ctx context.Context, parentID, name string) (blob
 
 func (t *tree) ensureFile(ctx context.Context, id, directoryID, name string) (blobfs.File, error) {
 	objects := discardStore{}
-	f, _, err := t.store.EnsureFile(ctx, data.EnsureFileRequest{
+	file, _, err := t.store.EnsureFile(ctx, data.EnsureFileRequest{
 		DB:      t.db,
 		Objects: objects,
 		ID:      id,
@@ -81,7 +81,7 @@ func (t *tree) ensureFile(ctx context.Context, id, directoryID, name string) (bl
 			return t.store.Files.Ensure(ctx, tx, objects, spec, data.CreateOptions{ID: id})
 		},
 	})
-	return f, err
+	return file, err
 }
 
 type discardStore struct{}

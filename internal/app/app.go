@@ -24,18 +24,18 @@ func run(ctx context.Context, stdout io.Writer) (err error) {
 	if err != nil {
 		return err
 	}
-	files, err := openTree(ctx, cfg.databaseDSN)
+	t, err := openTree(ctx, cfg.databaseDSN)
 	if err != nil {
 		return fmt.Errorf("open the tree: %w", err)
 	}
-	defer func() { err = errors.Join(err, files.close()) }()
-	authority, err := openAccess(ctx, cfg.spicedbEndpoint, cfg.spicedbKey)
+	defer func() { err = errors.Join(err, t.close()) }()
+	a, err := openAccess(ctx, cfg.spicedbEndpoint, cfg.spicedbKey)
 	if err != nil {
 		return fmt.Errorf("open the access authority: %w", err)
 	}
-	defer func() { err = errors.Join(err, authority.close()) }()
+	defer func() { err = errors.Join(err, a.close()) }()
 
-	s := scenario{tree: files, access: authority, out: stdout}
+	s := scenario{tree: t, access: a, out: stdout}
 	return s.run(ctx)
 }
 
@@ -48,14 +48,17 @@ type config struct {
 func loadConfig() (config, error) {
 	var cfg config
 	var errs []error
-	for name, value := range map[string]*string{
-		"DATABASE_DSN":     &cfg.databaseDSN,
-		"SPICEDB_ENDPOINT": &cfg.spicedbEndpoint,
-		"SPICEDB_KEY":      &cfg.spicedbKey,
+	for _, v := range []struct {
+		name  string
+		value *string
+	}{
+		{"DATABASE_DSN", &cfg.databaseDSN},
+		{"SPICEDB_ENDPOINT", &cfg.spicedbEndpoint},
+		{"SPICEDB_KEY", &cfg.spicedbKey},
 	} {
-		*value = os.Getenv(name)
-		if *value == "" {
-			errs = append(errs, fmt.Errorf("%s is not set; run through `mise run scenario`", name))
+		*v.value = os.Getenv(v.name)
+		if *v.value == "" {
+			errs = append(errs, fmt.Errorf("%s is not set; run through `mise run scenario`", v.name))
 		}
 	}
 	return cfg, errors.Join(errs...)
