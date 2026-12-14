@@ -1,10 +1,10 @@
 # SpiceDB: limits and setup findings
 
-What SpiceDB v1.57.2 allows in an object ID and a write, what a check returns around a write, and
-what running it on PostgreSQL 19.0 showed. Each entry is marked:
+This page records what SpiceDB v1.57.2 allows in an object ID and a write, what a check returns
+around a write, and what running SpiceDB on PostgreSQL 19.0 showed. Each entry is marked:
 
 - **Documented**: SpiceDB's documentation or source says so, at the link.
-- **Observed**: this stack did it on 2026-12-14, with what was run.
+- **Observed**: this stack did it on 2026-12-14.
 
 ## Object IDs
 
@@ -26,8 +26,9 @@ what running it on PostgreSQL 19.0 showed. Each entry is marked:
 | Updates | 1,000 | `--write-relationships-max-updates-per-call` |
 | Preconditions | 1,000 | `--update-relationships-max-preconditions-per-call` |
 
-- **Documented:** both defaults and flags ([serve.go][serve]). The precondition limit also covers
-  `DeleteRelationships`. `ImportBulkRelationships` has no such cap ([bulk operations][bulk]).
+- **Documented:** the source sets both defaults and flags ([serve.go][serve]). The precondition
+  limit also covers `DeleteRelationships`. `ImportBulkRelationships` has no such cap ([bulk
+  operations][bulk]).
 - **Observed:** 1,000 updates succeeded and 1,001 failed with `InvalidArgument`: `too many updates
   (1001) for WriteRelationships call (maximum: 1000)`. 1,000 preconditions succeeded and 1,001
   failed with `InvalidArgument`.
@@ -42,8 +43,8 @@ what running it on PostgreSQL 19.0 showed. Each entry is marked:
   `access_parent` refused the reader.
 - **Observed:** what a missed write does depends on its direction. A directory with no
   `access_parent` refuses the readers above it, so a missed addition gives too little access. A
-  missed delete gives too much: the directory above stays open, and with the revoke's delete left
-  out of the scenario, the grant still worked.
+  missed delete gives too much: the directory being restricted stays open to them, and when the
+  scenario ran without the revoke's delete, the grant still worked.
 - **Observed:** deleting a relationship that is already gone succeeds, so a delete can be retried.
 
 ## Freshness
@@ -62,15 +63,15 @@ what running it on PostgreSQL 19.0 showed. Each entry is marked:
 - **Observed:** in these runs, `minimize_latency` missed a write only when another check had run
   moments before. That isn't a guarantee: only the token was right every time.
 
-## Errors a provider must tell apart
+## Errors and refused checks
 
 - **Observed:** a check on a mistyped user ID or resource ID is refused with no error. An unknown
   object type or permission fails with `FailedPrecondition`.
 - **Observed:** a wrong preshared key fails with `PermissionDenied`, not `Unauthenticated`. It is a
-  broken configuration, never a refused check, which is a successful response. **Documented:** only a
-  missing or malformed key gives `Unauthenticated` ([presharedkey.go][psk]).
+  broken configuration, not a refused check: a refused check is a successful response.
+  **Documented:** only a missing or malformed key gives `Unauthenticated` ([presharedkey.go][psk]).
 
-## Running it on PostgreSQL
+## Running SpiceDB in this stack
 
 - **Documented:** the source names PostgreSQL 14 as the minimum and 18 as the latest tested
   ([version.go][version]), and the documentation asks for 15 or newer for the best performance
@@ -83,11 +84,12 @@ what running it on PostgreSQL 19.0 showed. Each entry is marked:
 - **Observed:** SpiceDB holds 30 connections while idle, of PostgreSQL's default 100. Its
   configuration log shows why: a pool of 20 for reads and one of 10 for writes, each with its
   minimum equal to its maximum.
-- **Observed:** it writes while idle: the revision heartbeat added 2 transactions in 13 seconds. Its
-  log gives a 5-second interval. **Documented:** `--enable-revision-heartbeat` turns it off
-  ([serve.go][serve]).
-- **Observed:** with no container limit, it set its Go memory limit to 27.7 GiB on a 30.8 GiB host.
-- **Documented:** telemetry goes to `telemetry.authzed.com` every hour unless
+- **Observed:** SpiceDB writes while idle: the revision heartbeat added 2 transactions in 13
+  seconds. Its log gives a 5-second interval. **Documented:** it is on by default, and
+  `--enable-revision-heartbeat=false` turns it off ([serve.go][serve]).
+- **Observed:** with no container limit, SpiceDB set its Go memory limit to 27.7 GiB on a 30.8 GiB
+  host.
+- **Documented:** SpiceDB sends telemetry to `telemetry.authzed.com` every hour unless
   `--telemetry-endpoint=""` ([reporter.go][telemetry]). This stack turns it off.
 - **Observed:** `serve` and `datastore migrate` each look up the latest release at start.
   **Documented:** `--skip-release-check` stops that ([cli.go][releases]).
@@ -101,14 +103,16 @@ what running it on PostgreSQL 19.0 showed. Each entry is marked:
   the file as text.
 - **Documented:** authzed-go v1.11.0 dials `grpc.authzed.com:443` when its endpoint is empty
   ([client.go][client]). The scenario refuses to start without one.
-- **Observed:** adding `grpcutil` at its latest, `v0.0.0-20261112214214-9968d92209a5`, raised the
-  module to `go 1.27.4`, and `go mod tidy` failed on an ambiguous import of
-  `cloud.google.com/go/compute/metadata`. The scenario supplies the preshared key itself.
+- **Observed:** adding authzed's `grpcutil` module at its latest,
+  `v0.0.0-20261112214214-9968d92209a5`, raised this repository's `go` directive to 1.27.4, and
+  `go mod tidy` failed on an ambiguous import of `cloud.google.com/go/compute/metadata`. The
+  scenario supplies the preshared key itself.
 
 ## blobfs beside SpiceDB
 
 - **Observed:** the tree and the relationships share no transaction. A run stopped after writing the
-  tree and before the relationships left a file its reader was refused, and the next run finished it.
+  tree and before the relationships left a file whose reader SpiceDB refused, and the next run
+  finished it.
 - **Documented:** blobfs v0.9.0's `Store.EnsureFile` takes the file's ID from its caller, and its
   `OnComplete` never runs for a file it finds already available ([protocols.go][blobfs]). A retry
   can't rely on that hook to write relationships.

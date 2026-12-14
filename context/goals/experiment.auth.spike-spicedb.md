@@ -1,6 +1,6 @@
 # goal · experiment.auth.spike-spicedb
 
-- **State:** building
+- **State:** brief ready
 - **Task:** foundation
 - **Branch:** foundation
 
@@ -58,11 +58,13 @@ Two-way. Nothing is released.
 
 ## Progress
 
-slices 3/3 committed · standards done (758ae21, c5a7c99) · spec done, 1 gap closed · editor —
+slices 3/3 committed · standards done (758ae21, c5a7c99) · spec done, 1 gap closed · editor done
 
 ## Decisions
 
 - setup: the domain is directories and files on `blobfs`; rejected the units and documents of `spike-access-model`, which carry its model's shape.
 - setup: the libraries start as nested modules of this repository and graduate only once the answer is accepted.
+- foundation: PostgreSQL stays at its latest, 19.0, although 18 is the latest SpiceDB v1.57.2 lists as tested.
+- foundation: there are no Go tests yet; the first integration suite adds its build tag to vet, fix, and lint in `scripts/check.sh`.
 
 ## Pending edits

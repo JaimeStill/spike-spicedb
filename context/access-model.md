@@ -1,7 +1,7 @@
 # The access model
 
-The planned model, settled before any of it ran. The task `access-model` tests it, and
-`docs/ontology.md`, planned there, replaces the parts it proves.
+This is the planned access model. The task `access-model` tests it, and `docs/ontology.md`, planned
+there, replaces the parts it proves.
 
 ## Principles
 
@@ -22,26 +22,25 @@ The planned model, settled before any of it ran. The task `access-model` tests i
 - Anyone else without access gets nothing: it is absent from lists and totals, and opening it is a
   `404`. A name conflict can still reveal it, because `blobfs` keeps names unique in a directory.
 
-The planned schema for a directory:
+[schema/schema.zed](../schema/schema.zed) holds the first version of the schema:
 
-```
-definition directory {
-  relation parent: directory
-  relation access_parent: directory
-  relation owner: user | group#member
-  relation editor: user | group#member
-  relation viewer: user | group#member
+- A directory's `parent` is the directory above it. Its `access_parent` is that same directory when
+  it inherits view and edit, and is absent when it is restricted. Manage always follows `parent`.
+- A file has one link, `parent`, and takes view, edit, and manage through it, because a file can't
+  be restricted.
 
-  permission granted = viewer + editor + owner
-  permission view    = granted + access_parent->view
-  permission edit    = editor + owner + access_parent->edit
-  permission manage  = owner + parent->manage
-}
-```
+A missed addition gives too little access, such as a new directory written without its
+`access_parent`. A missed delete gives too much. Restricting an existing directory deletes its
+`access_parent`, and if that delete is missed, the directory stays open to the readers above
+([observed](../docs/spicedb-setup.md#a-missed-write-can-leave-a-directory-open)). Any missed revoke
+leaves its access in place the same way.
 
-A restricted directory has no `access_parent`, so a missed write gives too little access. Rejected:
-subtracting a `restricted` flag, where a missed write exposes the directory. The fallback, if the
-second relation proves awkward, is a flag that inheriting requires, with `&`.
+**Open question**, for `access-model` to settle with the architect: what handles a missed delete?
+The candidates are the order of the writes and a repair. The fallback below has the same gap if
+restricting a directory deletes its flag.
+
+Rejected: subtracting a `restricted` flag, where a missed addition exposes the directory. The
+fallback, if the second relation proves awkward, is a flag that inheriting requires, with `&`.
 
 ## Lists
 

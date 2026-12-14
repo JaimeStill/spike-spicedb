@@ -4,8 +4,8 @@ This spike tests whether [SpiceDB](https://authzed.com/docs/spicedb) can decide 
 system that owns its own data, while that system stays independent of SpiceDB's client and keeps its
 lists exact. [context/README.md](context/README.md) has the question and the evidence it needs.
 
-So far it starts SpiceDB and PostgreSQL, tests the SpiceDB schema, and runs a scenario that checks
-who may do what in a tree kept by [blobfs](https://github.com/standards-lab/blobfs).
+The repository starts SpiceDB and PostgreSQL, tests the SpiceDB schema, and runs a scenario that
+checks who may do what in a tree kept by [blobfs](https://github.com/standards-lab/blobfs).
 
 ## Run the stack
 
@@ -48,12 +48,14 @@ first, because the program deletes the one grant it revokes and nothing else.
 
 ## Run the check
 
-[schema/schema.zed](schema/schema.zed) defines who may read, edit, and manage each directory and
-file, as [the access model](context/access-model.md) plans.
-[schema/assertions.yaml](schema/assertions.yaml) holds an example tree and the answers the schema
-must give for it, allowed and refused. The check tests them, then builds, tests, and lints the Go
-code. It needs no running service:
+The check tests the SpiceDB schema, builds, vets, and lints the Go code, and lints the repository's
+notes and references. It needs no running service:
 
 ```sh
 mise run check
 ```
+
+[schema/schema.zed](schema/schema.zed) defines who may read, edit, and manage each directory and
+file, as [the access model](context/access-model.md) plans.
+[schema/assertions.yaml](schema/assertions.yaml) holds an example tree and the answers the schema
+must give for it, allowed and refused.
