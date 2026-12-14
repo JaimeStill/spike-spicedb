@@ -1,0 +1,44 @@
+# Repository references: the repositories this spike reads.
+#
+# Each key maps to the canonical remote for one repository. references.local.toml (not
+# committed) maps the same key to its directory on this machine. The keys match the
+# standards-lab references catalog.
+#
+# See STANDARDS.md, "Dependencies and references"
+
+[repos.blobfs]
+remote = "https://github.com/standards-lab/blobfs.git"
+
+[repos.sqlate]
+remote = "https://github.com/standards-lab/sqlate.git"
+
+[repos.go-core]
+remote = "https://github.com/standards-lab/go-core.git"
+
+[repos.go-database]
+remote = "https://github.com/standards-lab/go-database.git"
+
+[repos.go-storage]
+remote = "https://github.com/standards-lab/go-storage.git"
+
+[repos.go-messaging]
+remote = "https://github.com/standards-lab/go-messaging.git"
+
+[repos.go-web-sdk]
+remote = "https://github.com/standards-lab/go-web-sdk.git"
+
+[repos.go-web-sdk-template]
+remote = "https://github.com/standards-lab/go-web-sdk-template.git"
+
+[repos.go-web-service]
+remote = "https://github.com/standards-lab/go-web-service.git"
+
+[repos.architecture]
+remote = "https://github.com/standards-lab/architecture.git"
+
+[repos.org]
+remote = "https://github.com/standards-lab/org.git"
+
+[repos.spike-access-model]
+remote = "https://github.com/JaimeStill/spike-access-model.git"
+archived = true

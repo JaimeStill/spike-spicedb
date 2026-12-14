@@ -1,0 +1,20 @@
+# The tools the check and currency run, and their tasks.
+min_version = "2026.10.4"
+
+[settings]
+task.run_auto_install = false
+
+[tools]
+"github:standards-lab/claude-plugins" = { version = "0.27.0", version_prefix = "marathon/v" }
+go = "1.27.5"
+golangci-lint = "2.16.0"
+jq = "1.8.2"
+
+[tasks.check]
+description = "Run lint-context and lint-references; writes nothing"
+run = "scripts/check.sh"
+
+[tasks.currency]
+description = "Report every mise.toml pin behind its latest, exiting nonzero if any or if a scan fails; writes nothing"
+run = "scripts/currency.sh"
+quiet = true

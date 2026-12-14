@@ -1,0 +1,56 @@
+# spike-spicedb
+
+## Question
+
+Can SpiceDB be the access authority for a system of record, behind a provider boundary, with exact
+lists and no copy of its relationships?
+
+A system of record owns one focused ontology, its data, and the authority over both. Here it is a
+tree of directories and files on `blobfs`. SpiceDB decides who may do what in it, a small service
+proves it, and the service reaches SpiceDB only through preliminary versions of three libraries:
+`go-access`, the common interface; `go-access/spicedb`, its provider; and `go-access/postgres`, the
+reliable writes and the list filter.
+
+## The decision it changes
+
+The authorization half of go-auth: what `go-access` and its sub-modules look like, and whether
+OpenFGA needs a look. The goal it serves is `experiment.auth`'s intake in the standards-lab roadmap,
+and the strategy it tests is `context/auth-strategy.md` in
+[standards-lab/org](https://github.com/standards-lab/org), sections 2, 3, 9, and 10. Its sub-goal is
+`experiment.auth.spike-spicedb`, whose tasks the coordinator's roadmap lists.
+
+A working spike is evidence, not a decision. experiment.auth's intake reads the answer and decides
+what the workspace takes from it. Login, tokens, and group sync belong to spike-identity: here a
+development-only header names the caller, and the spike writes its own users and groups.
+
+## The evidence
+
+Each item's result gets its own page under `docs/`, linked here when it lands.
+
+1. The schema answers every scenario correctly, nested groups and restricted directories included.
+2. Lists match an independent evaluator exactly, with no copy of SpiceDB's relationships.
+3. A failure in either store never leaves access wrong for good.
+4. A revoke applies the next time an item is opened, and the delay in lists is measured.
+5. The service depends on `go-access` alone; only its composition root imports the SpiceDB provider.
+6. The API rules in [the access model](access-model.md#the-api-rules) hold, in code or by a
+   conformance test.
+7. The cost of running one SpiceDB instance per system of record is known.
+
+## The answer
+
+## Capability map
+
+- **stack** (planned): SpiceDB and PostgreSQL for development, and `blobfs`'s tree
+- **schema** (planned): the SpiceDB schema, its assertions, and the [access model](access-model.md)
+  it expresses
+- **lists** (planned): exact pages and totals from the caller's grants and the tree in SQL
+- **go-access** (planned): the interface, its conformance suite, and the `spicedb` and `postgres`
+  sub-modules, each a nested module
+- **service** (planned): the small service over directories and files, built on those libraries
+- **proof** (planned): generated data, the independent evaluator, failures, delay, and operating cost
+
+## Prior art
+
+`references.toml` lists the repositories this spike reads. `spike-access-model`, archived, decided
+access in SQL alone; its scope predicate and data generator may be reused. `go-storage` and
+`go-messaging` are the models for a base module with provider sub-modules.

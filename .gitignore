@@ -1,0 +1,13 @@
+# Untracked: marathon's working files, the per-machine references map, secrets, and build output.
+.claude/plans/
+.agent/state/
+mise.local.toml
+references.local.toml
+bin/
+*.test
+coverage.out
+secrets*.json
+!secrets.example.json
+.env
+.env.*
+*.pem
