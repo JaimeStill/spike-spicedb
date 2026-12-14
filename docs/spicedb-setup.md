@@ -52,11 +52,15 @@ what running it on PostgreSQL 19.0 showed. Each entry is marked:
   reads a recent snapshot and can miss a write. The window is mainly
   `--datastore-revision-quantization-interval`, 5 seconds by default. A check with
   `at_least_as_fresh` and a write's token reflects that write ([read after write][raw]).
-- **Observed:** a grant was written, left for 12 seconds, and revoked, 10 times. Right after the
-  revoke, `minimize_latency` still allowed the check all 10 times, and the check carrying the
-  revoke's token was refused all 10 times.
-- **Observed:** the same lag hides a new grant. Right after the write, `minimize_latency` refused 9
-  of 10 new grants.
+- **Observed:** a grant was written, left for 12 seconds, checked with `minimize_latency`, and
+  revoked, 10 times. Right after the revoke, `minimize_latency` still allowed the check all 10
+  times, and the check carrying the revoke's token was refused all 10 times. Without the check just
+  before the revoke, `minimize_latency` refused all 15 times.
+- **Observed:** the same lag can hide a new grant. With grants written and checked back to back,
+  `minimize_latency` refused 9 of 10 right after the write. After 6 seconds with no checks, it
+  refused none of 9.
+- So whether `minimize_latency` sees a write depends on what was checked moments before. Only the
+  token was right every time.
 
 ## Errors a provider must tell apart
 
