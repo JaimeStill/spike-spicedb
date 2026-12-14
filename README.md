@@ -40,9 +40,9 @@ The program in [cmd/scenario](cmd/scenario) creates directories and files throug
 schema, the tree's relationships, and the grants to SpiceDB, then asks SpiceDB who may do what. It
 starts with a matrix of each user's permissions on each path, then prints each check's expected and
 actual answer. Last, it revokes one grant, which the matrix still shows, and repeats that grant's
-check. It exits nonzero if any answer differs from the expected one. The tree and the expected answers are in
-[internal/app/scenario.go](internal/app/scenario.go). You can run it again at any time: it gives the
-same result, and finishes a run that was interrupted.
+check. It exits nonzero if any answer differs from the expected one. The tree and the expected
+answers are in [internal/app/scenario.go](internal/app/scenario.go). You can run it again at any
+time: it gives the same result, and finishes a run that was interrupted.
 
 If you remove a grant or change the tree in that file, run `mise run db:reset` and `mise run db:up`
 first, because the program deletes the one grant it revokes and nothing else.

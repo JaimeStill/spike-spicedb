@@ -27,7 +27,7 @@ type question struct {
 }
 
 func (r *report) matrix(ctx context.Context, freshness *v1.ZedToken) error {
-	users, paths := checkedUsers(), slices.Sorted(maps.Keys(r.objects))
+	users, paths := namedUsers(), slices.Sorted(maps.Keys(r.objects))
 	var items []*v1.CheckBulkPermissionsRequestItem
 	for _, path := range paths {
 		for _, u := range users {
@@ -66,13 +66,29 @@ func (r *report) matrix(ctx context.Context, freshness *v1.ZedToken) error {
 	return table.Flush()
 }
 
-func checkedUsers() []string {
-	var users []string
+func namedUsers() []string {
+	var named []string
 	for _, e := range expectations {
 		for _, c := range e.checks {
-			if !slices.Contains(users, c.user) {
-				users = append(users, c.user)
-			}
+			named = append(named, c.user)
+		}
+	}
+	var subjects []*v1.SubjectReference
+	for _, m := range memberships {
+		subjects = append(subjects, m.subject)
+	}
+	for _, g := range grants {
+		subjects = append(subjects, g.subject)
+	}
+	for _, s := range subjects {
+		if s.Object.ObjectType == "user" {
+			named = append(named, s.Object.ObjectId)
+		}
+	}
+	var users []string
+	for _, u := range named {
+		if !slices.Contains(users, u) {
+			users = append(users, u)
 		}
 	}
 	return users
