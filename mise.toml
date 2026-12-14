@@ -5,16 +5,30 @@ min_version = "2026.10.4"
 task.run_auto_install = false
 
 [tools]
+"aqua:google/go-containerregistry" = "0.22.1"
+"github:authzed/zed" = "1.2.1"
 "github:standards-lab/claude-plugins" = { version = "0.27.0", version_prefix = "marathon/v" }
 go = "1.27.5"
 golangci-lint = "2.16.0"
 jq = "1.8.2"
 
 [tasks.check]
-description = "Run lint-context and lint-references; writes nothing"
+description = "Validate the SpiceDB schema against its assertions, then run lint-context and lint-references; needs no running service and writes nothing"
 run = "scripts/check.sh"
 
 [tasks.currency]
-description = "Report every mise.toml pin behind its latest, exiting nonzero if any or if a scan fails; writes nothing"
+description = "Report every mise.toml pin and every compose Dockerfile's base image behind its latest, exiting nonzero if any or if a scan fails; writes nothing"
 run = "scripts/currency.sh"
 quiet = true
+
+[tasks."db:up"]
+description = "Build and start the development PostgreSQL on POSTGRES_PORT (default 5446) and SpiceDB on SPICEDB_PORT (default 50051), and wait until both are healthy"
+run = "docker compose up -d --wait --build"
+
+[tasks."db:down"]
+description = "Stop the development PostgreSQL and SpiceDB, keeping their data"
+run = "docker compose down"
+
+[tasks."db:reset"]
+description = "Stop the development PostgreSQL and SpiceDB and delete their data"
+run = "docker compose down -v"

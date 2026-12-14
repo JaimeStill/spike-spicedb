@@ -1,0 +1,33 @@
+// The access model for a tree of directories and files.
+// See context/access-model.md
+
+definition user {}
+
+definition group {
+  relation member: user | group#member
+}
+
+definition directory {
+  relation parent: directory
+  relation access_parent: directory
+  relation owner: user | group#member
+  relation editor: user | group#member
+  relation viewer: user | group#member
+
+  permission granted = viewer + editor + owner
+  permission view = granted + access_parent->view
+  permission edit = editor + owner + access_parent->edit
+  permission manage = owner + parent->manage
+}
+
+definition file {
+  relation parent: directory
+  relation owner: user | group#member
+  relation editor: user | group#member
+  relation viewer: user | group#member
+
+  permission granted = viewer + editor + owner
+  permission view = granted + parent->view
+  permission edit = editor + owner + parent->edit
+  permission manage = owner + parent->manage
+}

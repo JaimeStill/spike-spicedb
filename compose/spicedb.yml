@@ -1,0 +1,21 @@
+# SpiceDB, built from compose/spicedb/Dockerfile: spicedb-migrate brings its datastore to the latest
+# migration and exits, then spicedb serves.
+# See architecture/standards/go-elemental/principles/release-and-ci.md
+services:
+  spicedb-migrate:
+    build:
+      context: spicedb
+      target: migrate
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  spicedb:
+    build:
+      context: spicedb
+      target: serve
+    depends_on:
+      spicedb-migrate:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:${SPICEDB_PORT:-50051}:50051"

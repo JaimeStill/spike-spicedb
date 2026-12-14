@@ -1,0 +1,7 @@
+# The spike's PostgreSQL and the SpiceDB that keeps its data there.
+# See architecture/standards/go-elemental/principles/release-and-ci.md
+name: spike-spicedb
+
+include:
+  - compose/postgres.yml
+  - compose/spicedb.yml
