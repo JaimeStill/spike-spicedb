@@ -26,6 +26,8 @@ development-only header names the caller, and the spike writes its own users and
 ## The evidence
 
 Each item's result gets its own page under `docs/`, linked here when it lands.
+[SpiceDB: limits and setup findings](../docs/spicedb-setup.md) is background for them and answers
+none: it covers missed writes (item 3) and the delay after a revoke (item 4).
 
 1. The schema answers every scenario correctly, nested groups and restricted directories included.
 2. Lists match an independent evaluator exactly, with no copy of SpiceDB's relationships.
@@ -40,9 +42,12 @@ Each item's result gets its own page under `docs/`, linked here when it lands.
 
 ## Capability map
 
-- **stack** (planned): SpiceDB and PostgreSQL for development, and `blobfs`'s tree
-- **schema** (planned): the SpiceDB schema, its assertions, and the [access model](access-model.md)
-  it expresses
+- **stack** (built): [SpiceDB and PostgreSQL](../README.md#run-the-stack) for development, and
+  [a scenario](../README.md#run-the-scenario) over `blobfs`'s tree
+- **first schema** (built): the [SpiceDB schema](../schema/schema.zed) for users, nested groups,
+  directories, and files, and its [assertions](../schema/assertions.yaml)
+- **full schema** (planned): the schema that answers every scenario, and the
+  [access model](access-model.md) it expresses
 - **lists** (planned): exact pages and totals from the caller's grants and the tree in SQL
 - **go-access** (planned): the interface, its conformance suite, and the `spicedb` and `postgres`
   sub-modules, each a nested module

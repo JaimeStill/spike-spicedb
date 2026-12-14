@@ -23,7 +23,8 @@ These pages in the architecture repository apply:
 
 ## The access model
 
-- Permissions add access and never subtract it, so a missed write gives too little access.
+- Permissions add access and never subtract it, so a missed addition gives too little access. A
+  missed delete still gives too much.
 - The schema names relations with nouns, and an arrow points at a permission.
 - Nothing copies SpiceDB's relationships into the service's database.
 

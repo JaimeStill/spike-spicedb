@@ -1,0 +1,13 @@
+# PostgreSQL, built from compose/postgres/Dockerfile, with its data in a named volume.
+# See architecture/standards/go-elemental/principles/release-and-ci.md
+services:
+  postgres:
+    build:
+      context: postgres
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5446}:5432"
+    volumes:
+      - postgres:/var/lib/postgresql
+
+volumes:
+  postgres:

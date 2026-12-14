@@ -1,0 +1,121 @@
+# The answers the schema must give. Under directory:root, projects inherits its access and payroll
+# is restricted: payroll has no access_parent.
+# See context/access-model.md
+schemaFile: "schema.zed"
+
+relationships: |-
+  group:engineering#member@user:nora
+  group:staff#member@group:engineering#member
+  group:staff#member@user:sam
+  group:writers#member@user:wes
+  group:leads#member@user:lena
+
+  directory:root#owner@user:olivia
+  directory:root#editor@user:eli
+  directory:root#viewer@user:vera
+  file:handbook#parent@directory:root
+  file:handbook#editor@user:finn
+  file:notes#parent@directory:root
+  file:notes#owner@group:leads#member
+  file:notes#editor@group:writers#member
+  file:notes#viewer@group:staff#member
+
+  directory:projects#parent@directory:root
+  directory:projects#access_parent@directory:root
+  directory:projects#owner@group:leads#member
+  directory:projects#editor@group:writers#member
+  directory:projects#viewer@group:staff#member
+  file:roadmap#parent@directory:projects
+  file:roadmap#viewer@user:finn
+  file:budget#parent@directory:projects
+  file:budget#owner@user:finn
+
+  directory:payroll#parent@directory:root
+  directory:payroll#owner@user:paula
+  directory:payroll#editor@user:pete
+  directory:payroll#viewer@user:priya
+  file:salaries#parent@directory:payroll
+  directory:payslips#parent@directory:payroll
+  directory:payslips#access_parent@directory:payroll
+  file:december#parent@directory:payslips
+
+assertions:
+  assertTrue:
+    - "directory:root#view@user:vera"
+    - "directory:projects#view@user:vera"
+    - "file:handbook#view@user:vera"
+    - "file:roadmap#view@user:vera"
+    - "file:roadmap#edit@user:eli"
+    - "directory:projects#view@user:olivia"
+    - "directory:projects#edit@user:olivia"
+    - "directory:projects#manage@user:olivia"
+    - "file:roadmap#manage@user:olivia"
+
+    - "directory:projects#granted@user:nora"
+    - "directory:projects#view@user:nora"
+    - "file:roadmap#view@user:nora"
+    - "file:roadmap#view@user:sam"
+    - "directory:projects#edit@user:wes"
+    - "directory:projects#manage@user:lena"
+    - "file:notes#view@user:nora"
+    - "file:notes#edit@user:wes"
+    - "file:notes#manage@user:lena"
+
+    - "file:roadmap#granted@user:finn"
+    - "file:roadmap#view@user:finn"
+    - "file:handbook#view@user:finn"
+    - "file:handbook#edit@user:finn"
+    - "file:budget#view@user:finn"
+    - "file:budget#edit@user:finn"
+    - "file:budget#manage@user:finn"
+
+    - "directory:payroll#view@user:priya"
+    - "directory:payroll#view@user:pete"
+    - "directory:payroll#view@user:paula"
+    - "file:salaries#view@user:priya"
+    - "directory:payslips#view@user:priya"
+    - "file:december#view@user:priya"
+    - "file:december#edit@user:pete"
+    - "file:december#manage@user:paula"
+
+    - "directory:payroll#manage@user:olivia"
+    - "file:salaries#manage@user:olivia"
+    - "directory:payslips#manage@user:olivia"
+    - "file:december#manage@user:olivia"
+  assertFalse:
+    - "directory:projects#granted@user:vera"
+    - "file:roadmap#granted@user:vera"
+    - "directory:projects#edit@user:vera"
+    - "directory:projects#manage@user:vera"
+    - "directory:projects#manage@user:eli"
+    - "file:roadmap#manage@user:eli"
+
+    - "directory:root#view@user:nora"
+    - "file:handbook#view@user:nora"
+    - "file:roadmap#edit@user:nora"
+    - "directory:projects#manage@user:wes"
+    - "file:notes#edit@user:nora"
+    - "file:notes#manage@user:nora"
+    - "file:notes#manage@user:wes"
+
+    - "directory:projects#view@user:finn"
+    - "file:roadmap#edit@user:finn"
+    - "file:handbook#manage@user:finn"
+
+    - "directory:payroll#view@user:vera"
+    - "file:salaries#view@user:vera"
+    - "directory:payslips#view@user:vera"
+    - "file:december#view@user:vera"
+    - "directory:payroll#view@user:nora"
+    - "directory:payroll#edit@user:eli"
+    - "file:salaries#edit@user:eli"
+
+    - "directory:payroll#view@user:olivia"
+    - "directory:payroll#edit@user:olivia"
+    - "file:salaries#view@user:olivia"
+    - "file:salaries#edit@user:olivia"
+    - "file:december#view@user:olivia"
+
+    - "directory:root#view@user:priya"
+    - "directory:root#manage@user:paula"
+    - "directory:payroll#edit@user:priya"

@@ -4,5 +4,59 @@ This spike tests whether [SpiceDB](https://authzed.com/docs/spicedb) can decide 
 system that owns its own data, while that system stays independent of SpiceDB's client and keeps its
 lists exact. [context/README.md](context/README.md) has the question and the evidence it needs.
 
-Nothing runs yet. The first task, `foundation`, starts SpiceDB and PostgreSQL and checks one
-scenario.
+The repository starts SpiceDB and PostgreSQL, tests the SpiceDB schema, and runs a scenario that
+checks who may do what in a tree kept by [blobfs](https://github.com/standards-lab/blobfs).
+
+## Run the stack
+
+You need Docker and [mise](https://mise.jdx.dev), activated in your shell. From the repository's
+root, install the tools, then start PostgreSQL and SpiceDB and wait until both are healthy:
+
+```sh
+mise install
+mise run db:up
+```
+
+| Service | Address | Port variable | Credentials |
+|---|---|---|---|
+| PostgreSQL | `127.0.0.1:5446` | `POSTGRES_PORT` | user `app`, password `app` |
+| SpiceDB, gRPC without TLS | `127.0.0.1:50051` | `SPICEDB_PORT` | preshared key `spike-spicedb` |
+
+The PostgreSQL server has two databases: `app`, for the service's own tree, and `spicedb`, where
+SpiceDB keeps its schema and relationships. SpiceDB starts with no schema; the scenario writes it.
+
+`mise run db:down` stops both services and keeps their data. `mise run db:reset` stops them and
+deletes it.
+
+## Run the scenario
+
+With the stack running:
+
+```sh
+mise run scenario
+```
+
+The program in [cmd/scenario](cmd/scenario) creates directories and files through blobfs, writes the
+schema, the tree's relationships, and the grants to SpiceDB, then asks SpiceDB who may do what. It
+starts with a matrix of each user's permissions on each path, then prints each check's expected and
+actual answer. Last, it revokes one grant, which the matrix still shows, and repeats that grant's
+check. It exits nonzero if any answer differs from the expected one. The tree and the expected
+answers are in [internal/app/scenario.go](internal/app/scenario.go). You can run it again at any
+time: it gives the same result, and finishes a run that was interrupted.
+
+If you remove a grant or change the tree in that file, run `mise run db:reset` and `mise run db:up`
+first, because the program deletes the one grant it revokes and nothing else.
+
+## Run the check
+
+The check tests the SpiceDB schema, builds, vets, and lints the Go code, and lints the repository's
+notes and references. It needs no running service:
+
+```sh
+mise run check
+```
+
+[schema/schema.zed](schema/schema.zed) defines who may read, edit, and manage each directory and
+file, as [the access model](context/access-model.md) plans.
+[schema/assertions.yaml](schema/assertions.yaml) holds an example tree and the answers the schema
+must give for it, allowed and refused.
