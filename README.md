@@ -7,8 +7,10 @@ lists exact. [context/README.md](context/README.md) has the question and the evi
 The repository starts SpiceDB and PostgreSQL, tests the SpiceDB schema, runs a scenario that checks
 who may do what in a tree kept by [blobfs](https://github.com/standards-lab/blobfs), and measures
 the lists on a generated tree. Its code reaches SpiceDB through [go-access](go-access), the common
-interface, and [go-access/spicedb](go-access/spicedb), its SpiceDB provider, each a module of its
-own. [The libraries as designed](docs/libraries.md) records why they are shaped as they are.
+interface, and [go-access/spicedb](go-access/spicedb), its SpiceDB provider. A third library,
+[go-access/postgres](go-access/postgres), applies a change to SpiceDB from PostgreSQL's record; no
+program uses it yet. Each is a module of its own, and
+[the libraries as designed](docs/libraries.md) records why they are shaped as they are.
 
 ## Run the stack
 
@@ -74,7 +76,8 @@ that size. It exits nonzero if one doesn't. A run takes about five minutes;
 
 The check tests the SpiceDB schema, then builds, vets, tests, and lints each Go module, and lints
 the repository's notes and references. It fails on an import of SpiceDB's client outside the
-provider and the integration suite. It needs no running service:
+provider and the integration suite, and on an import of go-messaging in a `go-access` module. It
+needs no running service:
 
 ```sh
 mise run check
@@ -87,8 +90,8 @@ must give for it, allowed and refused.
 
 ## Run the integration suites
 
-Two suites run against a real SpiceDB, on a developer's machine with Docker; there is no CI. They
-need no running stack:
+Three suites run against a real SpiceDB or PostgreSQL, on a developer's machine with Docker; there
+is no CI. They need no running stack:
 
 ```sh
 mise run test:integration
@@ -97,6 +100,11 @@ mise run test:integration
 - The conformance suite, [go-access/accesstest](go-access/accesstest), checks that the SpiceDB
   provider behaves as `go-access` says. The provider's other tests against a real SpiceDB, in
   [go-access/spicedb/test](go-access/spicedb/test), run with it.
+- The reliable writes' suite, [go-access/postgres/test](go-access/postgres/test), applies changes
+  over a real PostgreSQL and a stand-in for SpiceDB that a test can hold or fail. It checks that two
+  applies of one item never overlap, that different items don't wait on each other, what happens
+  when a caller gives up, and that an earlier move applied again leaves the later one in place. Each
+  test creates a database of its own.
 - The integration suite, [integration](integration), checks the schema, the changes, and the lists.
   It checks permissions at 32 directory levels and 10 nested groups, at SpiceDB's depth limit, and
   past it. It checks them again as directories are restricted and moved, grants change, and items,
@@ -104,14 +112,14 @@ mise run test:integration
   depth it measured and how a shallow grant beside a chain too deep answered, which
   [the ontology](docs/ontology.md) records.
 
-The mise task builds and starts a PostgreSQL and SpiceDB for each suite, because writing one suite's
-schema replaces the other's:
+The mise task builds and starts two stacks of PostgreSQL and SpiceDB, because the conformance and
+integration suites each write a schema, and one replaces the other. The reliable writes' suite
+writes none, so it shares the integration suite's stack:
 
 | Suite | Compose project | PostgreSQL port | SpiceDB port |
 |---|---|---|---|
 | conformance | `spike-spicedb-conformance` | 5449, `CONFORMANCE_POSTGRES_PORT` | 50054, `CONFORMANCE_SPICEDB_PORT` |
-| integration | `spike-spicedb-test` | 5447, `INTEGRATION_POSTGRES_PORT` | 50052, `INTEGRATION_SPICEDB_PORT` |
+| reliable writes, then integration | `spike-spicedb-test` | 5447, `INTEGRATION_POSTGRES_PORT` | 50052, `INTEGRATION_SPICEDB_PORT` |
 
-The second suite runs even when the first fails. The task removes both stacks and their data
-whatever the result, and exits nonzero if either suite fails. It never touches the development
-stack.
+Each suite runs even when one before it fails. The task removes both stacks and their data whatever
+the result, and exits nonzero if any suite fails. It never touches the development stack.

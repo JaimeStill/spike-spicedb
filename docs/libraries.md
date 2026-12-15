@@ -2,13 +2,14 @@
 
 This page records the design of the three libraries the service reaches SpiceDB through:
 `go-access`, the common interface, called the standard tier; `go-access/spicedb`, its SpiceDB
-provider; and `go-access/postgres`, the reliable writes and the list filter.
+provider; and `go-access/postgres`, the reliable writes.
 
 `go-access`, its conformance suite, and the SpiceDB provider are built, and the spike's code runs on
-them. The package documentation of [go-access](../go-access/doc.go),
-[accesstest](../go-access/accesstest/doc.go), and [spicedb](../go-access/spicedb/doc.go) lists what
-each exports. `go-access/postgres` is planned: the task `reliable-writes`, which comes before
-`service`, builds it.
+them. `go-access/postgres` applies one change, and no program uses it yet: the task
+`reliable-writes`, which comes before `service`, builds the rest. The package documentation of
+[go-access](../go-access/doc.go), [accesstest](../go-access/accesstest/doc.go),
+[spicedb](../go-access/spicedb/doc.go), and [postgres](../go-access/postgres/doc.go) lists what each
+exports.
 
 Each section states its decisions and the alternatives they reject, and marks its evidence:
 
@@ -118,9 +119,10 @@ This section is the design `reliable-writes` starts from. Neither the outbox nor
 - `go-access` collects a caller's whole id set: [`Authority.Gather`](../go-access/gather.go) follows
   a Resource Search along its cursor, at one fixed limit, and returns each id once. It refuses a set
   past a cap. [Package lists](../internal/lists/doc.go) calls it for every lookup.
-- The plan is for `go-access/postgres` to publish one sqlate pattern that binds an id set as one
-  array parameter.
-- **Open:** one such pattern can't serve the lists, and `reliable-writes` settles what does.
+- `go-access/postgres` publishes no filter. `Authority.Gather` is the half every list shares, and
+  each list's statement names its own id sets.
+- Rejected: one sqlate pattern that binds an id set as one array parameter. It can't serve the
+  lists:
   - **Documented:** a pattern's parameters compile as the including statement's own, and a pattern
     never includes another ([sqlate's concepts][sqlate]). An include can't rename a parameter, and
     registering the pattern under another namespace changes only the include's name. So a statement
@@ -130,6 +132,8 @@ This section is the design `reliable-writes` starts from. Neither the outbox nor
     binds `directories`, `files`, and `owned`.
   - Search's `directories` and `owned` are bound inside [the hierarchy walk][walk], which is itself
     a pattern, so it can't include a published one.
+- Rejected: one pattern that binds several named sets. It would be merged into search's recursive
+  query to save one line.
 - The hierarchy walk, the recursive query over blobfs's `parent_id`, stays the service's. This
   matches `context/auth-strategy.md` §2: the library publishes the universal half, and each service
   builds the containment half over its own hierarchy.
@@ -157,7 +161,9 @@ This section is the design `reliable-writes` starts from. Neither the outbox nor
   program's, which allows 32 open and 32 idle. **Observed:** with database/sql's default of 2 idle,
   loading the tree of [the lists at 100,000 items](lists.md#the-run) opened a connection for each
   write and ran out of local ports at about 80,000 files (commit `a8d76cf`).
-- `go-access/postgres`, which `reliable-writes` builds, will take a sqlate session and open no pool.
+- `go-access/postgres` takes a sqlate session over the caller's pool and opens none
+  ([package postgres](../go-access/postgres/doc.go)). An apply holds one connection from before it
+  waits for the item's lock until its SpiceDB write returns.
 - Rejected: a constant in the package that uses the pool, which no composition root could size.
 
 ## The conformance suite
@@ -215,12 +221,14 @@ This section is the design `reliable-writes` starts from. Neither the outbox nor
 
 - `go-access` is a nested module, `github.com/JaimeStill/spike-spicedb/go-access`, on the standard
   library alone.
-- Each provider is a nested module beneath it. `go-access/spicedb` is built, and only its `go.mod`
-  and the root module's require SpiceDB's client.
+- Each provider is a nested module beneath it. Only `go-access/spicedb`'s `go.mod` and the root
+  module's require SpiceDB's client.
+- `go-access/postgres` is a nested module too, on `go-access` and sqlate. Its `go.mod` also requires
+  go-database and sqlate's PostgreSQL module, which only its tests import.
 - Each module requires its unpublished siblings at `v0.0.0` through a relative `replace`, because
   the check runs with `GOWORK=off`. Go applies only the main module's `replace` directives, so the
-  root module names both siblings itself. STANDARDS.md forbids `replace` only for dependencies
-  outside this repository.
+  root module names each sibling it requires itself. STANDARDS.md forbids `replace` only for
+  dependencies outside this repository.
 - Rejected: nested tags. A tag must be pushed before a provider can build against it, and a released
   tag can't be cut again.
 - The check refuses SpiceDB's client, its API types, and gRPC everywhere but the provider module and
@@ -228,6 +236,8 @@ This section is the design `reliable-writes` starts from. Neither the outbox nor
   answers independently ([.golangci.yml](../.golangci.yml)). It doesn't refuse an import of the
   provider itself. Today only the two composition roots, [internal/app](../internal/app/doc.go) and
   [internal/measure](../internal/measure/doc.go), and the tests import it.
+- The check refuses go-messaging in every `go-access` module, because the composition root wires the
+  outbox and the relay.
 
 [authzen]: https://openid.net/specs/authorization-api-1_0.html
 [best]: https://authzed.com/docs/spicedb/best-practices

@@ -13,7 +13,7 @@ golangci-lint = "2.16.0"
 jq = "1.8.2"
 
 [env]
-GO_MODULES = ". go-access go-access/spicedb"
+GO_MODULES = ". go-access go-access/postgres go-access/spicedb"
 
 [tasks.check]
 description = "Validate the SpiceDB schema against its assertions, then build, vet, format, fix, tidy, test, and lint every module in GO_MODULES, then run lint-context and lint-references; needs no running service and writes nothing"
@@ -42,7 +42,7 @@ env = { SPIKE_DATABASE_HOST = "127.0.0.1", SPIKE_DATABASE_PORT = "{{ get_env(nam
 run = "go run ./cmd/scenario"
 
 [tasks."test:integration"]
-description = "Run two suites, each on a PostgreSQL and SpiceDB of its own that it builds and starts: the conformance suite with the SpiceDB provider's other tests, as compose project spike-spicedb-conformance on CONFORMANCE_POSTGRES_PORT (default 5449) and CONFORMANCE_SPICEDB_PORT (default 50054), then the integration suite, as spike-spicedb-test on INTEGRATION_POSTGRES_PORT (default 5447) and INTEGRATION_SPICEDB_PORT (default 50052), even when the first fails; then remove both stacks and their data whatever the result, exiting nonzero if either suite fails; never touches the development stack"
+description = "Run three suites on two stacks of PostgreSQL and SpiceDB that it builds and starts: the conformance suite with the SpiceDB provider's other tests, as compose project spike-spicedb-conformance on CONFORMANCE_POSTGRES_PORT (default 5449) and CONFORMANCE_SPICEDB_PORT (default 50054), then go-access/postgres's tests and the integration suite, both as spike-spicedb-test on INTEGRATION_POSTGRES_PORT (default 5447) and INTEGRATION_SPICEDB_PORT (default 50052), each even when one before it fails; then remove both stacks and their data whatever the result, exiting nonzero if any suite fails; never touches the development stack"
 run = "scripts/integration.sh"
 
 [tasks.measure]

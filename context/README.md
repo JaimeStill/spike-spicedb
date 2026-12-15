@@ -9,7 +9,7 @@ A system of record owns one focused ontology, its data, and the authority over b
 tree of directories and files on `blobfs`. SpiceDB decides who may do what in it, a small service
 proves it, and the service reaches SpiceDB only through preliminary versions of three libraries:
 `go-access`, the common interface; `go-access/spicedb`, its provider; and `go-access/postgres`, the
-reliable writes and the list filter.
+reliable writes.
 
 ## The decision it changes
 
@@ -60,7 +60,7 @@ open gaps.
   [conformance suite](../go-access/accesstest/doc.go)
 - **go-access/spicedb** (built): the [SpiceDB provider](../go-access/spicedb/doc.go), which passes
   the suite and which the spike's code runs on
-- **go-access/postgres** (planned): the reliable writes and the list filter, as
+- **go-access/postgres** (planned): the reliable writes, as
   [the libraries as designed](../docs/libraries.md) records
 - **service** (planned): the small service over directories and files, built on those libraries
 - **proof** (planned): the independent evaluator, the 1M-item run, failures, delay, and operating
