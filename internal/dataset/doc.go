@@ -8,9 +8,10 @@
 //     Subject, and the named readers, each a Reader.
 //   - Relations names the grant relations, and MaxDepth the deepest a
 //     directory may sit.
-//   - Dataset.Load writes it through a tree.Service and an access.Service,
-//     configured by LoadOptions, and returns Loaded, the ids blobfs gave
-//     its directories and the freshness of its relationships.
+//   - Dataset.Load writes it through a tree.Service and an Importer, the
+//     access engine's bulk import, configured by LoadOptions, and returns
+//     Loaded, the ids blobfs gave its directories and the Imported outcome
+//     of its relationships.
 //
 // The same seed and Options give the same Dataset: the same shape, names,
 // restricted directories, users, groups, and grants. File, user, and group

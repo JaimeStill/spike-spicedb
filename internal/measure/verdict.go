@@ -11,10 +11,9 @@ import (
 	"strings"
 	"sync"
 
-	v1 "github.com/authzed/authzed-go/proto/authzed/api/v1"
 	"github.com/standards-lab/blobfs"
 
-	"github.com/JaimeStill/spike-spicedb/internal/access"
+	access "github.com/JaimeStill/spike-spicedb/go-access"
 	"github.com/JaimeStill/spike-spicedb/internal/dataset"
 	"github.com/JaimeStill/spike-spicedb/internal/lists"
 )
@@ -63,7 +62,7 @@ func (s *session) verdict(ctx context.Context) (verdict, error) {
 	_, _ = fmt.Fprintln(s.progress, "measure: the verdict's checks")
 	most := slices.MaxFunc(s.data.Readers, func(a, b dataset.Reader) int { return cmp.Compare(a.Grants, b.Grants) })
 	v := verdict{most: plural(most.Grants, "grant", "grants"), grants: most.Grants}
-	found, err := s.lookUp(ctx, s.loaded.Token, most.User, "granted")
+	found, err := s.lookUp(ctx, access.AtLeast(s.loaded.Token), most.User, "granted")
 	if err != nil {
 		v.lookupErr = err
 	}
@@ -102,7 +101,7 @@ type item struct {
 
 type itemTree struct {
 	items    []item
-	refs     []*v1.ObjectReference
+	refs     []access.Resource
 	children map[string][]int
 }
 
@@ -124,7 +123,7 @@ func (s *session) itemTree() itemTree {
 		add(item{entry: lists.Entry{ID: f.ID, Name: path.Base(f.Path), Kind: lists.KindFile}, path: f.Path})
 	}
 	for _, it := range t.items {
-		t.refs = append(t.refs, access.Object(string(it.entry.Kind), it.entry.ID))
+		t.refs = append(t.refs, access.Resource{Type: string(it.entry.Kind), ID: it.entry.ID})
 	}
 	return t
 }
@@ -143,7 +142,7 @@ func (s *session) answers(ctx context.Context, caller string, t itemTree) (answe
 		return answers{}, err
 	}
 	var restricted []int
-	var refs []*v1.ObjectReference
+	var refs []access.Resource
 	for i, it := range t.items {
 		if it.restricted {
 			restricted = append(restricted, i)
@@ -193,7 +192,7 @@ func (s *session) exactness(ctx context.Context, r reader, t itemTree) ([]listCh
 	if err != nil {
 		return nil, err
 	}
-	x := exactness{session: s, reader: r, tree: t, answers: a, opts: lists.ListOptions{Freshness: s.loaded.Token}}
+	x := exactness{session: s, reader: r, tree: t, answers: a, opts: lists.ListOptions{Freshness: access.AtLeast(s.loaded.Token)}}
 	checks := []listCheck{x.shared(ctx), x.searched(ctx), x.directoryPages(ctx)}
 	_, _ = fmt.Fprintf(s.progress, "measure: the verdict's checks for %s done\n", r.label)
 	return checks, nil
@@ -304,7 +303,7 @@ func checking(n int, one, many string) string {
 	return plural(n, one, many) + " that check"
 }
 
-func (s *session) bulk(ctx context.Context, caller, permission string, refs []*v1.ObjectReference) ([]bool, error) {
+func (s *session) bulk(ctx context.Context, caller, permission string, refs []access.Resource) ([]bool, error) {
 	answers := make([]bool, len(refs))
 	var chunks [][2]int
 	for start := 0; start < len(refs); start += bulkBatch {
@@ -317,13 +316,13 @@ func (s *session) bulk(ctx context.Context, caller, permission string, refs []*v
 		wg.Go(func() {
 			for c := range next {
 				start, end := chunks[c][0], chunks[c][1]
-				items := make([]*v1.CheckBulkPermissionsRequestItem, 0, end-start)
+				evaluations := make([]access.Evaluation, 0, end-start)
 				for _, r := range refs[start:end] {
-					items = append(items, &v1.CheckBulkPermissionsRequestItem{Resource: r, Permission: permission, Subject: access.User(caller)})
+					evaluations = append(evaluations, access.Evaluation{Subject: user(caller), Action: access.Action{Name: permission}, Resource: r})
 				}
-				allowed, err := s.authority.AllowedAmong(ctx, s.loaded.Token, items)
+				allowed, err := s.authority.Evaluations(ctx, access.AtLeast(s.loaded.Token), evaluations)
 				if err != nil {
-					errs[c] = fmt.Errorf("%s on %d items: %w", permission, len(items), err)
+					errs[c] = fmt.Errorf("%s on %d items: %w", permission, len(evaluations), err)
 					continue
 				}
 				copy(answers[start:end], allowed)

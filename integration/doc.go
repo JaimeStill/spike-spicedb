@@ -1,7 +1,8 @@
 // Package integration holds the integration suite, which runs behind the
 // integration build tag against a running SpiceDB and the PostgreSQL that
 // holds the tree. Its own writes, checks, and reads of relationships go
-// through authzed-go, apart from the code under test:
+// through authzed-go, apart from the code under test, which reaches SpiceDB
+// only through go-access's SpiceDB provider:
 //
 //   - the depth tests check every operation's permission at 32 directory
 //     levels and 10 nested groups, measure where a check exceeds SpiceDB's
@@ -27,9 +28,12 @@
 //     directory's cursor on another, and polls a page without a token until
 //     it agrees. It runs before the parallel tests, so the root holds the
 //     dataset's directories alone.
+//   - the large directory test lists a directory with more restricted
+//     children than one bulk check takes, two checks each, for an owner above
+//     them, who sees those it may not open by name alone, and for a viewer
+//     above them, from whom those are hidden.
 //   - the restriction test restricts, then unrestricts, a directory through
-//     the changes package over go-access and its SpiceDB provider, and
-//     observes both stores before each write.
+//     the changes package, and observes both stores before each write.
 //
 // The suite writes the schema before any test, then each test writes
 // relationships of its own, under UUIDs no other test uses, and checks at

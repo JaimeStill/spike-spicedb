@@ -18,17 +18,17 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 
+	access "github.com/JaimeStill/spike-spicedb/go-access"
 	"github.com/JaimeStill/spike-spicedb/go-access/spicedb"
-	"github.com/JaimeStill/spike-spicedb/internal/access"
+	"github.com/JaimeStill/spike-spicedb/internal/dataset"
 	"github.com/JaimeStill/spike-spicedb/internal/tree"
 	"github.com/JaimeStill/spike-spicedb/schema"
 )
 
 var (
-	client    *authzed.Client
-	provider  *spicedb.Client
-	authority *access.Service
-	records   *tree.Service
+	client   *authzed.Client
+	provider *spicedb.Client
+	records  *tree.Service
 )
 
 func TestMain(m *testing.M) {
@@ -63,9 +63,6 @@ func open(ctx context.Context) error {
 	if client, err = connect(endpoint, key); err != nil {
 		return errors.Join(fmt.Errorf("open the direct client: %w", err), closeAll())
 	}
-	if authority, err = access.New(ctx, endpoint, key); err != nil {
-		return errors.Join(fmt.Errorf("open the access authority: %w", err), closeAll())
-	}
 	if records, err = tree.New(ctx, dsn); err != nil {
 		return errors.Join(fmt.Errorf("open the tree: %w", err), closeAll())
 	}
@@ -76,9 +73,6 @@ func closeAll() error {
 	var errs []error
 	if records != nil {
 		errs = append(errs, records.Close())
-	}
-	if authority != nil {
-		errs = append(errs, authority.Close())
 	}
 	if client != nil {
 		errs = append(errs, client.Close())
@@ -103,6 +97,23 @@ func (k presharedKey) GetRequestMetadata(context.Context, ...string) (map[string
 }
 
 func (presharedKey) RequireTransportSecurity() bool { return false }
+
+type importer struct {
+	client *spicedb.Client
+}
+
+func (i importer) Import(ctx context.Context, relationships []access.Relationship) (dataset.Imported, error) {
+	imported, err := i.client.Import(ctx, relationships)
+	return dataset.Imported(imported), err
+}
+
+func zedToken(token string) *v1.ZedToken {
+	return &v1.ZedToken{Token: token}
+}
+
+func atLeast(token *v1.ZedToken) access.Freshness {
+	return access.AtLeast(token.Token)
+}
 
 func newID() string {
 	return uuid.New().String()

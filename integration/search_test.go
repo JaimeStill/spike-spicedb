@@ -14,7 +14,7 @@ import (
 	v1 "github.com/authzed/authzed-go/proto/authzed/api/v1"
 	"github.com/standards-lab/blobfs"
 
-	"github.com/JaimeStill/spike-spicedb/internal/access"
+	access "github.com/JaimeStill/spike-spicedb/go-access"
 	"github.com/JaimeStill/spike-spicedb/internal/lists"
 )
 
@@ -62,7 +62,7 @@ func (items searchedItems) answers(t *testing.T, freshness *v1.ZedToken, caller 
 			owned++
 		}
 	}
-	a.lookups = lookupsFor(granted) + int64(owned/access.LookupBatch+1)
+	a.lookups = lookupsFor(granted) + int64(owned/provider.Limits().MaxSearch+1)
 	return a
 }
 
@@ -86,7 +86,7 @@ func (items searchedItems) matching(a searchAnswers, term string) []lists.Entry 
 	return want
 }
 
-func walkSearch(t *testing.T, service *lists.Service, counted *countedAuthority, caller, term string, opts lists.ListOptions, want []lists.Entry, lookups int64) ([]lists.Entry, int) {
+func walkSearch(t *testing.T, service *lists.Service, counted *countedReader, caller, term string, opts lists.ListOptions, want []lists.Entry, lookups int64) ([]lists.Entry, int) {
 	t.Helper()
 	var entries []lists.Entry
 	page, pages := lists.Page{Size: listPageSize}, 0
@@ -121,8 +121,8 @@ func walkSearch(t *testing.T, service *lists.Service, counted *countedAuthority,
 
 func TestSearchIsExact(t *testing.T) {
 	d, loaded := loadSuite(t)
-	counted := &countedAuthority{Service: authority}
-	service, err := lists.New(records.DB(), counted)
+	counted := &countedReader{Reader: provider}
+	service, err := lists.New(records.DB(), access.New(counted))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +139,7 @@ func TestSearchIsExact(t *testing.T) {
 	token := write(t,
 		relate(directory(blobfs.RootID), "owner", user(rootOwner.user)),
 		relate(directory(loaded.Directories[above]), "owner", user(owner.user)))
-	opts := lists.ListOptions{Freshness: token}
+	opts := lists.ListOptions{Freshness: atLeast(token)}
 
 	terms := []string{"7", path.Base(restricted), "F12.tXt", "f1_", "%"}
 	listers := []lister{{d.RootReader.Name, d.RootReader.User}, {"a caller with no grants", newID()}, rootOwner, owner}
@@ -201,7 +201,7 @@ func TestSearchIsExact(t *testing.T) {
 
 	most := d.Readers[len(d.Readers)-1]
 	t.Run("a cap below the grants refuses the search", func(t *testing.T) {
-		_, err := service.Search(t.Context(), most.User, "7", lists.Page{}, lists.ListOptions{Freshness: token, MaxGrants: most.Grants - 1})
+		_, err := service.Search(t.Context(), most.User, "7", lists.Page{}, lists.ListOptions{Freshness: atLeast(token), MaxGrants: most.Grants - 1})
 		if !errors.Is(err, lists.ErrTooManyGrants) {
 			t.Errorf("%s with a cap of %d: %v, want ErrTooManyGrants", most.Name, most.Grants-1, err)
 		}

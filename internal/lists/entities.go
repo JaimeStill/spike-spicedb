@@ -4,8 +4,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 
-	v1 "github.com/authzed/authzed-go/proto/authzed/api/v1"
 	"github.com/standards-lab/sqlate/query"
+
+	access "github.com/JaimeStill/spike-spicedb/go-access"
 )
 
 const (
@@ -58,9 +59,9 @@ type Listing struct {
 // ListOptions configures one list request. The zero value selects every
 // default.
 type ListOptions struct {
-	// Freshness is the token SpiceDB's answers must be at least as fresh
-	// as. The default, nil, answers with minimize_latency.
-	Freshness *v1.ZedToken
+	// Freshness is the freshness every answer from the access authority
+	// carries. The default is access.Fastest.
+	Freshness access.Freshness
 	// MaxGrants is the most grants SharedWithMe and Search take, and the
 	// most owned directories Search takes, each counted apart; a caller with
 	// more is ErrTooManyGrants. The default, 0 or below, is

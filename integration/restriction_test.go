@@ -138,7 +138,7 @@ func TestRestrictThenUnrestrictInTheDocumentedOrder(t *testing.T) {
 		if !slices.Equal(o.states, want) {
 			t.Errorf("states\n%v\nwant\n%v", o.states, want)
 		}
-		token := &v1.ZedToken{Token: restricted}
+		token := zedToken(restricted)
 		expect(t, token, reader, "view", refused, d)
 		expect(t, token, reader, "view", allowed, p)
 	})
@@ -158,7 +158,7 @@ func TestRestrictThenUnrestrictInTheDocumentedOrder(t *testing.T) {
 		if !slices.Equal(o.states, want) {
 			t.Errorf("states\n%v\nwant\n%v", o.states, want)
 		}
-		token := &v1.ZedToken{Token: unrestricted}
+		token := zedToken(unrestricted)
 		expect(t, token, reader, "view", allowed, p, d)
 	})
 }

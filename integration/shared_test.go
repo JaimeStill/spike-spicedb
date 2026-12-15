@@ -13,7 +13,7 @@ import (
 	v1 "github.com/authzed/authzed-go/proto/authzed/api/v1"
 	"github.com/standards-lab/blobfs"
 
-	"github.com/JaimeStill/spike-spicedb/internal/access"
+	access "github.com/JaimeStill/spike-spicedb/go-access"
 	"github.com/JaimeStill/spike-spicedb/internal/lists"
 )
 
@@ -72,12 +72,12 @@ func lookupsFor(want []lists.Entry) int64 {
 				n++
 			}
 		}
-		lookups += int64(n/access.LookupBatch + 1)
+		lookups += int64(n/provider.Limits().MaxSearch + 1)
 	}
 	return lookups
 }
 
-func walkShared(t *testing.T, service *lists.Service, counted *countedAuthority, caller string, size int, opts lists.ListOptions, want []lists.Entry) ([]lists.Entry, int) {
+func walkShared(t *testing.T, service *lists.Service, counted *countedReader, caller string, size int, opts lists.ListOptions, want []lists.Entry) ([]lists.Entry, int) {
 	t.Helper()
 	var entries []lists.Entry
 	page, pages := lists.Page{Size: size}, 0
@@ -110,8 +110,8 @@ func walkShared(t *testing.T, service *lists.Service, counted *countedAuthority,
 
 func TestSharedWithMeIsExact(t *testing.T) {
 	d, loaded := loadSuite(t)
-	counted := &countedAuthority{Service: authority}
-	service, err := lists.New(records.DB(), counted)
+	counted := &countedReader{Reader: provider}
+	service, err := lists.New(records.DB(), access.New(counted))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,8 +119,8 @@ func TestSharedWithMeIsExact(t *testing.T) {
 		t.Fatalf("verify the statements: %v", err)
 	}
 	items := everyItem(t, listed(d, loaded))
-	token := loaded.Token
-	opts := lists.ListOptions{Freshness: token}
+	token := zedToken(loaded.Token)
+	opts := lists.ListOptions{Freshness: atLeast(token)}
 
 	listers := []lister{{d.RootReader.Name, d.RootReader.User}, {"a caller with no grants", newID()}}
 	for _, r := range d.Readers {
@@ -151,7 +151,7 @@ func TestSharedWithMeIsExact(t *testing.T) {
 
 	most := d.Readers[len(d.Readers)-1]
 	t.Run("a cap below the grants refuses the list", func(t *testing.T) {
-		_, err := service.SharedWithMe(t.Context(), most.User, lists.Page{}, lists.ListOptions{Freshness: token, MaxGrants: most.Grants - 1})
+		_, err := service.SharedWithMe(t.Context(), most.User, lists.Page{}, lists.ListOptions{Freshness: atLeast(token), MaxGrants: most.Grants - 1})
 		if !errors.Is(err, lists.ErrTooManyGrants) {
 			t.Errorf("%s with a cap of %d: %v, want ErrTooManyGrants", most.Name, most.Grants-1, err)
 		}
@@ -162,7 +162,7 @@ func TestSharedWithMeIsExact(t *testing.T) {
 		if len(want) != most.Grants {
 			t.Fatalf("%s holds granted on %d items, want %d", most.Name, len(want), most.Grants)
 		}
-		capped := lists.ListOptions{Freshness: token, MaxGrants: most.Grants}
+		capped := lists.ListOptions{Freshness: atLeast(token), MaxGrants: most.Grants}
 		got, _ := walkShared(t, service, counted, most.User, lists.MaxPageSize, capped, want)
 		if !slices.Equal(got, want) {
 			t.Errorf("%d entries, want %d", len(got), len(want))
@@ -177,21 +177,21 @@ func TestSharedWithMeIsExact(t *testing.T) {
 				grants = append(grants, relate(r, "viewer", user(holder)))
 			}
 		}
-		if len(grants) <= access.LookupBatch {
-			t.Fatalf("%d files; the case needs more than one batch of %d", len(grants), access.LookupBatch)
+		if len(grants) <= provider.Limits().MaxSearch {
+			t.Fatalf("%d files; the case needs more than one batch of %d", len(grants), provider.Limits().MaxSearch)
 		}
 		var written *v1.ZedToken
-		for batch := range slices.Chunk(grants, access.ImportBatch) {
+		for batch := range slices.Chunk(grants, provider.Limits().MaxUpdates) {
 			written = write(t, batch...)
 		}
 		want := items.granted(t, written, holder)
-		atCap := lists.ListOptions{Freshness: written, MaxGrants: len(want)}
+		atCap := lists.ListOptions{Freshness: atLeast(written), MaxGrants: len(want)}
 		got, _ := walkShared(t, service, counted, holder, lists.MaxPageSize, atCap, want)
 		if !slices.Equal(got, want) {
 			t.Errorf("at a cap of %d: %d entries, want %d", len(want), len(got), len(want))
 		}
-		for _, limit := range []int{len(want) - 1, access.LookupBatch + 1} {
-			_, err := service.SharedWithMe(t.Context(), holder, lists.Page{}, lists.ListOptions{Freshness: written, MaxGrants: limit})
+		for _, limit := range []int{len(want) - 1, provider.Limits().MaxSearch + 1} {
+			_, err := service.SharedWithMe(t.Context(), holder, lists.Page{}, lists.ListOptions{Freshness: atLeast(written), MaxGrants: limit})
 			if !errors.Is(err, lists.ErrTooManyGrants) {
 				t.Errorf("%d grants at a cap of %d: %v, want ErrTooManyGrants", len(want), limit, err)
 			}
@@ -207,9 +207,15 @@ func TestSharedWithMeIsExact(t *testing.T) {
 		}
 		const limit = 7
 		got := map[string]bool{}
-		page, batches := access.LookupPage{Limit: limit}, 0
+		authority, batches := access.New(provider), 0
+		search := access.Search{
+			Subject:      access.Subject{Type: "user", ID: most.User},
+			Action:       access.Action{Name: "granted"},
+			ResourceType: "file",
+			Limit:        limit,
+		}
 		for {
-			found, err := authority.Lookup(t.Context(), token, user(most.User), "granted", "file", page)
+			found, err := authority.Search(t.Context(), atLeast(token), search)
 			if err != nil {
 				t.Fatalf("batch %d: %v", batches+1, err)
 			}
@@ -220,10 +226,10 @@ func TestSharedWithMeIsExact(t *testing.T) {
 			for _, id := range found.IDs {
 				got[id] = true
 			}
-			if found.Next == nil {
+			if found.Token == "" {
 				break
 			}
-			page.After = found.Next
+			search.Token = found.Token
 		}
 		if len(got) != len(want) {
 			t.Errorf("%d files over %d batches, want %d", len(got), batches, len(want))

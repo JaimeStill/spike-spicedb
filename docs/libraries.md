@@ -37,8 +37,8 @@ evidence:
 - The step always writes the schema and never compares it first. **Observed:** reading the schema
   back sorts its definitions by name and moves its comments, so the stored schema can't be compared
   with the file as text ([Schema and client](spicedb-setup.md#schema-and-client)).
-- Today the internal client writes the schema each time it is built, in
-  [package access](../internal/access/service.go).
+- The step is [`Client.WriteSchema`](../go-access/spicedb/client.go). Each program and suite runs it
+  once, before its first read or write.
 
 ## Freshness
 
