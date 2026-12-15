@@ -1,0 +1,218 @@
+package items
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/standards-lab/go-web-sdk"
+	"github.com/standards-lab/sqlate"
+
+	"github.com/JaimeStill/spike-spicedb/internal/identity"
+	"github.com/JaimeStill/spike-spicedb/internal/lists"
+)
+
+const termParam = "q"
+
+var pageLimits = web.Limits{DefaultSize: lists.DefaultPageSize, MaxSize: lists.MaxPageSize, Cursor: true}
+
+type handler struct {
+	service *Service
+}
+
+// Routes returns the routes over service, one group for each resource, which
+// the caller mounts beneath the middleware that names each request's caller:
+//
+//   - GET /directories/{id} opens a directory, and GET /files/{id} a file.
+//     The ETag is the record's version, as If-Match takes it.
+//   - GET /directories/{id}/entries is one page of a directory.
+//   - GET /shared is one page of what is shared with the caller.
+//   - GET /search?q= is one page of what the caller's search finds; with no
+//     q it finds every item the caller may see.
+//
+// Each list takes a size and the cursor its last page returned, and refuses
+// any other parameter. logger receives the cause of every 5xx. Routes panics
+// when service or logger is nil.
+func Routes(service *Service, logger *slog.Logger) []*web.Group {
+	if service == nil {
+		panic("items: Routes requires a Service")
+	}
+	h := &handler{service: service}
+	ew := web.NewErrorWriter(logger, problem)
+	group := func(prefix string) *web.Group {
+		g := web.NewGroup(prefix)
+		g.SetErrorWriter(ew)
+		return g
+	}
+	directories, files, shared, search := group("/directories"), group("/files"), group("/shared"), group("/search")
+	directories.HandleErr("GET", "/{id}", h.openDirectory)
+	directories.HandleErr("GET", "/{id}/entries", h.directoryPage)
+	files.HandleErr("GET", "/{id}", h.openFile)
+	shared.HandleErr("GET", "", h.sharedWithMe)
+	search.HandleErr("GET", "", h.search)
+	return []*web.Group{directories, files, shared, search}
+}
+
+func (h *handler) openDirectory(w http.ResponseWriter, r *http.Request) error {
+	id, err := web.PathUUID(r, "id")
+	if err != nil {
+		return err
+	}
+	d, err := h.service.OpenDirectory(r.Context(), identity.Caller(r.Context()), id)
+	if err != nil {
+		return err
+	}
+	return writeRecord(w, d.Version, d)
+}
+
+func (h *handler) openFile(w http.ResponseWriter, r *http.Request) error {
+	id, err := web.PathUUID(r, "id")
+	if err != nil {
+		return err
+	}
+	f, err := h.service.OpenFile(r.Context(), identity.Caller(r.Context()), id)
+	if err != nil {
+		return err
+	}
+	return writeRecord(w, f.Version, f)
+}
+
+func writeRecord(w http.ResponseWriter, version int64, record any) error {
+	w.Header().Set("ETag", fmt.Sprintf(`"%d"`, version))
+	return web.WriteJSON(w, http.StatusOK, record)
+}
+
+func (h *handler) directoryPage(w http.ResponseWriter, r *http.Request) error {
+	id, err := web.PathUUID(r, "id")
+	if err != nil {
+		return err
+	}
+	q, err := parsePage(r)
+	if err != nil {
+		return err
+	}
+	if err := refuseFilters(q.Filters); err != nil {
+		return err
+	}
+	listing, err := h.service.DirectoryPage(r.Context(), identity.Caller(r.Context()), id, pageOf(q))
+	if err != nil {
+		return err
+	}
+	return writeListing(w, q, listing)
+}
+
+func (h *handler) sharedWithMe(w http.ResponseWriter, r *http.Request) error {
+	q, err := parsePage(r)
+	if err != nil {
+		return err
+	}
+	if err := refuseFilters(q.Filters); err != nil {
+		return err
+	}
+	listing, err := h.service.SharedWithMe(r.Context(), identity.Caller(r.Context()), pageOf(q))
+	if err != nil {
+		return err
+	}
+	return writeListing(w, q, listing)
+}
+
+func (h *handler) search(w http.ResponseWriter, r *http.Request) error {
+	q, err := parsePage(r)
+	if err != nil {
+		return err
+	}
+	term, err := parseTerm(q.Filters)
+	if err != nil {
+		return err
+	}
+	listing, err := h.service.Search(r.Context(), identity.Caller(r.Context()), term, pageOf(q))
+	if err != nil {
+		return err
+	}
+	return writeListing(w, q, listing)
+}
+
+func parsePage(r *http.Request) (web.Query, error) {
+	values, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return web.Query{}, web.Problem{Status: http.StatusBadRequest, Detail: "the query string is malformed"}
+	}
+	q, err := web.ParseQuery(values, pageLimits)
+	if err != nil {
+		return web.Query{}, err
+	}
+	if q.Page > 1 {
+		return web.Query{}, &web.QueryError{Param: "page", Value: values.Get("page"), Reason: "this list continues by cursor"}
+	}
+	if len(q.Sort) > 0 {
+		return web.Query{}, &web.QueryError{Param: "sort", Value: values.Get("sort"), Reason: "this list has one order"}
+	}
+	return q, nil
+}
+
+func refuseFilters(filters []web.Filter) error {
+	if len(filters) == 0 {
+		return nil
+	}
+	return &web.QueryError{Param: filters[0].Field, Value: strings.Join(filters[0].Values, ", "), Reason: "this list doesn't take it"}
+}
+
+func parseTerm(filters []web.Filter) (string, error) {
+	term := ""
+	for _, f := range filters {
+		if f.Field != termParam || f.Op != "" {
+			return "", refuseFilters([]web.Filter{f})
+		}
+		if len(f.Values) > 1 {
+			return "", &web.QueryError{Param: termParam, Value: strings.Join(f.Values, ", "), Reason: "must be given once"}
+		}
+		term = f.Values[0]
+	}
+	if !utf8.ValidString(term) || strings.ContainsRune(term, 0) {
+		return "", &web.QueryError{Param: termParam, Value: term, Reason: "must be UTF-8 text with no NUL"}
+	}
+	return term, nil
+}
+
+func pageOf(q web.Query) lists.Page {
+	return lists.Page{Size: q.Size, After: lists.Cursor(q.Cursor)}
+}
+
+type entry struct {
+	ID       string     `json:"id"`
+	Name     string     `json:"name"`
+	Kind     lists.Kind `json:"kind"`
+	NameOnly bool       `json:"name_only"`
+}
+
+func writeListing(w http.ResponseWriter, q web.Query, listing lists.Listing) error {
+	entries := make([]entry, len(listing.Entries))
+	for i, e := range listing.Entries {
+		entries[i] = entry(e)
+	}
+	next := string(listing.Next)
+	return web.WriteJSON(w, http.StatusOK, web.NewPage(entries, q, web.Paging{Total: &listing.Total, More: next != "", Next: next}))
+}
+
+func problem(err error) (web.Problem, bool) {
+	switch {
+	case errors.Is(err, ErrNotFound):
+		return web.Problem{Status: http.StatusNotFound}, true
+	case errors.Is(err, ErrForbidden):
+		return web.Problem{Status: http.StatusForbidden}, true
+	case errors.Is(err, lists.ErrCursor):
+		return web.Problem{Status: http.StatusBadRequest, Detail: "the cursor doesn't continue this list"}, true
+	case errors.Is(err, lists.ErrTooManyGrants):
+		return web.Problem{Status: http.StatusConflict, Detail: "the caller holds more grants than a list takes"}, true
+	case errors.Is(err, ErrUnanswered), errors.Is(err, lists.ErrUnanswered):
+		return web.Problem{Status: http.StatusServiceUnavailable, Detail: "the caller's access could not be checked"}, true
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, sqlate.ErrConnectionFailed):
+		return web.Problem{Status: http.StatusServiceUnavailable}, true
+	}
+	return web.Problem{}, false
+}

@@ -6,8 +6,9 @@ provider; and `go-access/postgres`, the reliable writes.
 
 `go-access`, its conformance suite, and the SpiceDB provider are built, and the spike's code runs on
 them. `go-access/postgres` is built too: it applies one change, from a request or from the outbox's
-relay, and the spike's restrict and unrestrict run on it. No program runs those yet; the task
-`service` will. The package documentation of
+relay, and the spike's restrict and unrestrict run on it. No program runs those yet. The service
+runs on `go-access` and the provider to open items and list them, and verifies `go-access/postgres`
+as it starts. The package documentation of
 [go-access](../go-access/doc.go), [accesstest](../go-access/accesstest/doc.go),
 [spicedb](../go-access/spicedb/doc.go), and [postgres](../go-access/postgres/doc.go) lists what each
 exports.
@@ -61,8 +62,11 @@ Each section states its decisions and the alternatives they reject, and marks it
 - The tier names three choices: the fastest answer, at least as fresh as a token, and fully
   consistent. The provider maps each to SpiceDB's own
   ([package spicedb](../go-access/spicedb/doc.go)).
-- The service will check with full consistency when a caller opens or changes an item. Lists take
-  the fastest answer, `minimize_latency`.
+- [Package items](../internal/items/doc.go) checks with full consistency when a caller opens an
+  item or lists a directory, so a revoke counts at once. **Observed:** a caller is refused by the
+  first request after its grant is deleted (`TestTheServiceSeesARevokeAtOnce`). What a list holds
+  comes from the fastest answer, `minimize_latency`, the restricted directories in a directory's
+  page included.
 - **Observed:** right after a revoke, `minimize_latency` still allowed the check 10 times of 10,
   and the check carrying the revoke's token refused it 10 times of 10
   ([Freshness](spicedb-setup.md#freshness)).
@@ -92,6 +96,10 @@ long-running process.
   ([package postgres](../go-access/postgres/doc.go)). The function that turns a directory's record
   into relationships is the spike's, [`changes.State`](../internal/changes/service.go), never the
   library's.
+- **The applier's statement is verified at startup.**
+  [`Applier.Verify`](../go-access/postgres/applier.go) prepares the statement that locks an item,
+  and the [service](../internal/service/doc.go) calls it before it listens, after the migrations. So
+  a database that can't run the statement stops the startup, not the first change.
 - go-messaging's migrations run between blobfs's and the spike's, in every database
   ([package tree](../internal/tree/doc.go)).
 - A change that commits and isn't applied returns `changes.ErrNotApplied`, which wraps the cause. A
@@ -283,9 +291,14 @@ long-running process.
   tag can't be cut again.
 - The check refuses SpiceDB's client, its API types, and gRPC everywhere but the provider module and
   the root [integration package](../integration/doc.go), which keeps a direct client to check
-  answers independently ([.golangci.yml](../.golangci.yml)). It doesn't refuse an import of the
-  provider itself. Today only the two composition roots, [internal/app](../internal/app/doc.go) and
-  [internal/measure](../internal/measure/doc.go), and the tests import it.
+  answers independently ([.golangci.yml](../.golangci.yml)).
+- The check refuses the provider itself everywhere but its own module, the tests, and the three
+  composition roots: [internal/app](../internal/app/doc.go),
+  [internal/measure](../internal/measure/doc.go), and
+  [internal/service](../internal/service/doc.go).
+- **Observed:** no package the service is composed of reaches the provider, SpiceDB's client, or
+  gRPC, directly or through another package, and its composition root reaches all three
+  (`TestOnlyTheCompositionRootReachesSpiceDB`).
 - The check refuses go-messaging in every `go-access` module, because the composition root wires the
   outbox and the relay. The library's handler takes go-core's event, which go-messaging's relay
   delivers.

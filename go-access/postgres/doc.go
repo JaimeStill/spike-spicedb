@@ -7,9 +7,9 @@
 //
 // The package exports:
 //
-//   - [Applier], which applies changes, built by [New], with the apply
-//     [Applier.Apply], the event handler [Applier.Handle], and the handler's
-//     bound [Applier.HandleBound].
+//   - [Applier], which applies changes, built by [New], with the startup
+//     check [Applier.Verify], the apply [Applier.Apply], the event handler
+//     [Applier.Handle], and the handler's bound [Applier.HandleBound].
 //   - [Options] sets the Applier's timeout and the handler's delay.
 //   - [State] is the service's function that reads an item's record.
 //   - [Change] names the item to apply and the relationships it left.
@@ -18,10 +18,11 @@
 // # Construction
 //
 // The composition root builds one Applier over the pool it opened and the
-// front it writes relationships through:
+// front it writes relationships through, and verifies it before serving:
 //
 //	db := sqlate.Wrap(pool, dialect)
 //	applier := postgres.New(db, relationships, state, postgres.Options{})
+//	err := applier.Verify(ctx)
 //
 // # Reliability
 //

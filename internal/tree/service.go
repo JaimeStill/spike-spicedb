@@ -24,11 +24,11 @@ type Service struct {
 	store *store
 }
 
-// New applies blobfs's migrations, then go-messaging's, then the spike's to
-// the PostgreSQL that pool reaches, and verifies every statement of the three
-// against the schema. The caller sizes pool, and closes it once done with the
-// Service, or when New fails. A nil pool panics.
-func New(ctx context.Context, pool *sql.DB) (*Service, error) {
+// New returns the Service over the PostgreSQL that pool reaches. It compiles
+// the statements and performs no I/O; Start must succeed before any other
+// method is called. The caller sizes pool, and closes it once done with the
+// Service. A nil pool panics.
+func New(pool *sql.DB) (*Service, error) {
 	dialect := sqlatepg.Dialect{}
 	catalog, err := query.NewCatalog(sqlatepg.Patterns(), data.Patterns())
 	if err != nil {
@@ -42,27 +42,29 @@ func New(ctx context.Context, pool *sql.DB) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Service{db: sqlate.Wrap(pool, dialect), blobs: blobs, store: st}
-	if err := s.migrate(ctx); err != nil {
-		return nil, err
+	return &Service{db: sqlate.Wrap(pool, dialect), blobs: blobs, store: st}, nil
+}
+
+// Start applies blobfs's migrations, then go-messaging's, then the spike's,
+// and verifies every statement of the three against the schema. Its error
+// says whether the migration or the verification failed.
+func (s *Service) Start(ctx context.Context) error {
+	if err := s.store.migrate(ctx, s.db); err != nil {
+		return fmt.Errorf("tree: migrate: %w", err)
 	}
-	return s, nil
+	if err := messagingpg.Verify(ctx, s.db); err != nil {
+		return fmt.Errorf("tree: verify go-messaging: %w", err)
+	}
+	if err := query.Verify(ctx, s.db, s.blobs, s.store); err != nil {
+		return fmt.Errorf("tree: verify: %w", err)
+	}
+	return nil
 }
 
 // DB returns the session over the tree's database, for the statements of
 // packages that read the tree and for the transactions of its changes.
 func (s *Service) DB() *sqlate.DB {
 	return s.db
-}
-
-func (s *Service) migrate(ctx context.Context) error {
-	if err := s.store.migrate(ctx, s.db); err != nil {
-		return err
-	}
-	if err := messagingpg.Verify(ctx, s.db); err != nil {
-		return err
-	}
-	return query.Verify(ctx, s.db, s.blobs, s.store)
 }
 
 // Directory returns the directory with id.

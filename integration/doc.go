@@ -63,10 +63,18 @@
 //     change applied, no relay pass, or no wait before the relay applies. They
 //     also check that only an event that doesn't decode is quarantined, and
 //     that a pool of two connections is enough.
+//   - the service tests run the service's composition root, each over a
+//     database of its own that the service migrates, and drive it over HTTP.
+//     They compare what five callers may open and list in one tree, inside
+//     and outside a restricted directory, revoke a grant and open the item at
+//     once, look for items that are missing, pending, or being deleted, and
+//     cut the service off from SpiceDB. They also fail each startup step and
+//     check that the service names it and never listens.
 //
 // The suite writes the schema before any test, then each test writes
 // relationships of its own, under UUIDs no other test uses, and checks at
-// least as fresh as its write. The tests that write the tree add
+// least as fresh as its write. The service tests write theirs through
+// go-access, and the service writes the same schema again as it starts. The tests that write the tree add
 // directories under the root with names no other test uses.
 // `mise run test:integration` starts a stack of the suite's own and sets
 // the variables that package settings reads to reach it.

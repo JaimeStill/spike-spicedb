@@ -83,7 +83,10 @@ func open(ctx context.Context) error {
 	if err := db.Start(ctx); err != nil {
 		return errors.Join(fmt.Errorf("open PostgreSQL: %w", err), closeAll())
 	}
-	if records, err = tree.New(ctx, db.Conn()); err != nil {
+	if records, err = tree.New(db.Conn()); err != nil {
+		return errors.Join(fmt.Errorf("open the tree: %w", err), closeAll())
+	}
+	if err := records.Start(ctx); err != nil {
 		return errors.Join(fmt.Errorf("open the tree: %w", err), closeAll())
 	}
 	return nil
@@ -117,7 +120,7 @@ func dsn(cfg database.Config) string {
 	}).String()
 }
 
-func openTree(t *testing.T) (*tree.Service, *sql.DB) {
+func createDatabase(t *testing.T) (settings.Settings, *sql.DB) {
 	t.Helper()
 	cfg, err := settings.Load(task, database.Config{})
 	if err != nil {
@@ -139,11 +142,20 @@ func openTree(t *testing.T) (*tree.Service, *sql.DB) {
 	if err := pool.Start(t.Context()); err != nil {
 		t.Fatalf("start PostgreSQL: %v", err)
 	}
-	opened, err := tree.New(t.Context(), pool.Conn())
+	return cfg, pool.Conn()
+}
+
+func openTree(t *testing.T) (*tree.Service, *sql.DB) {
+	t.Helper()
+	_, pool := createDatabase(t)
+	opened, err := tree.New(pool)
 	if err != nil {
 		t.Fatalf("open the tree: %v", err)
 	}
-	return opened, pool.Conn()
+	if err := opened.Start(t.Context()); err != nil {
+		t.Fatalf("open the tree: %v", err)
+	}
+	return opened, pool
 }
 
 func connect(endpoint, key string) (*authzed.Client, error) {

@@ -5,18 +5,23 @@ system that owns its own data, while that system stays independent of SpiceDB's 
 lists exact. [context/README.md](context/README.md) has the question and the evidence it needs.
 
 The repository starts SpiceDB and PostgreSQL, tests the SpiceDB schema, runs a scenario that checks
-who may do what in a tree kept by [blobfs](https://github.com/standards-lab/blobfs), and measures
-the lists on a generated tree. Its code reaches SpiceDB through three libraries, each a Go module of
+who may do what in a tree kept by [blobfs](https://github.com/standards-lab/blobfs), serves that
+tree over HTTP, and measures the lists on a generated tree. Its code reaches SpiceDB through three libraries, each a Go module of
 its own:
 
 - [go-access](go-access) is the common interface.
 - [go-access/spicedb](go-access/spicedb) is its SpiceDB provider.
 - [go-access/postgres](go-access/postgres) applies a change to SpiceDB from PostgreSQL's record.
 
+Only the programs' composition roots build the SpiceDB provider:
+[internal/app](internal/app) for the scenario, [internal/measure](internal/measure) for the
+measurement, and [internal/service](internal/service) for the service. Every other package takes
+`go-access`'s interface.
+
 [The libraries as designed](docs/libraries.md) records why they are shaped as they are. Two packages
-use `go-access/postgres`, and no program runs either yet. [internal/changes](internal/changes)
-restricts and unrestricts a directory, and [internal/relay](internal/relay) applies each of those
-changes again from its event.
+make changes through `go-access/postgres`, and no program runs either yet.
+[internal/changes](internal/changes) restricts and unrestricts a directory, and
+[internal/relay](internal/relay) applies each of those changes again from its event.
 
 ## Run the stack
 
@@ -34,7 +39,8 @@ mise run db:up
 | SpiceDB, gRPC without TLS | `127.0.0.1:50051` | `SPICEDB_PORT` | preshared key `spike-spicedb` |
 
 The PostgreSQL server has two databases: `app`, for the service's own tree, and `spicedb`, where
-SpiceDB keeps its schema and relationships. SpiceDB starts with no schema; the scenario writes it.
+SpiceDB keeps its schema and relationships. SpiceDB starts with no schema; the scenario writes it,
+and so does the service each time it starts.
 
 `mise run db:down` stops both services and keeps their data. `mise run db:reset` stops them and
 deletes it.
@@ -57,6 +63,30 @@ time: it gives the same result, and finishes a run that was interrupted.
 
 If you remove a grant or change the tree in that file, run `mise run db:reset` and `mise run db:up`
 first, because the program deletes the one grant it revokes and nothing else.
+
+## Run the service
+
+The service reads the tree over HTTP. It makes no change to the tree and writes no grant, so run the
+scenario first: it builds a tree and makes `olivia` the root's owner. Then, with the stack running:
+
+```sh
+mise run serve
+```
+
+It listens on `127.0.0.1:8086`, and `SERVICE_PORT` changes the port. Stop it with Ctrl-C. Before it
+listens, it migrates PostgreSQL, verifies its SQL statements there, and writes the SpiceDB schema.
+If a step fails, it exits 1 and logs the step's name.
+
+**The service doesn't authenticate its callers.** Each request names its own caller in the
+`X-Development-Caller` header: 1 to 128 letters, digits, hyphens, or underscores. So the service
+starts only when `SPIKE_ALLOW_DEVELOPMENT_CALLERS` is `true`, which the mise task sets, and only on
+a loopback address, and it logs a warning.
+
+```sh
+curl -H 'X-Development-Caller: olivia' http://127.0.0.1:8086/api/search
+```
+
+[The service](docs/service.md) lists its routes, what each returns, and what each error means.
 
 ## Run the measurement
 
@@ -82,8 +112,9 @@ that size. It exits nonzero if one doesn't. A run takes about five minutes;
 
 The check tests the SpiceDB schema, then builds, vets, tests, and lints each Go module, and lints
 the repository's notes and references. It fails on an import of SpiceDB's client outside the
-provider and the integration suite, and on an import of go-messaging in a `go-access` module. It
-needs no running service:
+provider and the integration suite, on an import of the SpiceDB provider outside a composition
+root, the provider's own module, and the tests, and on an import of go-messaging in a `go-access`
+module. It needs no running service:
 
 ```sh
 mise run check
@@ -112,14 +143,16 @@ mise run test:integration
   checks that a caller who gives up stops waiting for the lock but doesn't cancel a SpiceDB write in
   flight, and that an earlier move's event, handled again, leaves the later move in place. Each test
   creates a database of its own.
-- The integration suite, [integration](integration), checks the schema, the changes, and the lists.
+- The integration suite, [integration](integration), checks the schema, the changes, the lists, and
+  the service.
   It checks permissions at 32 directory levels and 10 nested groups, at SpiceDB's depth limit, and
   past it. It checks them again as directories are restricted and moved, grants change, and items,
   users, and groups are deleted. It restricts and unrestricts directories through
   [internal/changes](internal/changes), each test in a database of its own, and stalls one request
   while a later one changes the same directory. It runs the relay one pass at a time: over events
   out of order or replayed, after SpiceDB was unreachable, and after a timed-out write lands late. It
-  compares each list with SpiceDB's own checks. It prints the depth it measured and how a shallow
+  compares each list with SpiceDB's own checks. It runs the service and reads a tree through it as
+  callers who may and may not see each item, with SpiceDB reachable and cut off. It prints the depth it measured and how a shallow
   grant beside a chain too deep answered, which [the ontology](docs/ontology.md) records.
 
 The mise task builds and starts two stacks of PostgreSQL and SpiceDB, because the conformance and

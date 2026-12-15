@@ -49,6 +49,8 @@ github.com/standards-lab/go-messaging v0.11.0 h1:1c6lyAGDiH/fDnukEY5AbtjHSw3APZX
 github.com/standards-lab/go-messaging v0.11.0/go.mod h1:l1RlD2/EnIpDVSyTqk+se9iIUVMcylYyfRNrV6ISqcA=
 github.com/standards-lab/go-messaging/postgres v0.8.0 h1:2NjnqjkTH3IGnV29mX5YUlr7lKUs3/UAMmBLb0Q3z0A=
 github.com/standards-lab/go-messaging/postgres v0.8.0/go.mod h1:3CrhIxZmpEtrGEgMJi8yRMKTMj0QqNcZwBnPQ5retKA=
+github.com/standards-lab/go-web-sdk v0.22.0 h1:RqwnRk8OksR5JLx5PBw+tNljzxiQ8Z8dhQJ8PGQ9Phs=
+github.com/standards-lab/go-web-sdk v0.22.0/go.mod h1:WFweg91mkZAKjDbWstm552IuNNnV+6pUm3nJlcQG20E=
 github.com/standards-lab/sqlate v0.9.0 h1:YTqnCzLm0yoXikJfy07Z2K/VG55nn/JNJQ+ke2Umu+Q=
 github.com/standards-lab/sqlate v0.9.0/go.mod h1:pikNmGf/z3x46SBWFXgt/xKIDZuquSgCoXy5OWBFFR4=
 github.com/standards-lab/sqlate/postgres v0.10.0 h1:SUQ0XHD3KtHZFGlikXaAm06lT8jT5B0VoKTXfzLSxhQ=

@@ -14,12 +14,17 @@ import (
 var statementFiles embed.FS
 
 type store struct {
+	stmts        *query.Statements
 	lockItemStmt query.Statement
 }
 
 func newStore(dialect sqlate.Dialect) *store {
 	stmts := query.MustCatalog().MustCompile(statementFiles, "statements", dialect)
-	return &store{lockItemStmt: stmts.Statement("lock_item")}
+	return &store{stmts: stmts, lockItemStmt: stmts.Statement("lock_item")}
+}
+
+func (st *store) verify(ctx context.Context, sess sqlate.Session) error {
+	return st.stmts.Verify(ctx, sess)
 }
 
 func (st *store) lockItem(ctx context.Context, sess sqlate.Session, item access.Resource) error {

@@ -18,12 +18,20 @@ rules they give, the write order for each change, and the depth a check can reac
 
 The ontology covers how access flows, how a restricted directory stops it, and what an owner above
 one can do. The lists show such an owner the directory by name only, and leave it out of everyone
-else's pages and totals ([the lists](../docs/lists.md)). Planned beyond them:
+else's pages and totals ([the lists](../docs/lists.md)).
+
+A refusal never reveals an item to a caller who can't already see it. A caller refused an operation
+gets a `403` if it may open or manage the item, and otherwise a `404`, the same answer as for an
+item that doesn't exist. So an owner above a restricted directory gets a `403` on opening it, or
+anything in it, because it manages them; everyone else without access gets a `404`.
+[Package items](../internal/items/doc.go) applies the rule to opening an item and to a directory's
+page.
+
+Planned beyond them:
 
 - An owner above a restricted directory may grant itself access, and the grant is a recorded
   change.
-- Opening an item the caller may not view is a `404`. A name conflict can still reveal the item,
-  because `blobfs` keeps names unique in a directory.
+- A name conflict can still reveal an item, because `blobfs` keeps names unique in a directory.
 
 ## Lists
 

@@ -2,10 +2,11 @@
 // directories and files, and the spike's record of which directories are
 // restricted.
 //
-//   - Service brings blobfs's schema, go-messaging's, and the spike's own to
-//     their latest migrations, and reads and writes the tree, built by New
-//     over the composition root's pool; its DB is the session other packages'
-//     statements read the tree through and its changes begin transactions on.
+//   - Service reads and writes the tree, built by New over the composition
+//     root's pool. Its Start brings blobfs's schema, go-messaging's, and the
+//     spike's own to their latest migrations, and its DB is the session other
+//     packages' statements read the tree through and its changes begin
+//     transactions on.
 //   - Placement is where a directory is and whether it is restricted.
 //   - Source and Table name the spike's migration set and its history table,
 //     which sit above blobfs's set and go-messaging's.

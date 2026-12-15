@@ -139,8 +139,20 @@ func TestAFailedCheckIsNoRefusal(t *testing.T) {
 	failure := errors.New("SpiceDB is unavailable")
 	s, _ := newService(t, &authority{err: failure})
 	_, err := s.DirectoryPage(t.Context(), callerID, directoryID, lists.Page{}, lists.ListOptions{})
-	if !errors.Is(err, failure) || errors.Is(err, lists.ErrNotFound) {
-		t.Errorf("DirectoryPage: %v, want the check's error and not ErrNotFound", err)
+	if !errors.Is(err, failure) || !errors.Is(err, lists.ErrUnanswered) || errors.Is(err, lists.ErrNotFound) {
+		t.Errorf("DirectoryPage: %v, want ErrUnanswered with the check's error, and not ErrNotFound", err)
+	}
+}
+
+func TestACheckedPageAsksNothingAboutItsDirectory(t *testing.T) {
+	a := &authority{}
+	s, db := newService(t, a)
+	_, err := s.DirectoryPage(t.Context(), callerID, directoryID, lists.Page{}, lists.ListOptions{SkipOpenCheck: true})
+	if !errors.Is(err, errUnreachable) || errors.Is(err, lists.ErrUnanswered) {
+		t.Errorf("DirectoryPage: %v, want the database's error alone", err)
+	}
+	if len(a.checks) != 0 || db.calls != 1 {
+		t.Errorf("%d checks and %d statements, want 0 and 1", len(a.checks), db.calls)
 	}
 }
 
