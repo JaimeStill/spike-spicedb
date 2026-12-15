@@ -223,7 +223,7 @@ func (s *Service) Height(ctx context.Context, session sqlate.Session, directoryI
 // directory no longer at version is [ErrStale], and a missing one is
 // blobfs.ErrNotFound. Holders of one directory don't wait on each other.
 func (s *Service) Hold(ctx context.Context, session sqlate.Session, directoryID string, version int64) error {
-	current, err := s.store.holdDirectory(ctx, session, directoryID)
+	current, err := s.store.hold(ctx, session, directoryID)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = blobfs.ErrNotFound
 	}

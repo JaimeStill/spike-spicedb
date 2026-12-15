@@ -77,8 +77,8 @@ func Routes(service *Service, logger *slog.Logger) []*web.Group {
 	directories.HandleErr("GET", "/{id}/entries", h.directoryPage)
 	directories.HandleErr("POST", "/{id}/directories", h.createDirectory)
 	directories.HandleErr("POST", "/{id}/files", h.createFile)
-	directories.HandleErr("POST", "/{id}/restrict", h.change(service.Restrict))
-	directories.HandleErr("POST", "/{id}/unrestrict", h.change(service.Unrestrict))
+	directories.HandleErr("POST", "/{id}/restrict", onDirectory(service.Restrict))
+	directories.HandleErr("POST", "/{id}/unrestrict", onDirectory(service.Unrestrict))
 	directories.HandleErr("POST", "/{id}/rename", atVersion(directoryType, service.Rename))
 	directories.HandleErr("POST", "/{id}/move", atVersion(directoryType, service.Move))
 	files.HandleErr("GET", "/{id}", h.openFile)
@@ -180,7 +180,7 @@ func (h *handler) directoryPage(w http.ResponseWriter, r *http.Request) error {
 	return writeListing(w, q, listing)
 }
 
-func (h *handler) change(run func(ctx context.Context, caller, id string) error) func(http.ResponseWriter, *http.Request) error {
+func onDirectory(run func(ctx context.Context, caller, id string) error) func(http.ResponseWriter, *http.Request) error {
 	return func(w http.ResponseWriter, r *http.Request) error {
 		id, err := web.PathUUID(r, "id")
 		if err != nil {

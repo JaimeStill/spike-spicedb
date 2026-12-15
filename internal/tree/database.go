@@ -34,7 +34,7 @@ type store struct {
 	liftRestrictionStmt   query.Statement
 	restrictedStmt        query.Rows[string]
 	placementStmt         query.Rows[Placement]
-	holdDirectoryStmt     query.Rows[int64]
+	holdStmt              query.Rows[int64]
 	levelStmt             query.Rows[int64]
 	heightStmt            query.Rows[int64]
 }
@@ -50,7 +50,7 @@ func newStore(catalog *query.Catalog, dialect sqlate.Dialect) (*store, error) {
 		liftRestrictionStmt:   stmts.Statement("lift_restriction"),
 		restrictedStmt:        stmts.Statement("restricted_directories").Scan(query.Scalar[string]),
 		placementStmt:         stmts.Statement("placement").Scan(scanPlacement),
-		holdDirectoryStmt:     stmts.Statement("hold_directory").Scan(query.Scalar[int64]),
+		holdStmt:              stmts.Statement("hold").Scan(query.Scalar[int64]),
 		levelStmt:             stmts.Statement("level").Scan(query.Scalar[int64]),
 		heightStmt:            stmts.Statement("height").Scan(query.Scalar[int64]),
 	}, nil
@@ -105,8 +105,8 @@ func (st *store) placement(ctx context.Context, sess sqlate.Session, directoryID
 	return st.placementStmt.One(ctx, sess, query.Args{"id": directoryID})
 }
 
-func (st *store) holdDirectory(ctx context.Context, sess sqlate.Session, directoryID string) (int64, error) {
-	return st.holdDirectoryStmt.One(ctx, sess, query.Args{"id": directoryID})
+func (st *store) hold(ctx context.Context, sess sqlate.Session, directoryID string) (int64, error) {
+	return st.holdStmt.One(ctx, sess, query.Args{"id": directoryID})
 }
 
 func (st *store) level(ctx context.Context, sess sqlate.Session, directoryID string) (int64, error) {

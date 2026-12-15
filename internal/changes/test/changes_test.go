@@ -145,18 +145,18 @@ type relocation struct {
 	parent, name string
 }
 
-func (r *records) relocate(ctx context.Context, session sqlate.Session, step string, from tree.Placement, parentID, name string) error {
+func (r *records) relocate(ctx context.Context, session sqlate.Session, step string, to relocation) error {
 	r.inTransaction(session, step)
-	r.moved = append(r.moved, relocation{from.ID, from.Version, parentID, name})
+	r.moved = append(r.moved, to)
 	return r.step(ctx, session, step)
 }
 
 func (r *records) MoveDirectory(ctx context.Context, tx *sqlate.Tx, from tree.Placement, parentID, name string) (blobfs.Directory, error) {
-	return blobfs.Directory{Version: from.Version + 1}, r.relocate(ctx, tx, moveDirectory, from, parentID, name)
+	return blobfs.Directory{Version: from.Version + 1}, r.relocate(ctx, tx, moveDirectory, relocation{from.ID, from.Version, parentID, name})
 }
 
 func (r *records) MoveFile(ctx context.Context, session sqlate.Session, from tree.Placement, directoryID, name string) (blobfs.File, error) {
-	return blobfs.File{Version: from.Version + 1}, r.relocate(ctx, session, moveFile, from, directoryID, name)
+	return blobfs.File{Version: from.Version + 1}, r.relocate(ctx, session, moveFile, relocation{from.ID, from.Version, directoryID, name})
 }
 
 func (r *records) CreateDirectory(ctx context.Context, session sqlate.Session, parentID, name string) (blobfs.Directory, error) {

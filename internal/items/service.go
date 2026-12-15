@@ -133,8 +133,8 @@ func (s *Service) Search(ctx context.Context, caller, term string, page lists.Pa
 // and a changes.ErrUncertain that it may be.
 func (s *Service) CreateDirectory(ctx context.Context, caller, parentID string, c CreateDirectory) (Directory, error) {
 	var created blobfs.Directory
-	err := s.createIn(ctx, caller, parentID, c, func(parent Directory) (id string, err error) {
-		created, _, err = s.changes.CreateDirectory(ctx, parent.ID, parent.Version, c.Name)
+	err := s.createIn(ctx, caller, parentID, c, func(parent located) (id string, err error) {
+		created, _, err = s.changes.CreateDirectory(ctx, parent.ID, parent.version, c.Name)
 		return created.ID, err
 	})
 	if err != nil {
@@ -149,8 +149,8 @@ func (s *Service) CreateDirectory(ctx context.Context, caller, parentID string, 
 // level, so it is never changes.ErrTooDeep.
 func (s *Service) CreateFile(ctx context.Context, caller, parentID string, c CreateFile) (File, error) {
 	var created blobfs.File
-	err := s.createIn(ctx, caller, parentID, c, func(parent Directory) (id string, err error) {
-		created, _, err = s.changes.CreateFile(ctx, parent.ID, parent.Version, c.Name, c.Type)
+	err := s.createIn(ctx, caller, parentID, c, func(parent located) (id string, err error) {
+		created, _, err = s.changes.CreateFile(ctx, parent.ID, parent.version, c.Name, c.Type)
 		return created.ID, err
 	})
 	if err != nil {
@@ -163,18 +163,19 @@ type command interface {
 	Validate() error
 }
 
-func (s *Service) createIn(ctx context.Context, caller, parentID string, c command, run func(parent Directory) (id string, err error)) error {
+func (s *Service) createIn(ctx context.Context, caller, parentID string, c command, run func(parent located) (id string, err error)) error {
 	if err := c.Validate(); err != nil {
 		return err
 	}
-	parent, err := s.store.openDirectory(ctx, s.db, parentID)
+	parent, err := s.permit(ctx, caller, createPermission, access.Resource{Type: directoryType, ID: parentID})
 	if err != nil {
 		return err
 	}
-	if err := s.authorize(ctx, caller, createPermission, access.Resource{Type: directoryType, ID: parent.ID}); err != nil {
-		return err
-	}
 	id, err := run(parent)
+	return outcome(id, err)
+}
+
+func outcome(id string, err error) error {
 	if errors.Is(err, changes.ErrNotApplied) {
 		return &NotAppliedError{ID: id, Err: err}
 	}
@@ -246,10 +247,7 @@ func (s *Service) move(ctx context.Context, caller string, item access.Resource,
 		return 0, err
 	}
 	moved, _, err := s.changes.Move(ctx, found.Resource, version, into.ID, into.version)
-	if errors.Is(err, changes.ErrNotApplied) {
-		return 0, &NotAppliedError{ID: found.ID, Err: err}
-	}
-	return moved, err
+	return moved, outcome(found.ID, err)
 }
 
 type located struct {
@@ -296,18 +294,11 @@ func (s *Service) Unrestrict(ctx context.Context, caller, id string) error {
 type change func(ctx context.Context, id string, version int64) (token string, err error)
 
 func (s *Service) changeDirectory(ctx context.Context, caller, id, permission string, run change) error {
-	d, err := s.store.openDirectory(ctx, s.db, id)
-	if err != nil {
-		return fmt.Errorf("items: %s directory %s: %w", permission, id, err)
+	d, err := s.permit(ctx, caller, permission, access.Resource{Type: directoryType, ID: id})
+	if err == nil {
+		_, err = run(ctx, d.ID, d.version)
 	}
-	if err := s.authorize(ctx, caller, permission, access.Resource{Type: directoryType, ID: d.ID}); err != nil {
-		return fmt.Errorf("items: %s directory %s: %w", permission, id, err)
-	}
-	_, err = run(ctx, d.ID, d.Version)
-	if errors.Is(err, changes.ErrNotApplied) {
-		err = &NotAppliedError{ID: d.ID, Err: err}
-	}
-	if err != nil {
+	if err = outcome(d.ID, err); err != nil {
 		return fmt.Errorf("items: %s directory %s: %w", permission, id, err)
 	}
 	return nil

@@ -196,7 +196,7 @@ func (s *Service) Rename(ctx context.Context, item access.Resource, version int6
 		if err != nil {
 			return 0, err
 		}
-		return s.relocate(ctx, tx, item.Type, from, *from.ParentID, name)
+		return s.relocate(ctx, tx, item.Type, from, place{*from.ParentID, name})
 	})
 	if err != nil {
 		return 0, fmt.Errorf("changes: rename %s %s: %w", item.Type, item.ID, err)
@@ -235,16 +235,16 @@ func (s *Service) Move(ctx context.Context, item access.Resource, version int64,
 		if err := s.tree.Hold(ctx, tx, parentID, parentVersion); err != nil {
 			return accesspg.Change{}, err
 		}
-		if moved, err = s.relocate(ctx, tx, item.Type, from, parentID, from.Name); err != nil {
+		if moved, err = s.relocate(ctx, tx, item.Type, from, place{parentID, from.Name}); err != nil {
 			return accesspg.Change{}, err
 		}
-		change := accesspg.Change{Item: access.Resource{Type: item.Type, ID: from.ID}}
-		change.Left = append(change.Left, link(change.Item, "parent", *from.ParentID))
-		if item.Type == file {
-			return change, nil
+		recorded := access.Resource{Type: item.Type, ID: from.ID}
+		left := []access.Relationship{link(recorded, "parent", *from.ParentID)}
+		if item.Type == directory {
+			left = append(left, link(recorded, "access_parent", *from.ParentID))
+			err = s.withinLimit(ctx, tx, from.ID)
 		}
-		change.Left = append(change.Left, link(change.Item, "access_parent", *from.ParentID))
-		return change, s.withinLimit(ctx, tx, from.ID)
+		return accesspg.Change{Item: recorded, Left: left}, err
 	})
 	if err != nil {
 		return 0, "", fmt.Errorf("changes: move %s %s into %s: %w", item.Type, item.ID, parentID, err)
@@ -271,12 +271,16 @@ func (s *Service) locate(ctx context.Context, tx *sqlate.Tx, item access.Resourc
 	return from, nil
 }
 
-func (s *Service) relocate(ctx context.Context, tx *sqlate.Tx, itemType string, from tree.Placement, parentID, name string) (int64, error) {
+type place struct {
+	parentID, name string
+}
+
+func (s *Service) relocate(ctx context.Context, tx *sqlate.Tx, itemType string, from tree.Placement, to place) (int64, error) {
 	if itemType == file {
-		moved, err := s.tree.MoveFile(ctx, tx, from, parentID, name)
+		moved, err := s.tree.MoveFile(ctx, tx, from, to.parentID, to.name)
 		return moved.Version, err
 	}
-	moved, err := s.tree.MoveDirectory(ctx, tx, from, parentID, name)
+	moved, err := s.tree.MoveDirectory(ctx, tx, from, to.parentID, to.name)
 	return moved.Version, err
 }
 
