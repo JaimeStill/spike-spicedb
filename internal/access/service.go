@@ -17,13 +17,14 @@ import (
 	"github.com/JaimeStill/spike-spicedb/schema"
 )
 
-// ImportBatch is the most relationships one write carries, SpiceDB's default
-// cap on a WriteRelationships request, and the most one import message
-// carries.
+// ImportBatch is the most relationships one write carries, the default of
+// SpiceDB's --write-relationships-max-updates-per-call, and the most one
+// import message carries.
 const ImportBatch = 1_000
 
-// LookupBatch is the most resources one Lookup returns, SpiceDB's default
-// cap on a LookupResources limit.
+// LookupBatch is the most resources one Lookup returns, the default of
+// SpiceDB's --max-lookup-resources-limit, above which SpiceDB refuses a
+// LookupResources limit.
 const LookupBatch = 1_000
 
 // Service is a client of SpiceDB. Its methods are safe for concurrent use.
