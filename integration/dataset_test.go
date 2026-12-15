@@ -3,9 +3,11 @@
 package integration_test
 
 import (
+	"context"
 	"maps"
 	"path"
 	"slices"
+	"sync"
 	"testing"
 
 	"github.com/JaimeStill/spike-spicedb/internal/dataset"
@@ -18,16 +20,32 @@ const (
 
 var suiteData = dataset.Options{Items: 2_000, Users: 50, Groups: 10, Readers: []int{1, 10, 100, 1_000}}
 
-func TestLoadingASeedTwiceConverges(t *testing.T) {
-	t.Parallel()
+type suite struct {
+	data   dataset.Dataset
+	loaded dataset.Loaded
+}
+
+var firstLoad = sync.OnceValues(func() (suite, error) {
 	d, err := dataset.New(suiteSeed, suiteData)
 	if err != nil {
-		t.Fatalf("generate: %v", err)
+		return suite{}, err
 	}
-	first, err := d.Load(t.Context(), records, authority, dataset.LoadOptions{})
+	loaded, err := d.Load(context.Background(), records, authority, dataset.LoadOptions{})
+	return suite{d, loaded}, err
+})
+
+func loadSuite(t *testing.T) (dataset.Dataset, dataset.Loaded) {
+	t.Helper()
+	s, err := firstLoad()
 	if err != nil {
-		t.Fatalf("the first load: %v", err)
+		t.Fatalf("the first load of the suite's dataset: %v", err)
 	}
+	return s.data, s.loaded
+}
+
+func TestLoadingASeedTwiceConverges(t *testing.T) {
+	t.Parallel()
+	d, first := loadSuite(t)
 	second, err := d.Load(t.Context(), records, authority, dataset.LoadOptions{})
 	if err != nil {
 		t.Fatalf("the second load: %v", err)

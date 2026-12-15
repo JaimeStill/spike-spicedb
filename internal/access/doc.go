@@ -9,5 +9,6 @@
 //     their parts.
 //
 // Every write returns a freshness token, and every check takes one and
-// answers at least as fresh as it.
+// answers at least as fresh as it; a check given none answers with
+// minimize_latency.
 package access

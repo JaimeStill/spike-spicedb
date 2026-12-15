@@ -58,6 +58,12 @@ func (s *Service) Close() error {
 	return s.pool.Close()
 }
 
+// DB returns the session over the tree's database, for the statements of
+// packages that read the tree.
+func (s *Service) DB() *sqlate.DB {
+	return s.db
+}
+
 func (s *Service) migrate(ctx context.Context) error {
 	if err := s.store.migrate(ctx, s.db); err != nil {
 		return err

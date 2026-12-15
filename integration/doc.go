@@ -15,7 +15,17 @@
 //     readers of 1, 10, 100, and 1,000 grants, and checks that the second
 //     load touches what the first imported, that PostgreSQL records each
 //     restricted directory, and that the root's viewer is refused in each
-//     and allowed where nothing above is restricted.
+//     and allowed where nothing above is restricted. Its first load is the
+//     one every test of the dataset shares.
+//   - the list test walks every page, three entries to a page, of every
+//     directory of the dataset that each named reader, the root's viewer,
+//     the root's owner, and an owner above a restricted directory may open,
+//     and compares the entries and totals with SpiceDB's own bulk checks of
+//     open and manage on every child; every other directory is refused as
+//     not found. It counts SpiceDB's calls on each page, refuses one
+//     directory's cursor on another, and polls a page without a token until
+//     it agrees. It runs before the parallel tests, so the root holds the
+//     dataset's directories alone.
 //   - the restriction test restricts, then unrestricts, a directory through
 //     the changes package, and observes both stores before each write.
 //

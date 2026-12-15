@@ -146,10 +146,10 @@ func batches(relationships []*v1.Relationship) iter.Seq[[]*v1.Relationship] {
 }
 
 // Allowed reports whether subject has permission on resource, at least as
-// fresh as freshness.
+// fresh as freshness, or with minimize_latency when freshness is nil.
 func (s *Service) Allowed(ctx context.Context, freshness *v1.ZedToken, subject *v1.SubjectReference, permission string, resource *v1.ObjectReference) (bool, error) {
 	response, err := s.client.CheckPermission(ctx, &v1.CheckPermissionRequest{
-		Consistency: atLeastAsFresh(freshness),
+		Consistency: consistency(freshness),
 		Resource:    resource,
 		Permission:  permission,
 		Subject:     subject,
@@ -161,10 +161,11 @@ func (s *Service) Allowed(ctx context.Context, freshness *v1.ZedToken, subject *
 }
 
 // AllowedAmong answers every check in one request, at least as fresh as
-// freshness, in the order of items.
+// freshness, or with minimize_latency when freshness is nil, in the order of
+// items.
 func (s *Service) AllowedAmong(ctx context.Context, freshness *v1.ZedToken, items []*v1.CheckBulkPermissionsRequestItem) ([]bool, error) {
 	response, err := s.client.CheckBulkPermissions(ctx, &v1.CheckBulkPermissionsRequest{
-		Consistency: atLeastAsFresh(freshness),
+		Consistency: consistency(freshness),
 		Items:       items,
 	})
 	if err != nil {
@@ -198,6 +199,9 @@ func asked(item *v1.CheckBulkPermissionsRequestItem) string {
 		subject.Object.ObjectType, subject.Object.ObjectId, subject.OptionalRelation)
 }
 
-func atLeastAsFresh(token *v1.ZedToken) *v1.Consistency {
+func consistency(token *v1.ZedToken) *v1.Consistency {
+	if token == nil {
+		return &v1.Consistency{Requirement: &v1.Consistency_MinimizeLatency{MinimizeLatency: true}}
+	}
 	return &v1.Consistency{Requirement: &v1.Consistency_AtLeastAsFresh{AtLeastAsFresh: token}}
 }
