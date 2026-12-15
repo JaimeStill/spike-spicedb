@@ -136,7 +136,7 @@ Two-way. Nothing is released, and the databases can be rebuilt.
 
 ## Progress
 
-slices 1/4 committed · standards — · spec — · editor —
+slices 2/4 committed · standards — · spec — · editor —
 
 ## Decisions
 
