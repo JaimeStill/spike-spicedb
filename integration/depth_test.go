@@ -49,24 +49,21 @@ type chain struct {
 	token     *v1.ZedToken
 	member    *v1.SubjectReference
 	outsider  *v1.SubjectReference
-	top       *v1.ObjectReference
+	root      *v1.ObjectReference
 	directory *v1.ObjectReference
 	file      *v1.ObjectReference
 }
 
 func grantThroughChain(t *testing.T, levels, groups int, relation string) chain {
 	t.Helper()
-	c := chain{member: user(newID()), outsider: user(newID()), file: file(newID())}
+	c := chain{member: user(newID()), outsider: user(newID()), root: directory(newID()), file: file(newID())}
+	c.directory = c.root
 	var relationships []*v1.Relationship
 	for range levels {
 		d := directory(newID())
-		if c.directory == nil {
-			c.top = d
-		} else {
-			relationships = append(relationships,
-				relate(d, "parent", itself(c.directory)),
-				relate(d, "access_parent", itself(c.directory)))
-		}
+		relationships = append(relationships,
+			relate(d, "parent", itself(c.directory)),
+			relate(d, "access_parent", itself(c.directory)))
 		c.directory = d
 	}
 	relationships = append(relationships, relate(c.file, "parent", itself(c.directory)))
@@ -76,7 +73,7 @@ func grantThroughChain(t *testing.T, levels, groups int, relation string) chain 
 		relationships = append(relationships, relate(group(g), "member", grantee))
 		grantee = members(g)
 	}
-	relationships = append(relationships, relate(c.top, relation, grantee))
+	relationships = append(relationships, relate(c.root, relation, grantee))
 	c.token = write(t, relationships...)
 	return c
 }
@@ -97,8 +94,8 @@ func TestEveryOperationAtTheCaps(t *testing.T) {
 						want = allowed
 					}
 					if got := ask(t, c.token, c.member, operation, resource); got != want {
-						t.Errorf("%s through %d groups, %s on the deepest %s: %v, want %v",
-							relation, groupCap, operation, resource.ObjectType, got, want)
+						t.Errorf("%s on the root through %d groups, %s on the %s %d levels below: %v, want %v",
+							relation, groupCap, operation, resource.ObjectType, levelCap, got, want)
 					}
 				}
 			}
@@ -120,24 +117,29 @@ func TestDepthBoundaryOfViewingAFile(t *testing.T) {
 	} {
 		t.Run(series.name, func(t *testing.T) {
 			t.Parallel()
-			reach := 0
-			for n := 1; reach == n-1; n++ {
+			reach := -1
+			for n := 0; ; n++ {
 				if n > scanLimit {
 					t.Fatalf("no depth error up to %d", scanLimit)
 				}
 				levels, groups := series.shape(n)
 				c := grantThroughChain(t, levels, groups, "viewer")
-				switch got := ask(t, c.token, c.member, "view", c.file); got {
-				case allowed:
-					reach = n
-				case refused:
-					t.Fatalf("%d levels, %d groups: %v before the depth limit", levels, groups, got)
+				got := ask(t, c.token, c.member, "view", c.file)
+				if got == tooDeep {
+					break
 				}
+				if got != allowed {
+					t.Fatalf("%d levels below the root, %d groups: %v before the depth limit", levels, groups, got)
+				}
+				reach = n
 			}
-			t.Logf("view on a file: allowed up to %d, depth exceeded at %d; levels plus groups reach %d",
+			if reach < 0 {
+				t.Fatal("depth exceeded at 0")
+			}
+			t.Logf("view on a file: allowed up to %d, depth exceeded at %d; levels below the root plus groups reach %d",
 				reach, reach+1, reach+series.fixed)
 			if reach+series.fixed != fileReach {
-				t.Errorf("levels plus groups reach %d, want %d", reach+series.fixed, fileReach)
+				t.Errorf("levels below the root plus groups reach %d, want %d", reach+series.fixed, fileReach)
 			}
 		})
 	}
@@ -167,15 +169,27 @@ func TestDepthErrors(t *testing.T) {
 
 func TestShallowGrantBesideAChainTooDeep(t *testing.T) {
 	t.Parallel()
-	counts := map[outcome]int{}
+	fresh := map[outcome]int{}
 	for range trials {
-		c := grantThroughChain(t, 1, tooManyFor, "viewer")
-		if got := ask(t, c.token, c.outsider, "view", c.top); got != tooDeep {
-			t.Fatalf("an outsider viewing the directory before its grant: %v, want %v", got, tooDeep)
-		}
-		token := write(t, relate(c.top, "viewer", c.outsider))
-		counts[ask(t, token, c.outsider, "view", c.top)]++
+		c, token := shallowGrantBesideAChainTooDeep(t)
+		fresh[ask(t, token, c.outsider, "view", c.root)]++
 	}
-	t.Logf("%d checks of a direct grant beside %d nested groups: %d allowed, %d refused, %d depth exceeded",
-		trials, tooManyFor, counts[allowed], counts[refused], counts[tooDeep])
+	same := map[outcome]int{}
+	c, token := shallowGrantBesideAChainTooDeep(t)
+	for range trials {
+		same[ask(t, token, c.outsider, "view", c.root)]++
+	}
+	t.Logf("a direct grant beside %d nested groups, %d checks on a fresh tree each: %d allowed, %d refused, %d depth exceeded",
+		tooManyFor, trials, fresh[allowed], fresh[refused], fresh[tooDeep])
+	t.Logf("a direct grant beside %d nested groups, %d checks on one tree with one token: %d allowed, %d refused, %d depth exceeded",
+		tooManyFor, trials, same[allowed], same[refused], same[tooDeep])
+}
+
+func shallowGrantBesideAChainTooDeep(t *testing.T) (chain, *v1.ZedToken) {
+	t.Helper()
+	c := grantThroughChain(t, 0, tooManyFor, "viewer")
+	if got := ask(t, c.token, c.outsider, "view", c.root); got != tooDeep {
+		t.Fatalf("an outsider viewing the directory before its grant: %v, want %v", got, tooDeep)
+	}
+	return c, write(t, relate(c.root, "viewer", c.outsider))
 }
