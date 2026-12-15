@@ -7,7 +7,7 @@ reach. Each entry is marked:
 - **Documented**: SpiceDB's or zed's source says so, at the link.
 - **Observed**: the [assertions][assertions], which `mise run check` validates, or a named test of
   the [integration suite](../integration), which `mise run test:integration` runs against SpiceDB
-  v1.57.2. The suite's figures are from its run on 2026-12-14.
+  v1.58.0. The suite's figures are from its run on 2026-12-15.
 
 ## Types, relations, and permissions
 
@@ -143,7 +143,7 @@ the item checked, or the groups nested between a grant and its member.
   **Observed:** at the caps, every operation answers correctly (`TestEveryOperationAtTheCaps`).
 - **Documented:** `zed validate`, which the check runs, stops a check at 25 steps
   ([assertions.go][zed-depth]), so depth is tested only in the integration suite. zed 1.2.1 embeds
-  a SpiceDB from just after v1.56.0 ([go.mod][zed-mod]), while the stack runs v1.57.2.
+  a SpiceDB from just after v1.56.0 ([go.mod][zed-mod]), while the stack runs v1.58.0.
 
 ## What the depth test observed
 
@@ -153,13 +153,13 @@ the item checked, or the groups nested between a grant and its member.
   directory that also holds a grant through 60 nested groups. Before its own grant, the user gets
   the depth error there. With it, the user was allowed in 200 of 200 checks, each on a fresh tree,
   and in 200 of 200 on one tree with one token: 0 refused, 0 errors.
-- **Documented:** SpiceDB v1.57.2 answers a union, such as `view`'s grants, with the first of its
+- **Documented:** SpiceDB v1.58.0 answers a union, such as `view`'s grants, with the first of its
   branches to decide: an error, or a branch that allows ([check.go][union]). A depth error beside a
   valid shallow grant is possible, so the 400 allowed checks are evidence, not a guarantee.
 
 [schema]: ../schema/schema.zed
 [assertions]: ../schema/assertions.yaml
-[serve]: https://github.com/authzed/spicedb/blob/v1.57.2/pkg/cmd/serve.go#L165
+[serve]: https://github.com/authzed/spicedb/blob/v1.58.0/pkg/cmd/serve.go#L165
 [zed-depth]: https://github.com/authzed/spicedb/blob/bb9e61b5f956/pkg/development/assertions.go#L14
 [zed-mod]: https://github.com/authzed/zed/blob/v1.2.1/go.mod#L20
-[union]: https://github.com/authzed/spicedb/blob/v1.57.2/internal/graph/check.go#L1083-L1127
+[union]: https://github.com/authzed/spicedb/blob/v1.58.0/internal/graph/check.go#L1100-L1148

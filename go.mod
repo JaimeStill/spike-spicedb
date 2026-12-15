@@ -9,7 +9,7 @@ require (
 	github.com/standards-lab/blobfs/postgres v0.7.0
 	github.com/standards-lab/sqlate v0.9.0
 	github.com/standards-lab/sqlate/postgres v0.10.0
-	google.golang.org/genproto/googleapis/rpc v0.0.0-20260921155816-b14227669459
+	google.golang.org/genproto/googleapis/rpc v0.0.0-20261214173527-5f09e1c32006
 	google.golang.org/grpc v1.86.0
 )
 

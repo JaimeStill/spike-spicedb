@@ -1,6 +1,6 @@
 # SpiceDB on PostgreSQL: the migrate stage migrates its datastore, and the serve stage serves it.
 # See architecture/standards/go-elemental/principles/release-and-ci.md
-FROM authzed/spicedb:v1.57.2 AS spicedb
+FROM authzed/spicedb:v1.58.0 AS spicedb
 
 ENV SPICEDB_DATASTORE_ENGINE=postgres \
     SPICEDB_DATASTORE_CONN_URI=postgres://app:app@postgres:5432/spicedb?sslmode=disable
