@@ -1,0 +1,83 @@
+package tree
+
+import (
+	"context"
+	"embed"
+	"fmt"
+
+	blobfspg "github.com/standards-lab/blobfs/postgres"
+	"github.com/standards-lab/sqlate"
+	"github.com/standards-lab/sqlate/migrate"
+	"github.com/standards-lab/sqlate/query"
+)
+
+const (
+	// Source is the spike's migration set's name and the prefix of every
+	// object the set owns.
+	Source = "spike"
+
+	// Table is the history table the spike's migrations are recorded in,
+	// apart from blobfs's.
+	Table = "spike_schema_version"
+)
+
+//go:embed migrations/*.sql
+var migrationFiles embed.FS
+
+//go:embed statements/*.sql
+var statementFiles embed.FS
+
+type store struct {
+	stmts                 *query.Statements
+	recordRestrictionStmt query.Statement
+	liftRestrictionStmt   query.Statement
+	restrictedStmt        query.Rows[string]
+}
+
+func newStore(catalog *query.Catalog, dialect sqlate.Dialect) (*store, error) {
+	stmts, err := catalog.Compile(statementFiles, "statements", dialect)
+	if err != nil {
+		return nil, fmt.Errorf("tree: %w", err)
+	}
+	return &store{
+		stmts:                 stmts,
+		recordRestrictionStmt: stmts.Statement("record_restriction"),
+		liftRestrictionStmt:   stmts.Statement("lift_restriction"),
+		restrictedStmt:        stmts.Statement("restricted_directories").Scan(query.Scalar[string]),
+	}, nil
+}
+
+func (st *store) migrate(ctx context.Context, db *sqlate.DB) error {
+	blobfsSet, err := blobfspg.Migrations()
+	if err != nil {
+		return err
+	}
+	files, err := migrate.Files(migrationFiles, "migrations")
+	if err != nil {
+		return fmt.Errorf("tree: %w", err)
+	}
+	own := migrate.Set{Name: Source, Table: Table, Migrations: files}
+	migrator, err := migrate.New(db, []migrate.Set{blobfsSet, own}, migrate.Options{})
+	if err != nil {
+		return err
+	}
+	return migrator.Up(ctx)
+}
+
+func (st *store) Verify(ctx context.Context, sess sqlate.Session) error {
+	return st.stmts.Verify(ctx, sess)
+}
+
+func (st *store) recordRestriction(ctx context.Context, sess sqlate.Session, directoryID string) error {
+	_, err := st.recordRestrictionStmt.Exec(ctx, sess, query.Args{"directory_id": directoryID})
+	return err
+}
+
+func (st *store) liftRestriction(ctx context.Context, sess sqlate.Session, directoryID string) error {
+	_, err := st.liftRestrictionStmt.Exec(ctx, sess, query.Args{"directory_id": directoryID})
+	return err
+}
+
+func (st *store) restricted(ctx context.Context, sess sqlate.Session) ([]string, error) {
+	return st.restrictedStmt.All(ctx, sess, query.Args{})
+}

@@ -18,24 +18,61 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 
+	"github.com/JaimeStill/spike-spicedb/internal/access"
+	"github.com/JaimeStill/spike-spicedb/internal/tree"
 	"github.com/JaimeStill/spike-spicedb/schema"
 )
 
-var client *authzed.Client
+var (
+	client    *authzed.Client
+	authority *access.Service
+	records   *tree.Service
+)
 
 func TestMain(m *testing.M) {
-	c, err := connect(context.Background())
-	if err != nil {
+	if err := open(context.Background()); err != nil {
 		_, _ = fmt.Fprintln(os.Stderr, "integration:", err)
 		os.Exit(1)
 	}
-	client = c
 	code := m.Run()
-	if err := client.Close(); err != nil {
-		_, _ = fmt.Fprintln(os.Stderr, "integration: close the client:", err)
+	if err := closeAll(); err != nil {
+		_, _ = fmt.Fprintln(os.Stderr, "integration: close:", err)
 		code = 1
 	}
 	os.Exit(code)
+}
+
+func open(ctx context.Context) error {
+	dsn := os.Getenv("DATABASE_DSN")
+	if dsn == "" {
+		return errors.New("DATABASE_DSN is unset; run the suite with `mise run test:integration`")
+	}
+	c, err := connect(ctx)
+	if err != nil {
+		return err
+	}
+	client = c
+	if authority, err = access.New(ctx, os.Getenv("SPICEDB_ENDPOINT"), os.Getenv("SPICEDB_KEY")); err != nil {
+		return errors.Join(fmt.Errorf("open the access authority: %w", err), closeAll())
+	}
+	if records, err = tree.New(ctx, dsn); err != nil {
+		return errors.Join(fmt.Errorf("open the tree: %w", err), closeAll())
+	}
+	return nil
+}
+
+func closeAll() error {
+	var errs []error
+	if records != nil {
+		errs = append(errs, records.Close())
+	}
+	if authority != nil {
+		errs = append(errs, authority.Close())
+	}
+	if client != nil {
+		errs = append(errs, client.Close())
+	}
+	return errors.Join(errs...)
 }
 
 func connect(ctx context.Context) (*authzed.Client, error) {

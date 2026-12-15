@@ -9,6 +9,8 @@ import (
 	"text/tabwriter"
 
 	v1 "github.com/authzed/authzed-go/proto/authzed/api/v1"
+
+	"github.com/JaimeStill/spike-spicedb/internal/access"
 )
 
 var permissions = []struct {
@@ -35,14 +37,18 @@ func (r *report) matrix(ctx context.Context, freshness *v1.ZedToken) error {
 				items = append(items, &v1.CheckBulkPermissionsRequestItem{
 					Resource:   r.objects[path],
 					Permission: p.name,
-					Subject:    user(u),
+					Subject:    access.User(u),
 				})
 			}
 		}
 	}
-	granted, err := r.access.allowedAmong(ctx, freshness, items)
+	answers, err := r.access.AllowedAmong(ctx, freshness, items)
 	if err != nil {
 		return fmt.Errorf("check every user's permissions: %w", err)
+	}
+	granted := make(map[question]bool, len(items))
+	for i, item := range items {
+		granted[question{item.Subject.Object.ObjectId, item.Permission, item.Resource.ObjectId}] = answers[i]
 	}
 
 	if _, err := fmt.Fprintln(r.out, "Each user's permissions, as SpiceDB answers them: v view, e edit, m manage"); err != nil {
