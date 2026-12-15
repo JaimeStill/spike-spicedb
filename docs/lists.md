@@ -21,14 +21,18 @@ never stops it.
 - **Observed:** at 100,000 items, the `granted` lookup of the reader with 10,000 grants returned
   all 10,000, without an error, followed in batches of 1,000 under one cursor per resource type.
 - **Observed:** at 100,000 items, every list of every reader matches SpiceDB's own checks, page by
-  page, untimed, at least as fresh as the load. For each reader, `CheckBulkPermissions` answers
-  `granted` and `open` on all 100,001 items, the root included, and `manage` on the 500 restricted
-  directories, and the measure program walks each list at 1,000 a page and compares every entry
-  and every page's total with those answers. "Shared with me" is the items that check `granted`.
-  The search for the empty term is the items that check `open` and, by name only, the restricted
-  directories that check `manage` and not `open`. Each of the 10,001 directories either lists the
-  children that check the same, or refuses the reader with `ErrNotFound`, exactly when it checks no
-  on `open`. Each list is ordered by name, byte by byte, then kind, then id. Every reader passed:
+  page. The checks are untimed and at least as fresh as the load. For each reader,
+  `CheckBulkPermissions` answers `granted` and `open` on all 100,001 items, the root included, and
+  `manage` on the 500 restricted directories. The measure program walks each list at 1,000 a page
+  and compares every entry and every page's total with those answers:
+  - "Shared with me" holds the items that check `granted`.
+  - The search for the empty term holds the items that check `open` and, by name only, the
+    restricted directories that check `manage` and not `open`.
+  - Each of the 10,001 directory pages holds the children that pass the same checks as search. A
+    directory that checks no on `open` refuses the reader with `ErrNotFound`, and no other does.
+  - Each list is ordered by name, byte by byte, then kind, then id.
+
+  Every reader passed:
 
 | Reader | Shared with me: pages, entries | Search for "": pages, entries (name only) | Directory pages: directories, pages, entries | Refused |
 |---|--:|--:|--:|--:|
@@ -63,22 +67,21 @@ arguments; nothing copies a relationship ([package lists](../internal/lists/doc.
 ## The run
 
 - **Environment:** SpiceDB v1.58.0 and PostgreSQL 19.0, each in Docker, on one machine with 22 CPUs
-  and 30 GiB of memory, on 2026-12-15. The run's wall time was 321 seconds; loading took 42. The
-  verdict's checks of every list added about 160 seconds over the run before them, which compared
-  totals alone.
+  and 30 GiB of memory, on 2026-12-15. The run's wall time was 321 seconds; loading took 42.
 - **Dataset:** seed 20261215 with the dataset's default options
   ([package dataset](../internal/dataset/doc.go)): 100,000 items, 10,000 directories (500 of them
-  restricted) and 90,000 files, at most 12 levels deep; 1,000 users in 104 groups; 21,102 grants. The named
-  readers hold 1, 100, 1,000, and 10,000 grants, the second and fourth through two nested groups,
-  and the root's viewer holds `viewer` on the root alone.
+  restricted) and 90,000 files, at most 12 levels deep; 1,000 users in 104 groups; 21,102 grants.
+  The named readers hold 1, 100, 1,000, and 10,000 grants, the second and fourth through two
+  nested groups, and the root's viewer holds `viewer` on the root alone.
 - **Method:** for each reader, one warm-up run of every measure, not counted, then 20 runs of
-  each, every one under `minimize_latency`, as lists run in use; each run gave the warm-up's result
-  sizes. p50, p95, and max are by nearest rank ([package measure](../internal/measure/doc.go)).
+  each, every one under `minimize_latency`, as lists run in use. Every timed run returned the
+  warm-up's result sizes. p50, p95, and max are by nearest rank
+  ([package measure](../internal/measure/doc.go)).
 - **Measures:** `LookupResources` on `granted` and on `view`, each on directories and files,
   followed whole in batches of 1,000; `view` is the baseline, unbounded under a grant on the root.
-  The lists are each first page at the default size of 50, with the list's total. The directory is
-  the root for the root's viewer and, for each other reader, the directory it may open with the most
-  children; the reader with one grant, on a file, can open none. The search term is "7", which
+  Each list measure is the list's first page at the default size of 50, with its total. The
+  directory is the root for the root's viewer and, for each other reader, the directory it may open
+  with the most children; the reader with one grant, on a file, can open none. The search term is "7", which
   40,951 of the 100,000 names hold.
 
 ## The figures
@@ -113,9 +116,9 @@ arguments; nothing copies a relationship ([package lists](../internal/lists/doc.
 
 - **Observed:** "shared with me" grows with the caller's grants, to 63 ms at p50 for 10,000; the
   `granted` lookup alone takes 44 ms at p50 for the same reader.
-- **Observed:** search grows with what the caller may view: 1,032 ms at p50 for the reader with
-  10,000 grants, whose search walks 18,730 matches of 45,746 viewable items, and 104 ms for the
-  root's viewer, whose walk starts at one directory.
+- **Observed:** search grows with the caller's grants, the walk's starting points, more than with
+  what the caller may view: 1,032 ms at p50 for the reader with 10,000 grants, who may view 45,746
+  items, and 104 ms for the root's viewer, whose one grant reaches 61,450.
 - **Observed:** in this run, a directory page took at most 3.7 ms at p95 for any reader, since it
   asks one check and at most one bulk check; the p95 varies between runs, and an earlier run
   measured 6.6 ms.

@@ -4,8 +4,9 @@ This spike tests whether [SpiceDB](https://authzed.com/docs/spicedb) can decide 
 system that owns its own data, while that system stays independent of SpiceDB's client and keeps its
 lists exact. [context/README.md](context/README.md) has the question and the evidence it needs.
 
-The repository starts SpiceDB and PostgreSQL, tests the SpiceDB schema, and runs a scenario that
-checks who may do what in a tree kept by [blobfs](https://github.com/standards-lab/blobfs).
+The repository starts SpiceDB and PostgreSQL, tests the SpiceDB schema, runs a scenario that checks
+who may do what in a tree kept by [blobfs](https://github.com/standards-lab/blobfs), and measures
+the lists on a generated tree.
 
 ## Run the stack
 
@@ -49,19 +50,22 @@ first, because the program deletes the one grant it revokes and nothing else.
 
 ## Run the measurement
 
-It needs no running stack:
+The measurement times SpiceDB's lookups and each list on a 100,000-item tree, then checks that the
+lists match SpiceDB. It needs no running stack:
 
 ```sh
 mise run measure
 ```
 
-The program in [cmd/measure](cmd/measure) loads a 100,000-item tree through blobfs and SpiceDB, then
-times SpiceDB's lookups and each list for readers with 1, 100, 1,000, and 10,000 grants and for the
-root's viewer, and prints the table. Last, it prints the verdict: whether the lists still match
-SpiceDB's checks at that size. It exits nonzero if they don't. The mise task builds and starts a
-PostgreSQL and SpiceDB of its own, as the compose project `spike-spicedb-measure` on ports 5448 and
-50053 (`MEASURE_POSTGRES_PORT` and `MEASURE_SPICEDB_PORT` change them), and removes that stack and its
-data whatever the result. It never touches the development stack. A run takes about three minutes;
+The mise task builds and starts its own PostgreSQL and SpiceDB, as the compose project
+`spike-spicedb-measure` on ports 5448 and 50053, and removes that stack and its data whatever the
+result. It never touches the development stack. `MEASURE_POSTGRES_PORT` and `MEASURE_SPICEDB_PORT`
+change the ports.
+
+The program in [cmd/measure](cmd/measure) loads the tree through blobfs and SpiceDB, times the
+lookups and lists for readers with 1, 100, 1,000, and 10,000 grants and for the root's viewer, and
+prints the table. Last, it prints the verdict: whether every list still matches SpiceDB's checks at
+that size. It exits nonzero if one doesn't. A run takes about five minutes;
 [the lists at 100,000 items](docs/lists.md) records its figures.
 
 ## Run the check

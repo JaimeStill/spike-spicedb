@@ -50,14 +50,16 @@ none: it covers missed writes (item 3) and the delay after a revoke (item 4).
   directories, and files, and its [assertions](../schema/assertions.yaml)
 - **full schema** (built): the schema that answers every scenario, with one permission for each
   operation, and [the access model as tested](../docs/ontology.md)
-- **lists** (planned): exact pages and totals from the caller's grants and the tree in SQL
+- **lists** (built): exact pages and totals from the caller's grants and the tree in SQL, in
+  [package lists](../internal/lists/doc.go), and [the lists at 100,000 items](../docs/lists.md)
 - **go-access** (planned): the interface, its conformance suite, and the `spicedb` and `postgres`
   sub-modules, each a nested module
 - **service** (planned): the small service over directories and files, built on those libraries
-- **proof** (planned): generated data, the independent evaluator, failures, delay, and operating cost
+- **proof** (planned): the independent evaluator, the 1M-item run, failures, delay, and operating
+  cost
 
 ## Prior art
 
 `references.toml` lists the repositories this spike reads. `spike-access-model`, archived, decided
-access in SQL alone; its scope predicate and data generator may be reused. `go-storage` and
-`go-messaging` are the models for a base module with provider sub-modules.
+access in SQL alone; its scope predicate may be reused. `go-storage` and `go-messaging` are the
+models for a base module with provider sub-modules.

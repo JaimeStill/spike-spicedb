@@ -113,7 +113,7 @@ Two-way: the spike releases nothing, and every piece stays inside this repositor
 
 ## Progress
 
-slices 6/6 committed · standards done · spec done (round 2) · editor —
+slices 6/6 committed · standards done · spec done (round 2) · editor done
 - slice 1: left the setup page's `minimize_latency` freshness observation as is; a re-probe missed writes on v1.57.2 and v1.58.0 alike. For `proof`, which measures the delay after a revoke.
 - slice 6: the first 100,000-item run failed "shared with me" and search for the 10,000-grant reader: the lists shrank a lookup's limit mid-cursor, which SpiceDB refuses. A bug within the design, not a stop; slice 6 fixes it and reruns.
 - spec round 1: behavior 8 compared only totals at 100,000 items; closed by comparing every page of every list for every named reader. The freshness-token option stays as API rule 4's seam.
@@ -124,15 +124,11 @@ slices 6/6 committed · standards done · spec done (round 2) · editor —
 - setup: the libraries start as nested modules of this repository and graduate only once the answer is accepted.
 - foundation: PostgreSQL stays at its latest, 19.0, although 18 is the latest SpiceDB v1.57.2 lists as tested.
 - access-model: rejected an `inherits` flag that inheriting requires, with `&`, in place of `access_parent`: it needs a `user:*` wildcard.
-- lists: "shared with me" and search take `LookupResources` on `granted`, then expand over the tree in SQL; rejected `LookupResources` on `view` (unbounded under a grant on the root), a SQL page filtered by `CheckBulkPermissions` (no exact total), Materialize (AuthZed Dedicated only), and OpenFGA's `ListObjects` (capped).
-- lists: a directory page is a check of `open` on the directory, then SQL, then one bulk check of `open` and `manage` over its restricted children.
-- lists: the owners above a restricted directory see it by name only, through `manage` on directory pages and an `owner`-only permission in search.
-- lists: PostgreSQL keeps one row per restricted directory, keyed to blobfs, and an absent row means the directory inherits; lists trust it.
-- lists: the tree is expanded by a recursive query over blobfs's `parent_id`; a closure table is rejected unless measurements require it.
-- lists: "shared with me" is the granted items themselves; search is a case-insensitive substring match, expanding down from grants and then filtering.
-- lists: lookup results live only for one request; nothing stores them.
+- lists: "shared with me" and search start from `LookupResources` on `granted`; rejected `LookupResources` on `view` (unbounded under a grant on the root), a SQL page filtered by `CheckBulkPermissions` (no exact total), Materialize (AuthZed Dedicated only), and OpenFGA's `ListObjects` (capped).
+- lists: rejected a closure table; the recursive query over blobfs's `parent_id` stands unless measurements require one.
 - lists: the seeded tree-and-grants generator here replaces spike-access-model's `dataset`, which models units and documents and has no tag; `proof` reuses it.
 - lists: exactness here is checked against SpiceDB's own bulk checks; the independent evaluator and the 1M-item scale are left to `proof`.
 - lists: the stop is exactness or an error or truncation at 10,000 grants, never latency.
+- lists: a directory page's bulk check stays unbatched, failing past 5,000 restricted children (SpiceDB's 10,000-item cap); `library-design` decides batching, and the tree's idle-pool size.
 
 ## Pending edits
