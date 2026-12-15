@@ -40,3 +40,7 @@ run = "docker compose down -v"
 description = "Build the scenario's tree in the development PostgreSQL on POSTGRES_PORT (default 5446) and its relationships in SpiceDB on SPICEDB_PORT (default 50051), and print each check's expected and actual answer, exiting nonzero on a mismatch; a repeat gives the same result"
 env = { DATABASE_DSN = "postgres://app:app@127.0.0.1:{{ get_env(name='POSTGRES_PORT', default='5446') }}/app?sslmode=disable", SPICEDB_ENDPOINT = "127.0.0.1:{{ get_env(name='SPICEDB_PORT', default='50051') }}", SPICEDB_KEY = "spike-spicedb" }
 run = "go run ./cmd/scenario"
+
+[tasks."test:integration"]
+description = "Build and start a PostgreSQL and SpiceDB of the suite's own, as compose project spike-spicedb-test on INTEGRATION_POSTGRES_PORT (default 5447) and INTEGRATION_SPICEDB_PORT (default 50052), run the integration suite against them, then remove them and their data whatever the result, exiting with the suite's status; never touches the development stack"
+run = "scripts/integration.sh"
