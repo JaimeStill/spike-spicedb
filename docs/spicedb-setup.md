@@ -1,6 +1,6 @@
 # SpiceDB: limits and setup findings
 
-This page records what SpiceDB v1.57.2 allows in an object ID and a write, what a check returns
+This page records what SpiceDB v1.58.0 allows in an object ID and a write, what a check returns
 around a write, and what running SpiceDB on PostgreSQL 19.0 showed. Each entry is marked:
 
 - **Documented**: SpiceDB's documentation or source says so, at the link.
@@ -73,7 +73,7 @@ around a write, and what running SpiceDB on PostgreSQL 19.0 showed. Each entry i
 
 ## Running SpiceDB in this stack
 
-- **Documented:** the source names PostgreSQL 14 as the minimum and 18 as the latest tested
+- **Documented:** the source names PostgreSQL 15 as the minimum and 18 as the latest tested
   ([version.go][version]), and the documentation asks for 15 or newer for the best performance
   ([datastores][]). **Observed:** 19.0 worked for the migrations, the schema, writes, deletes, and
   checks.
@@ -123,10 +123,10 @@ around a write, and what running SpiceDB on PostgreSQL 19.0 showed. Each entry i
 [consistency]: https://authzed.com/docs/spicedb/concepts/consistency
 [raw]: https://authzed.com/docs/spicedb/concepts/read-after-write
 [datastores]: https://authzed.com/docs/spicedb/concepts/datastores
-[serve]: https://github.com/authzed/spicedb/blob/v1.57.2/pkg/cmd/serve.go
-[psk]: https://github.com/authzed/spicedb/blob/v1.57.2/internal/auth/presharedkey.go
-[version]: https://github.com/authzed/spicedb/blob/v1.57.2/internal/datastore/postgres/version/version.go
-[telemetry]: https://github.com/authzed/spicedb/blob/v1.57.2/internal/telemetry/reporter.go
-[releases]: https://github.com/authzed/spicedb/blob/v1.57.2/pkg/releases/cli.go
+[serve]: https://github.com/authzed/spicedb/blob/v1.58.0/pkg/cmd/serve.go
+[psk]: https://github.com/authzed/spicedb/blob/v1.58.0/internal/auth/presharedkey.go
+[version]: https://github.com/authzed/spicedb/blob/v1.58.0/internal/datastore/postgres/version/version.go
+[telemetry]: https://github.com/authzed/spicedb/blob/v1.58.0/internal/telemetry/reporter.go
+[releases]: https://github.com/authzed/spicedb/blob/v1.58.0/pkg/releases/cli.go
 [client]: https://github.com/authzed/authzed-go/blob/v1.11.0/v1/client.go
 [blobfs]: https://github.com/standards-lab/blobfs/blob/v0.9.0/data/protocols.go

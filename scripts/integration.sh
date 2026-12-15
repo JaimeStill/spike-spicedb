@@ -13,5 +13,6 @@ stack=(docker compose -p spike-spicedb-test)
 
 trap '"${stack[@]}" down -v' EXIT
 "${stack[@]}" up -d --wait --build
-SPICEDB_ENDPOINT="127.0.0.1:$SPICEDB_PORT" SPICEDB_KEY=spike-spicedb \
+DATABASE_DSN="postgres://app:app@127.0.0.1:$POSTGRES_PORT/app?sslmode=disable" \
+  SPICEDB_ENDPOINT="127.0.0.1:$SPICEDB_PORT" SPICEDB_KEY=spike-spicedb \
   go test -race -tags integration -count=1 -v ./integration/...

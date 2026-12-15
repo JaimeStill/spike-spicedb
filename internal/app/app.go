@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+
+	"github.com/JaimeStill/spike-spicedb/internal/access"
+	"github.com/JaimeStill/spike-spicedb/internal/tree"
 )
 
 // Run runs the scenario, writing each check's answers to stdout and an error
@@ -24,16 +27,16 @@ func run(ctx context.Context, stdout io.Writer) (err error) {
 	if err != nil {
 		return err
 	}
-	t, err := openTree(ctx, cfg.databaseDSN)
+	t, err := tree.New(ctx, cfg.databaseDSN)
 	if err != nil {
 		return fmt.Errorf("open the tree: %w", err)
 	}
-	defer func() { err = errors.Join(err, t.close()) }()
-	a, err := openAccess(ctx, cfg.spicedbEndpoint, cfg.spicedbKey)
+	defer func() { err = errors.Join(err, t.Close()) }()
+	a, err := access.New(ctx, cfg.spicedbEndpoint, cfg.spicedbKey)
 	if err != nil {
 		return fmt.Errorf("open the access authority: %w", err)
 	}
-	defer func() { err = errors.Join(err, a.close()) }()
+	defer func() { err = errors.Join(err, a.Close()) }()
 
 	s := scenario{tree: t, access: a, out: stdout}
 	return s.run(ctx)

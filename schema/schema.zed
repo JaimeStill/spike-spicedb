@@ -15,6 +15,7 @@ definition directory {
   relation viewer: user | group#member
 
   permission granted = viewer + editor + owner
+  permission owned = owner
   permission view = granted + access_parent->view
   permission edit = editor + owner + access_parent->edit
   permission manage = owner + parent->manage
@@ -37,6 +38,7 @@ definition file {
   relation viewer: user | group#member
 
   permission granted = viewer + editor + owner
+  permission owned = owner
   permission view = granted + parent->view
   permission edit = editor + owner + parent->edit
   permission manage = owner + parent->manage

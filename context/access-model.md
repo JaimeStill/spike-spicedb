@@ -11,30 +11,29 @@ rules they give, the write order for each change, and the depth a check can reac
   only through its public interface, as callers with an identity, and never read its access data.
 - The schema lives with the system's code, versioned and reviewed. The assignments, who has which
   role on what, are data that its administrators change through its own interface.
-- SpiceDB comes first. OpenFGA is considered only if SpiceDB has no clean way in, which
-  `access-model` and `lists` decide before any library is designed.
+- SpiceDB comes first. OpenFGA is considered only if SpiceDB has no clean way in, and
+  [the lists' verdict](../docs/lists.md#the-verdict) found nothing that stops the spike for it.
 
 ## Access
 
 The ontology covers how access flows, how a restricted directory stops it, and what an owner above
-one can do. Planned beyond it:
+one can do. The lists show such an owner the directory by name only, and leave it out of everyone
+else's pages and totals ([the lists](../docs/lists.md)). Planned beyond them:
 
-- The owners above a restricted directory see that it exists, though they don't read it. Such an
-  owner's grant to itself is a recorded change.
-- Anyone else without access gets nothing: it is absent from lists and totals, and opening it is a
-  `404`. A name conflict can still reveal it, because `blobfs` keeps names unique in a directory.
+- An owner above a restricted directory may grant itself access, and the grant is a recorded
+  change.
+- Opening an item the caller may not view is a `404`. A name conflict can still reveal the item,
+  because `blobfs` keeps names unique in a directory.
 
 ## Lists
 
-- A directory's page is one check on the directory, then SQL.
-- "Shared with me" and search ask SpiceDB which directories and files were granted to the caller,
-  through `granted`, and SQL expands those over the tree, stopping at a restricted directory.
-- The database keeps one `restricted` value per directory, changed with SpiceDB's relationship.
-- Open: `granted` merges `viewer`, `editor`, and `owner`, so showing the owners above a restricted
-  directory that it exists needs their `owner` grants looked up apart.
-- A few seconds' lag in lists is acceptable. Opening or changing an item checks SpiceDB.
-- Assumes a caller has few direct grants: SpiceDB advises keeping a lookup under about 10,000
-  results, and preferring bulk checks to lookups. `lists` measures it.
+[The lists at 100,000 items](../docs/lists.md) records how each list is computed, how exact it is,
+and how long it takes. Planned beyond it:
+
+- A few seconds' lag in lists is acceptable. Opening or changing an item checks SpiceDB. `proof`
+  measures the lag after a revoke.
+- Assumes a caller holds at most about 10,000 direct grants, the most SpiceDB advises for one
+  lookup. The lists refuse a caller past that count, and a caller at it lists exactly.
 
 ## The API rules
 

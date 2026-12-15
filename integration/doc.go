@@ -1,5 +1,6 @@
 // Package integration holds the integration suite, which runs behind the
-// integration build tag against a running SpiceDB, through authzed-go:
+// integration build tag against a running SpiceDB, through authzed-go, and
+// the PostgreSQL that holds the tree:
 //
 //   - the depth tests check every operation's permission at 32 directory
 //     levels and 10 nested groups, measure where a check exceeds SpiceDB's
@@ -10,9 +11,28 @@
 //     restrict, unrestrict, and move after their first write, grant and
 //     revoke, and delete a file, a directory, a user, and a group; each
 //     checks who is allowed and refused before and after its writes.
+//   - the dataset test loads one seed's dataset twice, 2,000 items with named
+//     readers of 1, 10, 100, and 1,000 grants, and checks that the second
+//     load touches what the first imported, that PostgreSQL records each
+//     restricted directory, and that the root's viewer is refused in each
+//     and allowed where nothing above is restricted. Its first load is the
+//     one every test of the dataset shares.
+//   - the list test walks every page, three entries to a page, of every
+//     directory of the dataset that each named reader, the root's viewer,
+//     the root's owner, and an owner above a restricted directory may open,
+//     and compares the entries and totals with SpiceDB's own bulk checks of
+//     open and manage on every child; every other directory is refused as
+//     not found. It counts SpiceDB's calls on each page, refuses one
+//     directory's cursor on another, and polls a page without a token until
+//     it agrees. It runs before the parallel tests, so the root holds the
+//     dataset's directories alone.
+//   - the restriction test restricts, then unrestricts, a directory through
+//     the changes package, and observes both stores before each write.
 //
 // The suite writes the schema once, then each test writes relationships of
 // its own, under UUIDs no other test uses, and checks at least as fresh as
-// its write. SPICEDB_ENDPOINT and SPICEDB_KEY name the SpiceDB;
-// `mise run test:integration` starts one of the suite's own and sets them.
+// its write. The tests that write the tree add directories under the root
+// with names no other test uses. DATABASE_DSN names the PostgreSQL, and
+// SPICEDB_ENDPOINT and SPICEDB_KEY the SpiceDB; `mise run test:integration`
+// starts a stack of the suite's own and sets them.
 package integration
