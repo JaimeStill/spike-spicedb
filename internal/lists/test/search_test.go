@@ -100,12 +100,12 @@ func TestSearchCountsOwnedApartAgainstTheSameCap(t *testing.T) {
 		name                      string
 		directories, files, owned int
 		refused                   bool
-		lookups, ownedFirstLimit  int
+		lookups                   int
 	}{
-		{"grants at the cap and owned at the cap", 3, 2, 5, false, 3, 6},
-		{"grants at the cap and owned one past it", 3, 2, 6, true, 3, 6},
-		{"grants one past the cap", 3, 3, 0, true, 2, 0},
-		{"no grants and owned one past the cap", 0, 0, 6, true, 3, 6},
+		{"grants at the cap and owned at the cap", 3, 2, 5, false, 3},
+		{"grants at the cap and owned one past it", 3, 2, 6, true, 3},
+		{"grants one past the cap", 3, 3, 0, true, 2},
+		{"no grants and owned one past the cap", 0, 0, 6, true, 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := &authority{
@@ -127,11 +127,13 @@ func TestSearchCountsOwnedApartAgainstTheSameCap(t *testing.T) {
 			if len(a.lookups) != tc.lookups {
 				t.Fatalf("lookups %v, want %d", asked(a), tc.lookups)
 			}
-			if tc.ownedFirstLimit == 0 {
-				return
+			if tc.lookups == 3 && a.lookups[2].permission != "owned" {
+				t.Errorf("the third lookup is %s, want owned", a.lookups[2].permission)
 			}
-			if first := a.lookups[2]; first.permission != "owned" || first.page.Limit != tc.ownedFirstLimit {
-				t.Errorf("the third lookup is %s with a limit of %d, want owned with %d, one past the cap", first.permission, first.page.Limit, tc.ownedFirstLimit)
+			for i, l := range a.lookups {
+				if l.page.Limit != access.LookupBatch {
+					t.Errorf("lookup %d: a limit of %d, want %d, whatever the count", i+1, l.page.Limit, access.LookupBatch)
+				}
 			}
 		})
 	}

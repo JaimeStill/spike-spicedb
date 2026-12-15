@@ -127,9 +127,10 @@ const sharedList = "shared"
 // on, directly or through nested groups, each once, ordered by name, then
 // kind, then id: every active directory and available file on which
 // SpiceDB answers granted. SpiceDB answers one lookup of granted on each of
-// directory and file, followed in batches of at most access.LookupBatch. It
-// is ErrTooManyGrants when the caller holds more grants than
-// opts.MaxGrants.
+// directory and file, followed in batches of access.LookupBatch, a limit
+// that stays the same along each cursor, as SpiceDB requires. It is
+// ErrTooManyGrants, once a batch takes the count past it, when the caller
+// holds more grants than opts.MaxGrants.
 func (s *Service) SharedWithMe(ctx context.Context, caller string, page Page, opts ListOptions) (Listing, error) {
 	size, after, err := page.resolve(sharedList, caller)
 	if err != nil {
@@ -163,8 +164,9 @@ var likeEscape = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 // restricted directory beneath one SpiceDB answers owned on that the
 // caller may not open. SpiceDB answers one lookup of granted on each of
 // directory and file and one of owned on directory, each followed in
-// batches of at most access.LookupBatch. It is ErrTooManyGrants when either
-// the granted items or the owned directories number more than
+// batches of access.LookupBatch, a limit that stays the same along each
+// cursor. It is ErrTooManyGrants, once a batch takes the count past it,
+// when either the granted items or the owned directories number more than
 // opts.MaxGrants.
 func (s *Service) Search(ctx context.Context, caller, term string, page Page, opts ListOptions) (Listing, error) {
 	of := searchOf(caller, term)
@@ -212,7 +214,7 @@ func (s *Service) lookUp(ctx context.Context, caller, permission string, kinds [
 		var after *v1.Cursor
 		for {
 			batch, err := s.authority.Lookup(ctx, opts.Freshness, user, permission, string(kind),
-				access.LookupPage{Limit: min(access.LookupBatch, limit+1-count), After: after})
+				access.LookupPage{Limit: access.LookupBatch, After: after})
 			if err != nil {
 				return nil, fmt.Errorf("%s on %s: %w", permission, kind, err)
 			}

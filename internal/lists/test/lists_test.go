@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	v1 "github.com/authzed/authzed-go/proto/authzed/api/v1"
@@ -86,7 +87,11 @@ func (a *authority) Lookup(_ context.Context, freshness *v1.ZedToken, subject *v
 	}
 	start := 0
 	if page.After != nil {
-		start, _ = strconv.Atoi(page.After.Token)
+		at, limit, _ := strings.Cut(page.After.Token, "@")
+		if limit != strconv.Itoa(page.Limit) {
+			return access.Found{}, fmt.Errorf("a cursor issued at a limit of %s, continued at %d", limit, page.Limit)
+		}
+		start, _ = strconv.Atoi(at)
 	}
 	all := a.granted[resourceType]
 	if permission == "owned" {
@@ -95,7 +100,7 @@ func (a *authority) Lookup(_ context.Context, freshness *v1.ZedToken, subject *v
 	end := min(start+page.Limit, len(all))
 	found := access.Found{IDs: all[start:end]}
 	if end-start == page.Limit {
-		found.Next = &v1.Cursor{Token: strconv.Itoa(end)}
+		found.Next = &v1.Cursor{Token: fmt.Sprintf("%d@%d", end, page.Limit)}
 	}
 	return found, nil
 }
@@ -272,8 +277,8 @@ func TestSharedWithMeFollowsEachLookupsCursor(t *testing.T) {
 	}
 	want := []asked{
 		{"directory", access.LookupBatch, ""},
-		{"directory", access.LookupBatch, "1000"},
-		{"directory", access.LookupBatch, "2000"},
+		{"directory", access.LookupBatch, "1000@1000"},
+		{"directory", access.LookupBatch, "2000@1000"},
 		{"file", access.LookupBatch, ""},
 	}
 	if !slices.Equal(got, want) {
@@ -285,19 +290,21 @@ func TestSharedWithMeFollowsEachLookupsCursor(t *testing.T) {
 	}
 }
 
-func TestSharedWithMeAsksOnePastTheCap(t *testing.T) {
+func TestSharedWithMeRefusesPastTheCap(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		directories int
 		files       int
 		max         int
 		refused     bool
-		lastLimit   int
+		lookups     int
 	}{
-		{"one below the cap", 3, 1, 5, false, 3},
-		{"at the cap", 3, 2, 5, false, 3},
-		{"one past the cap", 3, 3, 5, true, 3},
-		{"past the cap in directories alone", 7, 0, 5, true, 6},
+		{"one below the cap", 3, 1, 5, false, 2},
+		{"at the cap", 3, 2, 5, false, 2},
+		{"one past the cap", 3, 3, 5, true, 2},
+		{"past the cap in directories alone", 7, 0, 5, true, 1},
+		{"at the cap, over three batches", 2_400, 100, 2_500, false, 4},
+		{"past the cap within a batch's cursor", 2_400, 0, 1_500, true, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := &authority{granted: map[string][]string{"directory": ids("d", tc.directories), "file": ids("f", tc.files)}}
@@ -313,11 +320,13 @@ func TestSharedWithMeAsksOnePastTheCap(t *testing.T) {
 			} else if !errors.Is(err, errUnreachable) {
 				t.Errorf("SharedWithMe: %v, want the database's error", err)
 			}
-			if first := a.lookups[0].page.Limit; first != tc.max+1 {
-				t.Errorf("the first lookup's limit is %d, want %d, one past the cap", first, tc.max+1)
+			if len(a.lookups) != tc.lookups {
+				t.Errorf("%d lookups, want %d", len(a.lookups), tc.lookups)
 			}
-			if last := a.lookups[len(a.lookups)-1].page.Limit; last != tc.lastLimit {
-				t.Errorf("the last lookup's limit is %d, want %d", last, tc.lastLimit)
+			for i, l := range a.lookups {
+				if l.page.Limit != access.LookupBatch {
+					t.Errorf("lookup %d: a limit of %d, want %d, whatever the count", i+1, l.page.Limit, access.LookupBatch)
+				}
 			}
 		})
 	}

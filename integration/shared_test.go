@@ -169,6 +169,35 @@ func TestSharedWithMeIsExact(t *testing.T) {
 		}
 	})
 
+	t.Run("a cap reached along a cursor lists or refuses whole", func(t *testing.T) {
+		holder := newID()
+		var grants []*v1.Relationship
+		for _, r := range items.resources {
+			if r.ObjectType == "file" {
+				grants = append(grants, relate(r, "viewer", user(holder)))
+			}
+		}
+		if len(grants) <= access.LookupBatch {
+			t.Fatalf("%d files; the case needs more than one batch of %d", len(grants), access.LookupBatch)
+		}
+		var written *v1.ZedToken
+		for batch := range slices.Chunk(grants, access.ImportBatch) {
+			written = write(t, batch...)
+		}
+		want := items.granted(t, written, holder)
+		atCap := lists.ListOptions{Freshness: written, MaxGrants: len(want)}
+		got, _ := walkShared(t, service, counted, holder, lists.MaxPageSize, atCap, want)
+		if !slices.Equal(got, want) {
+			t.Errorf("at a cap of %d: %d entries, want %d", len(want), len(got), len(want))
+		}
+		for _, limit := range []int{len(want) - 1, access.LookupBatch + 1} {
+			_, err := service.SharedWithMe(t.Context(), holder, lists.Page{}, lists.ListOptions{Freshness: written, MaxGrants: limit})
+			if !errors.Is(err, lists.ErrTooManyGrants) {
+				t.Errorf("%d grants at a cap of %d: %v, want ErrTooManyGrants", len(want), limit, err)
+			}
+		}
+	})
+
 	t.Run("the authority follows its cursor in limited batches", func(t *testing.T) {
 		want := map[string]bool{}
 		for _, e := range items.granted(t, token, most.User) {
