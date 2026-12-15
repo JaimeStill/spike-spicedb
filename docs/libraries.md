@@ -72,7 +72,7 @@ entry states a decision and the alternatives it rejected, and its evidence is ma
   [the access model as tested](ontology.md#the-write-order-for-each-change), and the repair planned
   there. `libraries` rewrites that page and drops the repair.
 - Rejected: the ordered writes plus a repair. Each change needs its own order, and a change stopped
-  partway leaves less access than it should until the repair runs.
+  partway stays wrong, with too much access after a missed delete, until someone runs the repair.
 
 ## The list filter
 
