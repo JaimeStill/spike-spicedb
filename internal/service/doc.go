@@ -28,8 +28,9 @@
 // The server starts last. Before it listens, PostgreSQL's pool opens, the
 // tree applies its migrations and verifies its statements, the applier's, the
 // lists', and the items' statements are verified, SpiceDB takes the schema,
-// and then the relay starts. A step that fails stops the process, and the log names the step's
-// node. The probes, /healthz and /readyz, sit outside /api and need no caller.
+// and then the relay starts. A step that fails stops the process, and the log
+// names the step's node. The probes, /healthz and /readyz, sit outside /api and
+// need no caller.
 //
 // # Shutdown
 //
@@ -38,8 +39,10 @@
 // shutdown timeout covers all of it. Run refuses, before it starts anything,
 // a timeout shorter than one request and one event can take.
 //
-// See docs/service.md
+// # The provider
 //
 // Of the service's packages, this one alone names the SpiceDB provider.
 // Everything it composes reaches SpiceDB through go-access.
+//
+// See docs/service.md
 package service
