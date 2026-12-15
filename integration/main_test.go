@@ -70,13 +70,26 @@ func newID() string {
 
 func write(t *testing.T, relationships ...*v1.Relationship) *v1.ZedToken {
 	t.Helper()
-	updates := make([]*v1.RelationshipUpdate, len(relationships))
-	for i, r := range relationships {
-		updates[i] = &v1.RelationshipUpdate{Operation: v1.RelationshipUpdate_OPERATION_TOUCH, Relationship: r}
+	return update(t, relationships, nil)
+}
+
+func remove(t *testing.T, relationships ...*v1.Relationship) *v1.ZedToken {
+	t.Helper()
+	return update(t, nil, relationships)
+}
+
+func update(t *testing.T, touched, deleted []*v1.Relationship) *v1.ZedToken {
+	t.Helper()
+	var updates []*v1.RelationshipUpdate
+	for _, r := range deleted {
+		updates = append(updates, &v1.RelationshipUpdate{Operation: v1.RelationshipUpdate_OPERATION_DELETE, Relationship: r})
+	}
+	for _, r := range touched {
+		updates = append(updates, &v1.RelationshipUpdate{Operation: v1.RelationshipUpdate_OPERATION_TOUCH, Relationship: r})
 	}
 	response, err := client.WriteRelationships(t.Context(), &v1.WriteRelationshipsRequest{Updates: updates})
 	if err != nil {
-		t.Fatalf("write %d relationships: %v", len(relationships), err)
+		t.Fatalf("touch %d relationships and delete %d: %v", len(touched), len(deleted), err)
 	}
 	return response.WrittenAt
 }
@@ -167,4 +180,30 @@ func itself(o *v1.ObjectReference) *v1.SubjectReference {
 
 func members(id string) *v1.SubjectReference {
 	return &v1.SubjectReference{Object: group(id), OptionalRelation: "member"}
+}
+
+type party struct {
+	name string
+	ref  *v1.SubjectReference
+}
+
+func someone(name string) party {
+	return party{name: name, ref: user(newID())}
+}
+
+func expect(t *testing.T, freshness *v1.ZedToken, who party, permission string, want outcome, resources ...*v1.ObjectReference) {
+	t.Helper()
+	for _, r := range resources {
+		if got := ask(t, freshness, who.ref, permission, r); got != want {
+			t.Errorf("%s, %s on %s %s: %v, want %v", who.name, permission, r.ObjectType, r.ObjectId, got, want)
+		}
+	}
+}
+
+func inheriting(d, above *v1.ObjectReference) []*v1.Relationship {
+	return []*v1.Relationship{relate(d, "parent", itself(above)), relate(d, "access_parent", itself(above))}
+}
+
+func placed(item, above *v1.ObjectReference) []*v1.Relationship {
+	return []*v1.Relationship{relate(item, "parent", itself(above))}
 }
