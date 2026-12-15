@@ -6,7 +6,9 @@ import (
 	"net/netip"
 	"os"
 	"strconv"
+	"time"
 
+	"github.com/standards-lab/go-core/config"
 	"github.com/standards-lab/go-core/lifecycle"
 	"github.com/standards-lab/go-core/logging"
 	"github.com/standards-lab/go-database"
@@ -17,7 +19,10 @@ import (
 // to take each caller's word for who it is.
 const AllowDevelopmentCallers = "SPIKE_ALLOW_DEVELOPMENT_CALLERS"
 
-const loopback = "127.0.0.1"
+const (
+	loopback        = "127.0.0.1"
+	shutdownTimeout = 20 * time.Second
+)
 
 // Service is the service's configuration. Every part is finalized, and
 // Server's host is a loopback address.
@@ -31,7 +36,8 @@ type Service struct {
 // LoadService reads the service's configuration: what [Load] requires, with
 // task naming the mise task that sets it, and go-database's default pool. It
 // also reads the overrides of go-web-sdk's SPIKE_SERVER variables, go-core's
-// SPIKE_LOG variables, and SPIKE_SHUTDOWN_TIMEOUT, which are optional.
+// SPIKE_LOG variables, and SPIKE_SHUTDOWN_TIMEOUT, which is 20 seconds when
+// unset. These are optional.
 //
 // The service doesn't authenticate its callers, so LoadService refuses to let
 // it start unless [AllowDevelopmentCallers] is true and SPIKE_SERVER_HOST is a
@@ -39,7 +45,11 @@ type Service struct {
 // refusal.
 func LoadService(task string) (Service, error) {
 	stores, err := Load(task, database.Config{})
-	cfg := Service{Settings: stores, Server: web.Config{Host: loopback}}
+	cfg := Service{
+		Settings:  stores,
+		Lifecycle: lifecycle.Config{ShutdownTimeout: config.Duration(shutdownTimeout)},
+		Server:    web.Config{Host: loopback},
+	}
 	err = errors.Join(
 		err,
 		developmentCallers(),

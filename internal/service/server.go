@@ -12,7 +12,7 @@ func defineServer(g *graph.Graph, n *Nodes) {
 	n.DevelopmentCallers = g.Define("development callers", n.newDevelopmentCallers)
 	n.Readiness = g.Fresh[lifecycle.Readiness]("readiness")
 	n.Router = g.Define("router", n.newRouter)
-	n.Server = g.Define("server", n.newServer, graph.After(n.Statements))
+	n.Server = g.Define("server", n.newServer, graph.After(n.Statements, n.Reactors))
 }
 
 func (n *Nodes) newDevelopmentCallers(s *graph.Scope) (*identity.Development, error) {

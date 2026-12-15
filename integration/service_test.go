@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/standards-lab/blobfs"
+	"github.com/standards-lab/go-core/config"
+	"github.com/standards-lab/go-core/lifecycle"
 	"github.com/standards-lab/go-core/process/processtest"
 	"github.com/standards-lab/go-web-sdk"
 	"github.com/standards-lab/go-web-sdk/webtest"
@@ -45,7 +47,11 @@ func (l *serviceLog) String() string {
 
 func serviceSettings(t *testing.T, stores settings.Settings) *settings.Service {
 	t.Helper()
-	cfg := &settings.Service{Settings: stores, Server: web.Config{Host: "127.0.0.1", Port: new(processtest.FreePort(t))}}
+	cfg := &settings.Service{
+		Settings:  stores,
+		Lifecycle: lifecycle.Config{ShutdownTimeout: config.Duration(20 * time.Second)},
+		Server:    web.Config{Host: "127.0.0.1", Port: new(processtest.FreePort(t))},
+	}
 	for _, finalize := range []func(string) error{cfg.Lifecycle.Finalize, cfg.Log.Finalize, cfg.Server.Finalize} {
 		if err := finalize(""); err != nil {
 			t.Fatal(err)
@@ -56,16 +62,21 @@ func serviceSettings(t *testing.T, stores settings.Settings) *settings.Service {
 
 type running struct {
 	*webtest.Client
-	log *serviceLog
+	base string
+	log  *serviceLog
 }
 
-func startService(t *testing.T, stores settings.Settings) running {
+func startService(t *testing.T, stores settings.Settings, substitutes ...func(*service.App)) running {
 	t.Helper()
 	cfg := serviceSettings(t, stores)
 	log := &serviceLog{}
 	ctx, stop := context.WithCancel(context.Background())
 	exited := make(chan int, 1)
-	go func() { exited <- service.New(cfg, log).Run(ctx, log) }()
+	app := service.New(cfg, log)
+	for _, substitute := range substitutes {
+		substitute(app)
+	}
+	go func() { exited <- app.Run(ctx, log) }()
 	t.Cleanup(func() {
 		stop()
 		select {
@@ -81,7 +92,7 @@ func startService(t *testing.T, stores settings.Settings) running {
 	processtest.WaitFor(t, "the service to answer its liveness probe", func() bool { return webtest.Live(base) })
 	client := webtest.NewClient(base)
 	client.Get(t, web.ReadyPath).Expect(t, http.StatusOK)
-	return running{client, log}
+	return running{client, base, log}
 }
 
 func (s running) as(t *testing.T, caller, path string) *webtest.Response {
@@ -92,6 +103,7 @@ func (s running) as(t *testing.T, caller, path string) *webtest.Response {
 type servedTree struct {
 	running
 	pool          *sql.DB
+	records       *tree.Service
 	relationships *access.Relationships
 	paths         map[string]string
 
@@ -108,41 +120,49 @@ func (s *servedTree) grant(t *testing.T, operation access.Operation, resource ac
 	}
 }
 
-func serveTree(t *testing.T, through func(endpoint string) string) *servedTree {
+func (s *servedTree) addDirectory(t *testing.T, path, name string, above access.Resource, restrict bool) access.Resource {
+	t.Helper()
+	row, err := s.records.EnsureDirectory(t.Context(), above.ID, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	added, link := access.Resource{Type: "directory", ID: row.ID}, access.Subject{Type: "directory", ID: above.ID}
+	s.grant(t, access.Touch, added, "parent", link)
+	if restrict {
+		if err := s.records.Restrict(t.Context(), s.records.DB(), row.ID); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		s.grant(t, access.Touch, added, "access_parent", link)
+	}
+	s.paths[path] = "/api/directories/" + row.ID
+	return added
+}
+
+func serveTree(t *testing.T, through func(endpoint string) string, substitutes ...func(*service.App)) *servedTree {
 	t.Helper()
 	stores, pool := createDatabase(t)
 	stores.SpiceDBEndpoint = through(stores.SpiceDBEndpoint)
+	return plantTree(t, startService(t, stores, substitutes...), pool)
+}
+
+func plantTree(t *testing.T, over running, pool *sql.DB) *servedTree {
+	t.Helper()
+	records, err := tree.New(pool)
+	if err != nil {
+		t.Fatal(err)
+	}
 	s := &servedTree{
-		running:       startService(t, stores),
+		running:       over,
 		pool:          pool,
+		records:       records,
 		relationships: access.NewRelationships(provider),
 		paths:         map[string]string{},
 		owner:         newID(), viewer: newID(), insider: newID(), fileReader: newID(), stranger: newID(),
 	}
-	built, err := tree.New(pool)
-	if err != nil {
-		t.Fatal(err)
-	}
 	root := access.Resource{Type: "directory", ID: blobfs.RootID}
-	addDirectory := func(path, name string, above access.Resource, restrict bool) access.Resource {
-		row, err := built.EnsureDirectory(t.Context(), above.ID, name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		added, link := access.Resource{Type: "directory", ID: row.ID}, access.Subject{Type: "directory", ID: above.ID}
-		s.grant(t, access.Touch, added, "parent", link)
-		if restrict {
-			if err := built.Restrict(t.Context(), built.DB(), row.ID); err != nil {
-				t.Fatal(err)
-			}
-		} else {
-			s.grant(t, access.Touch, added, "access_parent", link)
-		}
-		s.paths[path] = "/api/directories/" + row.ID
-		return added
-	}
 	addFile := func(path, name string, above access.Resource) access.Resource {
-		row, err := built.EnsureFile(t.Context(), newID(), above.ID, name)
+		row, err := records.EnsureFile(t.Context(), newID(), above.ID, name)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -152,11 +172,11 @@ func serveTree(t *testing.T, through func(endpoint string) string) *servedTree {
 		return added
 	}
 	s.paths["/"] = "/api/directories/" + blobfs.RootID
-	projects := addDirectory("/projects", "projects", root, false)
+	projects := s.addDirectory(t, "/projects", "projects", root, false)
 	addFile("/projects/roadmap.md", "roadmap.md", projects)
-	payroll := addDirectory("/payroll", "payroll", root, true)
+	payroll := s.addDirectory(t, "/payroll", "payroll", root, true)
 	salaries := addFile("/payroll/salaries.md", "salaries.md", payroll)
-	payslips := addDirectory("/payroll/payslips", "payslips", payroll, false)
+	payslips := s.addDirectory(t, "/payroll/payslips", "payslips", payroll, false)
 	addFile("/payroll/payslips/december.md", "december.md", payslips)
 
 	person := func(id string) access.Subject { return access.Subject{Type: "user", ID: id} }

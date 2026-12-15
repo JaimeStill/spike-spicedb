@@ -17,6 +17,7 @@ import (
 
 	v1 "github.com/authzed/authzed-go/proto/authzed/api/v1"
 	authzed "github.com/authzed/authzed-go/v1"
+	"github.com/standards-lab/go-core/process/processtest"
 	"github.com/standards-lab/go-database"
 	"github.com/standards-lab/go-database/postgres"
 	"github.com/standards-lab/sqlate/postgres/pgtest"
@@ -52,12 +53,7 @@ func TestMain(m *testing.M) {
 		_, _ = fmt.Fprintln(os.Stderr, "integration:", err)
 		os.Exit(1)
 	}
-	code := m.Run()
-	if err := closeAll(); err != nil {
-		_, _ = fmt.Fprintln(os.Stderr, "integration: close:", err)
-		code = 1
-	}
-	os.Exit(code)
+	processtest.Main(m, "./cmd/service")
 }
 
 func open(ctx context.Context) error {

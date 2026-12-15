@@ -2,11 +2,13 @@ package items
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/standards-lab/sqlate"
 
 	access "github.com/JaimeStill/spike-spicedb/go-access"
+	"github.com/JaimeStill/spike-spicedb/internal/changes"
 	"github.com/JaimeStill/spike-spicedb/internal/lists"
 )
 
@@ -16,8 +18,10 @@ const (
 )
 
 const (
-	openPermission   = "open"
-	managePermission = "manage"
+	openPermission       = "open"
+	managePermission     = "manage"
+	restrictPermission   = "restrict"
+	unrestrictPermission = "unrestrict"
 )
 
 // Service runs a caller's operations on the tree. Its methods are safe for
@@ -26,13 +30,15 @@ type Service struct {
 	db        sqlate.Session
 	authority *access.Authority
 	lists     *lists.Service
+	changes   *changes.Service
 	store     *store
 }
 
 // New returns the Service that reads records through db, checks each
-// operation with authority, and lists through lister. It compiles the
-// statements and performs no I/O. It panics when any is nil.
-func New(db sqlate.Session, authority *access.Authority, lister *lists.Service) (*Service, error) {
+// operation with authority, lists through lister, and makes changes through
+// changer. It compiles the statements and performs no I/O. It panics when any
+// is nil.
+func New(db sqlate.Session, authority *access.Authority, lister *lists.Service, changer *changes.Service) (*Service, error) {
 	if db == nil {
 		panic("items: New requires a DB")
 	}
@@ -42,11 +48,14 @@ func New(db sqlate.Session, authority *access.Authority, lister *lists.Service) 
 	if lister == nil {
 		panic("items: New requires a lists.Service")
 	}
+	if changer == nil {
+		panic("items: New requires a changes.Service")
+	}
 	st, err := newStore()
 	if err != nil {
 		return nil, err
 	}
-	return &Service{db: db, authority: authority, lists: lister, store: st}, nil
+	return &Service{db: db, authority: authority, lists: lister, changes: changer, store: st}, nil
 }
 
 // Verify prepares every statement against the database, so one the schema
@@ -105,6 +114,45 @@ func (s *Service) SharedWithMe(ctx context.Context, caller string, page lists.Pa
 // grants.
 func (s *Service) Search(ctx context.Context, caller, term string, page lists.Page) (lists.Listing, error) {
 	return s.lists.Search(ctx, caller, term, page, lists.ListOptions{})
+}
+
+// Restrict restricts the directory with id, so it uses its own grants alone,
+// for a caller who may restrict it. Restricting a restricted directory
+// succeeds and applies the restriction again.
+//
+// The root is changes.ErrRoot. A directory moved, renamed, or marked for
+// deletion while the caller was being checked is tree.ErrStale. Neither
+// records anything. A [NotAppliedError] means the change is recorded, and a
+// changes.ErrUncertain that it may be.
+func (s *Service) Restrict(ctx context.Context, caller, id string) error {
+	return s.changeDirectory(ctx, caller, id, restrictPermission, s.changes.Restrict)
+}
+
+// Unrestrict lets the directory with id inherit again, for a caller who may
+// unrestrict it. Unrestricting a directory that inherits succeeds. Its errors
+// are [Service.Restrict]'s.
+func (s *Service) Unrestrict(ctx context.Context, caller, id string) error {
+	return s.changeDirectory(ctx, caller, id, unrestrictPermission, s.changes.Unrestrict)
+}
+
+type change func(ctx context.Context, id string, version int64) (token string, err error)
+
+func (s *Service) changeDirectory(ctx context.Context, caller, id, permission string, run change) error {
+	d, err := s.store.openDirectory(ctx, s.db, id)
+	if err != nil {
+		return fmt.Errorf("items: %s directory %s: %w", permission, id, err)
+	}
+	if err := s.authorize(ctx, caller, permission, access.Resource{Type: directoryType, ID: d.ID}); err != nil {
+		return fmt.Errorf("items: %s directory %s: %w", permission, id, err)
+	}
+	_, err = run(ctx, d.ID, d.Version)
+	if errors.Is(err, changes.ErrNotApplied) {
+		err = &NotAppliedError{ID: d.ID, Err: err}
+	}
+	if err != nil {
+		return fmt.Errorf("items: %s directory %s: %w", permission, id, err)
+	}
+	return nil
 }
 
 func (s *Service) authorize(ctx context.Context, caller, permission string, item access.Resource) error {

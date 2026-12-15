@@ -12,7 +12,11 @@
 //   - State is the state function that Applier reads the record with: the
 //     parent and access_parent a directory must and must not have.
 //   - ErrRoot is the refusal to restrict or unrestrict the root.
+//   - ErrUncertain is a change whose commit failed, so PostgreSQL may hold it.
 //   - ErrNotApplied is a change PostgreSQL holds and SpiceDB may not.
+//
+// Each change takes the directory's version from its caller, and is refused
+// when the directory has been moved, renamed, or marked for deletion since.
 //
 // The event's data is go-access/postgres's Change as JSON, the directory and
 // the relationships the change ended, so a change can be applied again from

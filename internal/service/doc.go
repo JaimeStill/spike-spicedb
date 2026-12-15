@@ -3,9 +3,13 @@
 // each layer:
 //
 //   - infrastructure.go: the lifecycle's configuration, the log, PostgreSQL's
-//     pool, and the SpiceDB provider behind go-access's two fronts.
-//   - domain.go: the tree, the applier, the lists, and the operations on
-//     items, the startup check of their statements, and the /api mount.
+//     pool, the SpiceDB provider behind go-access's two fronts, and the outbox
+//     with the recorder that writes to it.
+//   - domain.go: the tree, the applier, the changes, the lists, and the
+//     operations on items, the startup check of their statements, and the /api
+//     mount.
+//   - reactors.go: the relay, which gives each recorded change to the applier
+//     and logs each failure.
 //   - server.go: the request edge, which names the callers, reports readiness,
 //     routes, and serves.
 //   - routes.go and middleware.go: the mounts, and the middleware around them.
@@ -23,9 +27,18 @@
 //
 // The server starts last. Before it listens, PostgreSQL's pool opens, the
 // tree applies its migrations and verifies its statements, the applier's, the
-// lists', and the items' statements are verified, and SpiceDB takes the
-// schema. A step that fails stops the process, and the log names the step's
+// lists', and the items' statements are verified, SpiceDB takes the schema,
+// and then the relay starts. A step that fails stops the process, and the log names the step's
 // node. The probes, /healthz and /readyz, sit outside /api and need no caller.
+//
+// # Shutdown
+//
+// The server stops first, once the requests in hand are answered; then the
+// relay, once it has finished the event in hand; then the stores close. The
+// shutdown timeout covers all of it. Run refuses, before it starts anything,
+// a timeout shorter than one request and one event can take.
+//
+// See docs/service.md
 //
 // Of the service's packages, this one alone names the SpiceDB provider.
 // Everything it composes reaches SpiceDB through go-access.

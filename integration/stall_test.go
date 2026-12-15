@@ -4,6 +4,7 @@ package integration_test
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"sync"
 	"testing"
@@ -113,11 +114,16 @@ func (s *subject) awaitDoneOrWaiting(done <-chan result) {
 
 func (s *subject) waiting(ctx context.Context) bool {
 	s.t.Helper()
+	return lockAwaited(ctx, s.t, s.pool)
+}
+
+func lockAwaited(ctx context.Context, t *testing.T, pool *sql.DB) bool {
+	t.Helper()
 	var waiting bool
-	if err := s.pool.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pg_locks l
+	if err := pool.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pg_locks l
 		JOIN pg_stat_activity a ON a.pid = l.pid
 		WHERE a.datname = current_database() AND NOT l.granted)`).Scan(&waiting); err != nil {
-		s.t.Fatal(err)
+		t.Fatal(err)
 	}
 	return waiting
 }
@@ -144,17 +150,16 @@ func newGate(t *testing.T) gate {
 func stalledUnrestrictThenRestrict(t *testing.T, at stall, build appliers) (*subject, string) {
 	t.Helper()
 	s := newSubject(t)
-	id := s.below.ObjectId
-	if _, err := s.service(s.applier(provider)).Restrict(t.Context(), id); err != nil {
+	if err := restricting.on(s, s.applier(provider)); err != nil {
 		t.Fatal(err)
 	}
 
 	stalled := newGate(t)
-	earlier := start(t.Context(), s.service(at.stalled(s, build, stalled.hold)).Unrestrict, id)
+	earlier := unrestricting.start(s, s.service(at.stalled(s, build, stalled.hold)))
 	receive(t, "stalled unrestrict", stalled.arrived)
 	s.expectLinks(links{recorded: false, linked: false})
 
-	later := start(t.Context(), s.service(build(s, provider)).Restrict, id)
+	later := restricting.start(s, s.service(build(s, provider)))
 	s.awaitDoneOrWaiting(later)
 	stalled.release()
 

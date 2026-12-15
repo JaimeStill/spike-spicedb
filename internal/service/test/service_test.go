@@ -12,8 +12,10 @@ import (
 	"testing"
 	"time"
 
+	coreconfig "github.com/standards-lab/go-core/config"
 	"github.com/standards-lab/go-core/graph"
 	"github.com/standards-lab/go-core/graph/graphtest"
+	"github.com/standards-lab/go-core/lifecycle"
 	"github.com/standards-lab/go-database"
 	"github.com/standards-lab/go-web-sdk"
 	"github.com/standards-lab/sqlate/sqltest"
@@ -43,6 +45,7 @@ func config(t *testing.T) *settings.Service {
 		Database:        database.Config{Host: "127.0.0.1", Port: new(closedPort(t)), Name: "app", User: "app", Password: "app"},
 		SpiceDBEndpoint: "127.0.0.1:1",
 		SpiceDBKey:      "key",
+		Lifecycle:       lifecycle.Config{ShutdownTimeout: coreconfig.Duration(20 * time.Second)},
 		Server:          web.Config{Host: "127.0.0.1", Port: new(int)},
 	}
 	for _, finalize := range []func(string) error{
@@ -76,13 +79,18 @@ func TestTheServerStartsAfterEveryStep(t *testing.T) {
 			t.Errorf("%s is not below the server:\n%s", d.Name, sys)
 		}
 	}
-	for _, step := range []graph.Ref{n.Database, n.Tree, n.Statements, n.AccessProvider, n.DevelopmentCallers} {
+	for _, step := range []graph.Ref{n.Database, n.Tree, n.Statements, n.AccessProvider, n.DevelopmentCallers, n.Relay} {
 		if !sys.Has(step) {
 			t.Errorf("the service builds without %s", step.Name())
 		}
 	}
 	if sys.LayerOf(n.Tree) >= sys.LayerOf(n.Statements) {
 		t.Errorf("the statements are verified before the tree's migrations:\n%s", sys)
+	}
+	for _, store := range []graph.Ref{n.Database, n.Tree, n.Statements, n.AccessProvider} {
+		if sys.LayerOf(store) >= sys.LayerOf(n.Relay) {
+			t.Errorf("the relay outlives %s at shutdown:\n%s", store.Name(), sys)
+		}
 	}
 	if dropped := sys.Dropped(); len(dropped) != 0 {
 		t.Errorf("the graph drops %v", dropped)
@@ -124,6 +132,25 @@ func TestAStartupFailureNamesItsStep(t *testing.T) {
 	}
 }
 
+func TestAShutdownTooShortForARequestAndAnEventRefusesToRun(t *testing.T) {
+	for timeout, refused := range map[time.Duration]bool{19*time.Second - 1: true, 19 * time.Second: false} {
+		t.Run(timeout.String(), func(t *testing.T) {
+			cfg := config(t)
+			cfg.Lifecycle = lifecycle.Config{ShutdownTimeout: coreconfig.Duration(timeout)}
+			if err := cfg.Lifecycle.Finalize("SPIKE"); err != nil {
+				t.Fatal(err)
+			}
+			var log, stderr bytes.Buffer
+			if code := service.New(cfg, &log).Run(t.Context(), &stderr); code != 1 {
+				t.Errorf("Run returned %d, want 1", code)
+			}
+			if got := strings.Contains(stderr.String(), "SPIKE_SHUTDOWN_TIMEOUT is "+timeout.String()+", but must be at least 19s"); got != refused {
+				t.Errorf("refused %v, want %v; stderr:\n%s\nlog:\n%s", got, refused, stderr.String(), log.String())
+			}
+		})
+	}
+}
+
 type reader struct {
 	access.Reader
 	deadlines []time.Time
@@ -148,7 +175,12 @@ func routed(t *testing.T, r *reader) http.Handler {
 
 func get(t *testing.T, handler http.Handler, path, caller string) *httptest.ResponseRecorder {
 	t.Helper()
-	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
+	return send(t, handler, http.MethodGet, path, caller)
+}
+
+func send(t *testing.T, handler http.Handler, method, path, caller string) *httptest.ResponseRecorder {
+	t.Helper()
+	r := httptest.NewRequestWithContext(t.Context(), method, path, nil)
 	if caller != "" {
 		r.Header.Set(identity.Header, caller)
 	}
@@ -165,6 +197,11 @@ func TestEveryRouteButTheProbesNeedsACaller(t *testing.T) {
 	} {
 		if w := get(t, handler, path, ""); w.Code != http.StatusUnauthorized {
 			t.Errorf("GET %s without a caller: %d, want 401", path, w.Code)
+		}
+	}
+	for _, operation := range []string{"/restrict", "/unrestrict"} {
+		if w := send(t, handler, http.MethodPost, "/api/directories"+id+operation, ""); w.Code != http.StatusUnauthorized {
+			t.Errorf("POST %s without a caller: %d, want 401", operation, w.Code)
 		}
 	}
 	for path, want := range map[string]int{web.HealthPath: http.StatusOK, web.ReadyPath: http.StatusServiceUnavailable} {

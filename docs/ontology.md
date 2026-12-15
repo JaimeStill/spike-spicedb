@@ -78,7 +78,8 @@ Each operation has a permission of its own, defined from one base permission:
 The service keeps its tree in PostgreSQL and its relationships in SpiceDB, and the two share no
 transaction. [Package changes](../internal/changes/doc.go) runs the restrict and the unrestrict.
 Each commits to PostgreSQL first, with an event that names it, then writes SpiceDB [from what
-PostgreSQL records](libraries.md#derived-relationships). A change that stops between the two leaves
+PostgreSQL records](libraries.md#derived-relationships). [The service](service.md#changes) serves
+both. A change that stops between the two leaves
 SpiceDB as it was:
 
 - **Restrict** commits the restriction, then writes `parent` and removes `access_parent` in one
@@ -88,8 +89,8 @@ SpiceDB as it was:
   write. Stopped partway, it leaves less access: the readers above are still refused.
 
 A failed SpiceDB write is an error that says the change is recorded and not yet applied. The relay
-over the outbox applies it later, once SpiceDB answers, and running the change again finishes it
-sooner. No program runs the relay yet: `service` will.
+over the outbox, which runs in the service, applies it later, once SpiceDB answers, and running the
+change again finishes it sooner.
 
 The create and the move aren't built. `service` will build them on the same path:
 

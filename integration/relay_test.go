@@ -139,8 +139,8 @@ type change struct {
 }
 
 var (
-	restricting   = change{"restrict", (*changes.Service).Restrict, restricted}
-	unrestricting = change{"unrestrict", (*changes.Service).Unrestrict, inherits}
+	restricting   = change{"restrict", restrict, restricted}
+	unrestricting = change{"unrestrict", unrestrict, inherits}
 )
 
 func (c change) start(s *subject, service *changes.Service) <-chan result {

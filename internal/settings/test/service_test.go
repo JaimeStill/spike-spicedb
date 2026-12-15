@@ -44,7 +44,7 @@ func TestLoadServiceReadsEverySetting(t *testing.T) {
 	}
 }
 
-func TestLoadServiceListensOnLoopbackByDefault(t *testing.T) {
+func TestLoadServiceDefaults(t *testing.T) {
 	setService(t, nil)
 	got, err := settings.LoadService("task")
 	if err != nil {
@@ -52,6 +52,9 @@ func TestLoadServiceListensOnLoopbackByDefault(t *testing.T) {
 	}
 	if got.Server.Host != "127.0.0.1" {
 		t.Errorf("the host is %q, want 127.0.0.1", got.Server.Host)
+	}
+	if got.Lifecycle.ShutdownTimeout.Duration() != 20*time.Second {
+		t.Errorf("the shutdown has %v, want 20s", got.Lifecycle.ShutdownTimeout)
 	}
 }
 

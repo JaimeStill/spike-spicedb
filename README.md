@@ -19,7 +19,7 @@ measurement, and [internal/service](internal/service) for the service. Every oth
 `go-access`'s interface.
 
 [The libraries as designed](docs/libraries.md) records why they are shaped as they are. Two packages
-make changes through `go-access/postgres`, and no program runs either yet.
+make changes through `go-access/postgres`, and the service runs both.
 [internal/changes](internal/changes) restricts and unrestricts a directory, and
 [internal/relay](internal/relay) applies each of those changes again from its event.
 
@@ -66,16 +66,19 @@ first, because the program deletes the one grant it revokes and nothing else.
 
 ## Run the service
 
-The service reads the tree over HTTP. It makes no change to the tree and writes no grant, so run the
-scenario first: it builds a tree and makes `olivia` the root's owner. Then, with the stack running:
+The service reads the tree over HTTP, and restricts and unrestricts its directories. In the same
+process, a relay applies each change that SpiceDB missed. It adds no item and writes no grant, so
+run the scenario first: it builds a tree and makes `olivia` the root's owner. Then, with the stack
+running:
 
 ```sh
 mise run serve
 ```
 
-It listens on `127.0.0.1:8086`, and `SERVICE_PORT` changes the port. Stop it with Ctrl-C. Before it
-listens, it migrates PostgreSQL, verifies its SQL statements there, and writes the SpiceDB schema.
-If a step fails, it exits 1 and logs the step's name.
+It listens on `127.0.0.1:8086`, and `SERVICE_PORT` changes the port. Stop it with Ctrl-C; it can
+take up to 20 seconds to finish the requests and the event in hand. Before it listens, it migrates
+PostgreSQL, verifies its SQL statements there, and writes the SpiceDB schema. If a step fails, it
+exits 1 and logs the step's name.
 
 **The service doesn't authenticate its callers.** Each request names its own caller in the
 `X-Development-Caller` header: 1 to 128 letters, digits, hyphens, or underscores. So the service
@@ -152,8 +155,11 @@ mise run test:integration
   while a later one changes the same directory. It runs the relay one pass at a time: over events
   out of order or replayed, after SpiceDB was unreachable, and after a timed-out write lands late. It
   compares each list with SpiceDB's own checks. It runs the service and reads a tree through it as
-  callers who may and may not see each item, with SpiceDB reachable and cut off. It prints the depth it measured and how a shallow
-  grant beside a chain too deep answered, which [the ontology](docs/ontology.md) records.
+  callers who may and may not see each item, with SpiceDB reachable and cut off. It restricts and
+  unrestricts directories through the service, changes a directory between a request's check and its
+  commit, and interrupts the built program while its relay holds an event. It prints the depth it
+  measured and how a shallow grant beside a chain too deep answered, which
+  [the ontology](docs/ontology.md) records.
 
 The mise task builds and starts two stacks of PostgreSQL and SpiceDB, because the conformance and
 integration suites each write a schema, and one replaces the other. The `go-access/postgres` suite

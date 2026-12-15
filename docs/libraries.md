@@ -6,12 +6,11 @@ provider; and `go-access/postgres`, the reliable writes.
 
 `go-access`, its conformance suite, and the SpiceDB provider are built, and the spike's code runs on
 them. `go-access/postgres` is built too: it applies one change, from a request or from the outbox's
-relay, and the spike's restrict and unrestrict run on it. No program runs those yet. The service
-runs on `go-access` and the provider to open items and list them, and verifies `go-access/postgres`
-as it starts. The package documentation of
-[go-access](../go-access/doc.go), [accesstest](../go-access/accesstest/doc.go),
-[spicedb](../go-access/spicedb/doc.go), and [postgres](../go-access/postgres/doc.go) lists what each
-exports.
+relay, and the spike's restrict and unrestrict run on it. [The service](service.md) runs on all
+three: it opens and lists items, restricts and unrestricts directories, and runs the relay. The
+package documentation of [go-access](../go-access/doc.go),
+[accesstest](../go-access/accesstest/doc.go), [spicedb](../go-access/spicedb/doc.go), and
+[postgres](../go-access/postgres/doc.go) lists what each exports.
 
 Each section states its decisions and the alternatives they reject, and marks its evidence:
 
@@ -83,8 +82,8 @@ Each section states its decisions and the alternatives they reject, and marks it
 `parent` and `access_parent` derive from the tree, so both are written to SpiceDB from
 PostgreSQL's record: first by the request that changes the tree, then again by a relay.
 [Package changes](../internal/changes/doc.go) restricts and unrestricts a directory this way, and
-[package relay](../internal/relay/doc.go) wires the relay, which `service` will run in a
-long-running process.
+[package relay](../internal/relay/doc.go) wires the relay, which runs in
+[the service](../internal/service/doc.go).
 
 - The transaction that changes the tree also inserts one event into go-messaging's outbox. Right
   after the commit, the request that made the change applies it to SpiceDB through
@@ -127,11 +126,15 @@ long-running process.
 | SpiceDB unreachable for the request | `TestTheRelayAppliesAChangeRecordedWhileSpiceDBWasUnreachable` | with no relay, SpiceDB keeps the old link |
 | A timed-out write that lands after a newer one | `TestTheRelayCorrectsATimedOutWriteThatLandsAfterANewerOne` | a relay that doesn't wait runs too early, and the directory stays open |
 
+- **Observed:** when SpiceDB is cut off between the service's check and its write, the service
+  answers 503, and its own relay applies the change once SpiceDB is back
+  (`TestTheServicesRelayAppliesAChangeSpiceDBMissed`).
 - **The relay waits before it applies an event.** A SpiceDB write that timed out can still land,
   after a newer one. So `Handle` waits until its event is 5 seconds old, and an apply's state read
   and write share 2 seconds. The 3 seconds between are the relay's margin: a timed-out write that
   lands within it is corrected. The wait holds the event's row and one connection, and a relay that
-  is stopping finishes it first.
+  is stopping finishes it first. **Observed:** the service, interrupted while its relay holds an
+  event, applies the event and exits 0 (`TestTheServiceStopsOnceItsRelayAppliesTheEventInHand`).
 - **Only an event that can't be decoded is quarantined.** A quarantined event is never applied, so
   `Handle` marks permanent only data that isn't a whole change, a relationship of another item
   included. Every other failure, PostgreSQL's or SpiceDB's, leaves the event in the outbox for the
@@ -152,9 +155,9 @@ long-running process.
     always fails or returns another item's relationship, an item of a type it doesn't know, or a
     write SpiceDB always refuses. The relay never drops the event, so the fix is to correct the
     code. At each pass it gives the failure to the `Report` function its caller supplies, and
-    nothing else records it.
+    nothing else records it. The service's writes it to the log.
   - A change whose request stopped or failed before applying it. Access stays wrong until the relay
-    runs, and `proof` will measure for how long.
+    applies it, at least 5 seconds after it was recorded, and `proof` will measure for how long.
 - `context/auth-strategy.md` §9, in standards-lab/org, plans for grant writes to emit events through
   go-messaging's outbox. A grant here is a SpiceDB write alone today, so no PostgreSQL transaction
   commits it with an event.
@@ -166,6 +169,26 @@ long-running process.
   migration and a retry loop to prove.
 - Rejected: the ordered writes plus a repair. Each change needs its own order, and a change stopped
   partway stays wrong, with too much access after a missed delete, until someone runs the repair.
+
+## The version guard
+
+A request's check and its commit are two steps, and the directory can change between them. So the
+service reads the directory's version before the check, and the change compares it again in its own
+transaction, under a lock on the directory's row that lasts until the commit
+([`tree.Service.Hold`](../internal/tree/service.go)). A difference refuses the change.
+
+- **What it covers.** At the commit, the directory has not been moved, renamed, or marked for
+  deletion since its check. **Observed:** the service refuses a restrict and an unrestrict of a
+  directory that any of the three changed after the check, and without the guard it records them
+  (`TestTheServiceRefusesAChangeToADirectoryThatChangedSinceItsCheck`). An edit that starts after
+  the comparison waits for the commit, and without the lock it doesn't
+  (`TestAnEditWaitsForAChangeToCommit`).
+- The lock is shared, so changes to one directory's restriction don't wait on each other for it.
+- **What remains.** A request past its check can finish under access that its caller has just lost,
+  because these can still change in between:
+  - A grant or a group membership is revoked. The next check sees it at once.
+  - A directory above is moved or restricted. The next check sees it once it is applied.
+  - The directory itself is restricted or unrestricted, which doesn't change its version.
 
 ## The list filter
 

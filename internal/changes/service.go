@@ -17,10 +17,15 @@ import (
 const directory = "directory"
 
 // Tree is the record of the tree in PostgreSQL that a change reads and
-// writes, through the session it is given. A missing directory's Placement
-// is blobfs.ErrNotFound.
+// writes, through the session it is given. A missing directory is
+// blobfs.ErrNotFound to Placement and to Hold.
 type Tree interface {
 	Placement(ctx context.Context, session sqlate.Session, directoryID string) (tree.Placement, error)
+
+	// Hold keeps the directory as it is until session's transaction ends, and
+	// is tree.ErrStale when the directory is no longer at version.
+	Hold(ctx context.Context, session sqlate.Session, directoryID string, version int64) error
+
 	Restrict(ctx context.Context, session sqlate.Session, directoryID string) error
 	Unrestrict(ctx context.Context, session sqlate.Session, directoryID string) error
 }
@@ -66,12 +71,18 @@ func New(db sqlate.Beginner, tree Tree, recorder *Recorder, applier Applier) *Se
 // takes: a read at that token reflects this change or a later one. A
 // directory already restricted is recorded and applied again.
 //
+// version is the directory's version as the caller read it, before it checked
+// that the change is allowed. A directory moved, renamed, or marked for
+// deletion since then is refused with tree.ErrStale, and none of those can
+// happen between that comparison and the commit. Restricting a directory
+// doesn't change its version.
+//
 // The root is refused with [ErrRoot] and a missing directory with
-// blobfs.ErrNotFound, and neither leaves an event. An error matching
+// blobfs.ErrNotFound. No refusal leaves an event. An error matching
 // [ErrNotApplied] means the change is recorded and the readers above may
-// still be allowed.
-func (s *Service) Restrict(ctx context.Context, id string) (string, error) {
-	token, err := s.change(ctx, id, func(tx *sqlate.Tx, inherited access.Relationship) ([]access.Relationship, error) {
+// still be allowed, and one matching [ErrUncertain] that it may be recorded.
+func (s *Service) Restrict(ctx context.Context, id string, version int64) (string, error) {
+	token, err := s.change(ctx, id, version, func(tx *sqlate.Tx, inherited access.Relationship) ([]access.Relationship, error) {
 		return []access.Relationship{inherited}, s.tree.Restrict(ctx, tx, id)
 	})
 	if err != nil {
@@ -80,13 +91,13 @@ func (s *Service) Restrict(ctx context.Context, id string) (string, error) {
 	return token, nil
 }
 
-// Unrestrict lets the directory with id inherit again. Its token and its
+// Unrestrict lets the directory with id inherit again. Its version, token, and
 // errors are [Service.Restrict]'s, except that after [ErrNotApplied] the
 // readers above may still be refused. A directory deleted after the change
 // commits and before it is applied has nothing to write, and so no token: it
 // is blobfs.ErrNotFound, and its event stays.
-func (s *Service) Unrestrict(ctx context.Context, id string) (string, error) {
-	token, err := s.change(ctx, id, func(tx *sqlate.Tx, _ access.Relationship) ([]access.Relationship, error) {
+func (s *Service) Unrestrict(ctx context.Context, id string, version int64) (string, error) {
+	token, err := s.change(ctx, id, version, func(tx *sqlate.Tx, _ access.Relationship) ([]access.Relationship, error) {
 		return nil, s.tree.Unrestrict(ctx, tx, id)
 	})
 	if err != nil {
@@ -97,8 +108,11 @@ func (s *Service) Unrestrict(ctx context.Context, id string) (string, error) {
 
 type record func(tx *sqlate.Tx, inherited access.Relationship) (left []access.Relationship, err error)
 
-func (s *Service) change(ctx context.Context, id string, record record) (string, error) {
-	committed, err := sqlate.Transact(ctx, s.db, s.recorder.Emit(ctx, func(tx *sqlate.Tx, q *event.Queue) (accesspg.Change, error) {
+func (s *Service) change(ctx context.Context, id string, version int64, record record) (string, error) {
+	emit := s.recorder.Emit(ctx, func(tx *sqlate.Tx, q *event.Queue) (accesspg.Change, error) {
+		if err := s.tree.Hold(ctx, tx, id, version); err != nil {
+			return accesspg.Change{}, err
+		}
 		placement, err := s.tree.Placement(ctx, tx, id)
 		if err != nil {
 			return accesspg.Change{}, err
@@ -114,7 +128,16 @@ func (s *Service) change(ctx context.Context, id string, record record) (string,
 		change := accesspg.Change{Item: item, Left: left}
 		raiseChanged(q, change)
 		return change, nil
-	}), nil)
+	})
+	emitted := false
+	committed, err := sqlate.Transact(ctx, s.db, func(tx *sqlate.Tx) (accesspg.Change, error) {
+		change, err := emit(tx)
+		emitted = err == nil
+		return change, err
+	}, nil)
+	if err != nil && emitted {
+		return "", fmt.Errorf("%w: %w", ErrUncertain, err)
+	}
 	if err != nil {
 		return "", err
 	}

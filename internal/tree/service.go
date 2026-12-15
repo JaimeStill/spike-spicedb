@@ -110,6 +110,25 @@ func (s *Service) Placement(ctx context.Context, session sqlate.Session, directo
 	return p, nil
 }
 
+// Hold keeps the directory with directoryID from being moved, renamed, or
+// marked for deletion until session's transaction ends, so session must be
+// one. It waits for a transaction that is doing so, then compares versions: a
+// directory no longer at version is [ErrStale], and a missing one is
+// blobfs.ErrNotFound. Holders of one directory don't wait on each other.
+func (s *Service) Hold(ctx context.Context, session sqlate.Session, directoryID string, version int64) error {
+	current, err := s.store.holdDirectory(ctx, session, directoryID)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = blobfs.ErrNotFound
+	}
+	if err == nil && current != version {
+		err = fmt.Errorf("%w: it was at %d and is at %d", ErrStale, version, current)
+	}
+	if err != nil {
+		return fmt.Errorf("tree: hold %s: %w", directoryID, err)
+	}
+	return nil
+}
+
 // Restrict records the directory with directoryID as restricted, through
 // session. Recording one already recorded changes nothing. A missing
 // directory is blobfs.ErrNotFound.

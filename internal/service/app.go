@@ -5,13 +5,17 @@ import (
 	"io"
 	"log/slog"
 
+	"github.com/standards-lab/go-core/event"
 	"github.com/standards-lab/go-core/graph"
 	"github.com/standards-lab/go-core/lifecycle"
+	"github.com/standards-lab/go-core/reactor"
 	"github.com/standards-lab/go-database"
+	"github.com/standards-lab/go-messaging/outbox"
 	"github.com/standards-lab/go-web-sdk"
 
 	access "github.com/JaimeStill/spike-spicedb/go-access"
 	accesspg "github.com/JaimeStill/spike-spicedb/go-access/postgres"
+	"github.com/JaimeStill/spike-spicedb/internal/changes"
 	"github.com/JaimeStill/spike-spicedb/internal/identity"
 	"github.com/JaimeStill/spike-spicedb/internal/items"
 	"github.com/JaimeStill/spike-spicedb/internal/lists"
@@ -27,9 +31,9 @@ type App struct {
 	ran   bool
 }
 
-// Nodes holds one handle per node of the App's graph. Each node is named for
-// its field, the words lowercased and spaced, and a startup or shutdown
-// failure carries that name.
+// Nodes holds one handle per node of the App's graph, and Reactors, the group
+// of what runs beside the server. Each node is named for its field, the words
+// lowercased and spaced, and a startup or shutdown failure carries that name.
 type Nodes struct {
 	Config *graph.Node[*settings.Service]
 	Writer *graph.Node[io.Writer]
@@ -40,12 +44,18 @@ type Nodes struct {
 	AccessProvider  *graph.Node[*AccessProvider]
 	Authority       *graph.Node[*access.Authority]
 	Relationships   *graph.Node[*access.Relationships]
+	Outbox          *graph.Node[*outbox.Outbox]
+	Recorder        *graph.Node[*changes.Recorder]
 
 	Tree       *graph.Node[*tree.Service]
 	Applier    *graph.Node[*accesspg.Applier]
+	Changes    *graph.Node[*changes.Service]
 	Lists      *graph.Node[*lists.Service]
 	Items      *graph.Node[*items.Service]
 	Statements *graph.Node[*Statements]
+
+	Reactors *graph.Group
+	Relay    *graph.Node[*reactor.Reactor[event.Event]]
 
 	DevelopmentCallers *graph.Node[*identity.Development]
 	Readiness          *graph.Node[*lifecycle.Readiness]
@@ -61,6 +71,7 @@ func New(cfg *settings.Service, w io.Writer) *App {
 	a.nodes.Writer = a.graph.Value("writer", w)
 	defineInfrastructure(a.graph, &a.nodes)
 	defineDomain(a.graph, &a.nodes)
+	defineReactors(a.graph, &a.nodes)
 	defineServer(a.graph, &a.nodes)
 	return a
 }
@@ -73,10 +84,10 @@ func (a *App) Graph() *graph.Graph { return a.graph }
 func (a *App) Nodes() Nodes { return a.nodes }
 
 // Roots returns the nodes a build of the whole service starts from: the
-// server, which reaches what it serves, and the statements, which nothing
-// uses and the server waits for.
+// server, which reaches what it serves, and the statements and the reactors,
+// which nothing uses and the server waits for.
 func (a *App) Roots() []graph.Ref {
-	return []graph.Ref{a.nodes.Server, a.nodes.Statements}
+	return []graph.Ref{a.nodes.Server, a.nodes.Statements, a.nodes.Reactors}
 }
 
 // Run runs the service until ctx ends, and returns the process's exit code.

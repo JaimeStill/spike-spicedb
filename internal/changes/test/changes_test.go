@@ -24,6 +24,9 @@ const (
 	childID      = "01a275db-9cfb-7288-862b-2ce676c4a720"
 	childIDUpper = "01A275DB-9CFB-7288-862B-2CE676C4A720"
 
+	readVersion = int64(3)
+
+	holdDirectory     = "hold the directory"
 	recordRestriction = "record the restriction"
 	removeRestriction = "remove the restriction"
 	recordEvent       = "record the event"
@@ -99,6 +102,14 @@ func (r *records) Placement(_ context.Context, _ sqlate.Session, id string) (tre
 	return tree.Placement{}, blobfs.ErrNotFound
 }
 
+func (r *records) Hold(ctx context.Context, session sqlate.Session, _ string, version int64) error {
+	r.inTransaction(session, holdDirectory)
+	if version != readVersion {
+		return tree.ErrStale
+	}
+	return r.step(ctx, session, holdDirectory)
+}
+
 func (r *records) Restrict(ctx context.Context, session sqlate.Session, _ string) error {
 	r.inTransaction(session, recordRestriction)
 	return r.step(ctx, session, recordRestriction)
@@ -155,7 +166,7 @@ func newRecorder(s event.Sink[*sqlate.Tx]) *event.Recorder[*sqlate.Tx] {
 
 var operations = []struct {
 	name string
-	run  func(*changes.Service, context.Context, string) (string, error)
+	run  func(*changes.Service, context.Context, string, int64) (string, error)
 	step string
 	want accesspg.Change
 }{
@@ -168,11 +179,11 @@ func TestAChangeCommitsWithItsEventThenIsApplied(t *testing.T) {
 	for _, op := range operations {
 		t.Run(op.name, func(t *testing.T) {
 			f := newFixture(t)
-			token, err := op.run(f.service, t.Context(), childID)
+			token, err := op.run(f.service, t.Context(), childID, readVersion)
 			if err != nil || token != "written" {
 				t.Fatalf("%q, %v, want the apply's token", token, err)
 			}
-			if want := []string{"begin", op.step, recordEvent, "commit", apply}; !slices.Equal(f.steps(), want) {
+			if want := []string{"begin", holdDirectory, op.step, recordEvent, "commit", apply}; !slices.Equal(f.steps(), want) {
 				t.Errorf("steps %q, want %q", f.steps(), want)
 			}
 			if want := []accesspg.Change{op.want}; !reflect.DeepEqual(f.applier.changes, want) {
@@ -200,7 +211,7 @@ func TestAChangeNamesTheDirectoryAsPostgreSQLWritesItsID(t *testing.T) {
 	for _, op := range operations {
 		t.Run(op.name, func(t *testing.T) {
 			f := newFixture(t)
-			if _, err := op.run(f.service, t.Context(), childIDUpper); err != nil {
+			if _, err := op.run(f.service, t.Context(), childIDUpper, readVersion); err != nil {
 				t.Fatal(err)
 			}
 			if want := []accesspg.Change{op.want}; !reflect.DeepEqual(f.applier.changes, want) {
@@ -216,9 +227,10 @@ func TestAChangeThatDoesNotCommitIsNotApplied(t *testing.T) {
 			failing string
 			want    []string
 		}{
-			{op.step, []string{"begin", op.step, "rollback"}},
-			{recordEvent, []string{"begin", op.step, recordEvent, "rollback"}},
-			{"commit", []string{"begin", op.step, recordEvent, "commit"}},
+			{holdDirectory, []string{"begin", holdDirectory, "rollback"}},
+			{op.step, []string{"begin", holdDirectory, op.step, "rollback"}},
+			{recordEvent, []string{"begin", holdDirectory, op.step, recordEvent, "rollback"}},
+			{"commit", []string{"begin", holdDirectory, op.step, recordEvent, "commit"}},
 		} {
 			t.Run(op.name+" fails to "+c.failing, func(t *testing.T) {
 				f := newFixture(t)
@@ -226,9 +238,12 @@ func TestAChangeThatDoesNotCommitIsNotApplied(t *testing.T) {
 				if c.failing == "commit" {
 					f.log.FailCommit = errors.New("commit failed")
 				}
-				token, err := op.run(f.service, t.Context(), childID)
+				token, err := op.run(f.service, t.Context(), childID, readVersion)
 				if err == nil || errors.Is(err, changes.ErrNotApplied) || token != "" {
 					t.Errorf("%q, %v, want no token and an error other than ErrNotApplied", token, err)
+				}
+				if uncertain := errors.Is(err, changes.ErrUncertain); uncertain != (c.failing == "commit") {
+					t.Errorf("%v matches ErrUncertain: %v, want that of a failed commit alone", err, uncertain)
 				}
 				if !slices.Equal(f.steps(), c.want) {
 					t.Errorf("steps %q, want %q", f.steps(), c.want)
@@ -243,7 +258,7 @@ func TestAFailedApplyIsRecordedNotYetApplied(t *testing.T) {
 		t.Run(op.name, func(t *testing.T) {
 			f := newFixture(t)
 			f.applier.err = errApply
-			token, err := op.run(f.service, t.Context(), childID)
+			token, err := op.run(f.service, t.Context(), childID, readVersion)
 			if !errors.Is(err, changes.ErrNotApplied) || !errors.Is(err, errApply) {
 				t.Errorf("error %v, want ErrNotApplied wrapping %v", err, errApply)
 			}
@@ -259,7 +274,7 @@ func TestAnApplyWithNothingToWriteIsNotFound(t *testing.T) {
 		t.Run(op.name, func(t *testing.T) {
 			f := newFixture(t)
 			f.applier.token = ""
-			token, err := op.run(f.service, t.Context(), childID)
+			token, err := op.run(f.service, t.Context(), childID, readVersion)
 			if !errors.Is(err, blobfs.ErrNotFound) || errors.Is(err, changes.ErrNotApplied) || token != "" {
 				t.Errorf("%q, %v, want no token and blobfs.ErrNotFound alone", token, err)
 			}
@@ -279,14 +294,28 @@ func TestARefusedChangeRecordsNothing(t *testing.T) {
 		} {
 			t.Run(op.name+" "+c.name, func(t *testing.T) {
 				f := newFixture(t)
-				if _, err := op.run(f.service, t.Context(), c.id); !errors.Is(err, c.want) {
+				if _, err := op.run(f.service, t.Context(), c.id, readVersion); !errors.Is(err, c.want) {
 					t.Errorf("error %v, want %v", err, c.want)
 				}
-				if want := []string{"begin", "rollback"}; !slices.Equal(f.steps(), want) {
+				if want := []string{"begin", holdDirectory, "rollback"}; !slices.Equal(f.steps(), want) {
 					t.Errorf("steps %q, want %q", f.steps(), want)
 				}
 			})
 		}
+	}
+}
+
+func TestAChangeToAStaleDirectoryRecordsNothing(t *testing.T) {
+	for _, op := range operations {
+		t.Run(op.name, func(t *testing.T) {
+			f := newFixture(t)
+			if _, err := op.run(f.service, t.Context(), childID, readVersion-1); !errors.Is(err, tree.ErrStale) {
+				t.Errorf("error %v, want tree.ErrStale", err)
+			}
+			if want := []string{"begin", "rollback"}; !slices.Equal(f.steps(), want) {
+				t.Errorf("steps %q, want %q", f.steps(), want)
+			}
+		})
 	}
 }
 

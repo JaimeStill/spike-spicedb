@@ -8,11 +8,14 @@
 //     packages' statements read the tree through and its changes begin
 //     transactions on.
 //   - Placement is where a directory is and whether it is restricted.
+//   - ErrStale refuses to hold a directory that changed after its version was
+//     read.
 //   - Source and Table name the spike's migration set and its history table,
 //     which sit above blobfs's set and go-messaging's.
 //
-// Placement, Restrict, and Unrestrict run on the session the caller passes, so
-// a change records its event in the same transaction. go-messaging's tables
+// Placement, Hold, Restrict, and Unrestrict run on the session the caller
+// passes, so a change guards the directory and records its event in one
+// transaction. go-messaging's tables
 // hold those events; the package creates them and never writes them.
 //
 // blobfs's tables are blobfs's: the package writes them only through

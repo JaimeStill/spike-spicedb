@@ -10,12 +10,20 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/standards-lab/blobfs"
 	"github.com/standards-lab/go-web-sdk"
 	"github.com/standards-lab/sqlate"
 
+	"github.com/JaimeStill/spike-spicedb/internal/changes"
 	"github.com/JaimeStill/spike-spicedb/internal/identity"
 	"github.com/JaimeStill/spike-spicedb/internal/lists"
+	"github.com/JaimeStill/spike-spicedb/internal/tree"
 )
+
+// NotAppliedType is the type of the 503 problem that answers a change that is
+// recorded and not yet applied. Its id member is the changed item's id. A 503
+// of any other type means that nothing was recorded.
+const NotAppliedType = "https://github.com/JaimeStill/spike-spicedb/blob/main/docs/service.md#recorded-not-yet-applied"
 
 const termParam = "q"
 
@@ -31,6 +39,9 @@ type handler struct {
 //   - GET /directories/{id} opens a directory, and GET /files/{id} a file.
 //     The ETag is the record's version, as If-Match takes it.
 //   - GET /directories/{id}/entries is one page of a directory.
+//   - POST /directories/{id}/restrict restricts a directory, and POST
+//     /directories/{id}/unrestrict lets it inherit again. Each takes no body
+//     and answers 204.
 //   - GET /shared is one page of what is shared with the caller.
 //   - GET /search?q= is one page of what the caller's search finds; with no
 //     q it finds every item the caller may see.
@@ -52,6 +63,8 @@ func Routes(service *Service, logger *slog.Logger) []*web.Group {
 	directories, files, shared, search := group("/directories"), group("/files"), group("/shared"), group("/search")
 	directories.HandleErr("GET", "/{id}", h.openDirectory)
 	directories.HandleErr("GET", "/{id}/entries", h.directoryPage)
+	directories.HandleErr("POST", "/{id}/restrict", h.change(service.Restrict))
+	directories.HandleErr("POST", "/{id}/unrestrict", h.change(service.Unrestrict))
 	files.HandleErr("GET", "/{id}", h.openFile)
 	shared.HandleErr("GET", "", h.sharedWithMe)
 	search.HandleErr("GET", "", h.search)
@@ -104,6 +117,20 @@ func (h *handler) directoryPage(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	return writeListing(w, q, listing)
+}
+
+func (h *handler) change(run func(ctx context.Context, caller, id string) error) func(http.ResponseWriter, *http.Request) error {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		id, err := web.PathUUID(r, "id")
+		if err != nil {
+			return err
+		}
+		if err := run(r.Context(), identity.Caller(r.Context()), id); err != nil {
+			return err
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return nil
+	}
 }
 
 func (h *handler) sharedWithMe(w http.ResponseWriter, r *http.Request) error {
@@ -200,8 +227,23 @@ func writeListing(w http.ResponseWriter, q web.Query, listing lists.Listing) err
 }
 
 func problem(err error) (web.Problem, bool) {
+	if e, ok := errors.AsType[*NotAppliedError](err); ok {
+		return web.Problem{
+			Type:   NotAppliedType,
+			Title:  "Recorded, Not Yet Applied",
+			Status: http.StatusServiceUnavailable,
+			Detail: "the change is recorded and will be applied; until then, access may be as it was",
+			Extras: map[string]any{"id": e.ID},
+		}, true
+	}
 	switch {
-	case errors.Is(err, ErrNotFound):
+	case errors.Is(err, changes.ErrUncertain):
+		return web.Problem{Status: http.StatusInternalServerError, Detail: "the change may be recorded; making it again is safe"}, true
+	case errors.Is(err, changes.ErrRoot):
+		return web.Problem{Status: http.StatusBadRequest, Detail: "the root directory can't be restricted or unrestricted"}, true
+	case errors.Is(err, tree.ErrStale):
+		return web.Problem{Status: http.StatusConflict, Detail: "the directory changed while the request was being checked"}, true
+	case errors.Is(err, ErrNotFound), errors.Is(err, blobfs.ErrNotFound):
 		return web.Problem{Status: http.StatusNotFound}, true
 	case errors.Is(err, ErrForbidden):
 		return web.Problem{Status: http.StatusForbidden}, true

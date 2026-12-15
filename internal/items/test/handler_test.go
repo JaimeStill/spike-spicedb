@@ -80,14 +80,20 @@ func (e *engine) Limits() access.Limits { return access.Limits{MaxSearch: 1_000}
 
 func serve(t *testing.T, e *engine, target string, responses ...sqltest.Response) (*httptest.ResponseRecorder, *sqltest.Recorder) {
 	t.Helper()
+	return send(t, e, &store{}, http.MethodGet, target, responses...)
+}
+
+func send(t *testing.T, e *engine, st *store, method, target string, responses ...sqltest.Response) (*httptest.ResponseRecorder, *sqltest.Recorder) {
+	t.Helper()
 	pool, recorder := sqltest.Open(t, responses...)
+	recorder.FailCommit = st.commitErr
 	db := sqlate.Wrap(pool, sqltest.Dialect{})
 	authority := access.New(e)
 	lister, err := lists.New(db, authority)
 	if err != nil {
 		t.Fatal(err)
 	}
-	service, err := items.New(db, authority, lister)
+	service, err := items.New(db, authority, lister, st.changes(db))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +105,7 @@ func serve(t *testing.T, e *engine, target string, responses ...sqltest.Response
 	}
 	router := web.NewRouter()
 	router.Mount(web.NewModule(api))
-	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, target, nil)
+	r := httptest.NewRequestWithContext(t.Context(), method, target, nil)
 	r.Header.Set(identity.Header, callerID)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, r)
@@ -398,7 +404,7 @@ func TestVerifyPreparesEveryStatement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	service, err := items.New(db, authority, lister)
+	service, err := items.New(db, authority, lister, (&store{}).changes(db))
 	if err != nil {
 		t.Fatal(err)
 	}

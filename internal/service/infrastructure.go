@@ -2,18 +2,25 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 
+	"github.com/standards-lab/go-core/event"
 	"github.com/standards-lab/go-core/graph"
 	"github.com/standards-lab/go-core/lifecycle"
 	"github.com/standards-lab/go-core/logging"
 	"github.com/standards-lab/go-database"
 	"github.com/standards-lab/go-database/postgres"
+	"github.com/standards-lab/go-messaging/outbox"
+	messagingpg "github.com/standards-lab/go-messaging/postgres"
 
 	access "github.com/JaimeStill/spike-spicedb/go-access"
 	"github.com/JaimeStill/spike-spicedb/go-access/spicedb"
+	"github.com/JaimeStill/spike-spicedb/internal/changes"
 	"github.com/JaimeStill/spike-spicedb/schema"
 )
+
+const eventSource = "spike-spicedb"
 
 // AccessProvider is the SpiceDB provider as a part of the service's
 // lifecycle.
@@ -38,10 +45,19 @@ func defineInfrastructure(g *graph.Graph, n *Nodes) {
 	n.AccessProvider = g.Define("access provider", n.newAccessProvider)
 	n.Authority = g.Define("authority", n.newAuthority)
 	n.Relationships = g.Define("relationships", n.newRelationships)
+	n.Outbox = g.Define("outbox", n.newOutbox)
+	n.Recorder = g.Define("recorder", n.newRecorder)
 }
 
 func (n *Nodes) newLifecycleConfig(s *graph.Scope) (lifecycle.Config, error) {
-	return s.Use(n.Config).Lifecycle, nil
+	cfg := s.Use(n.Config).Lifecycle
+	request, handling := requestTimeout+applyTimeout, s.Use(n.Applier).HandleBound()
+	if budget := cfg.ShutdownTimeout.Duration(); budget < request+handling {
+		return lifecycle.Config{}, fmt.Errorf(
+			"%s is %v, but must be at least %v: %v for the last request, then %v for the relay's event in hand",
+			cfg.Env.ShutdownTimeout, budget, request+handling, request, handling)
+	}
+	return cfg, nil
 }
 
 func (n *Nodes) newLogger(s *graph.Scope) (*slog.Logger, error) {
@@ -67,4 +83,12 @@ func (n *Nodes) newAuthority(s *graph.Scope) (*access.Authority, error) {
 
 func (n *Nodes) newRelationships(s *graph.Scope) (*access.Relationships, error) {
 	return access.NewRelationships(s.Use(n.AccessProvider)), nil
+}
+
+func (n *Nodes) newOutbox(*graph.Scope) (*outbox.Outbox, error) {
+	return outbox.New(messagingpg.Outbox())
+}
+
+func (n *Nodes) newRecorder(s *graph.Scope) (*changes.Recorder, error) {
+	return event.NewRecorder(s.Use(n.Outbox).Sink(), eventSource, event.Options{}), nil
 }
