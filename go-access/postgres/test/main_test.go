@@ -4,6 +4,7 @@ package postgres_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"net"
@@ -15,8 +16,6 @@ import (
 
 	"github.com/standards-lab/go-database"
 	databasepg "github.com/standards-lab/go-database/postgres"
-	"github.com/standards-lab/sqlate"
-	sqlatepg "github.com/standards-lab/sqlate/postgres"
 	"github.com/standards-lab/sqlate/postgres/pgtest"
 )
 
@@ -70,7 +69,7 @@ func dsn(cfg database.Config) string {
 	}).String()
 }
 
-func open(t *testing.T) *sqlate.DB {
+func open(t *testing.T) *sql.DB {
 	t.Helper()
 	cfg, err := settings()
 	if err != nil {
@@ -92,5 +91,5 @@ func open(t *testing.T) *sqlate.DB {
 	if err := pool.Start(t.Context()); err != nil {
 		t.Fatalf("start PostgreSQL: %v", err)
 	}
-	return sqlate.Wrap(pool.Conn(), sqlatepg.Dialect{})
+	return pool.Conn()
 }

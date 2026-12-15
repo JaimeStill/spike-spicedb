@@ -13,19 +13,22 @@ import (
 	"time"
 
 	"github.com/standards-lab/sqlate"
+	sqlatepg "github.com/standards-lab/sqlate/postgres"
 
 	access "github.com/JaimeStill/spike-spicedb/go-access"
 	"github.com/JaimeStill/spike-spicedb/go-access/postgres"
 )
 
 type records struct {
+	pool  *sql.DB
 	db    *sqlate.DB
 	reads atomic.Int64
 }
 
 func newRecords(t *testing.T) *records {
 	t.Helper()
-	r := &records{db: open(t)}
+	pool := open(t)
+	r := &records{pool: pool, db: sqlate.Wrap(pool, sqlatepg.Dialect{})}
 	r.exec(t, "CREATE TABLE placement (type text, id text, folder text NOT NULL, PRIMARY KEY (type, id))")
 	return r
 }
@@ -297,6 +300,75 @@ func TestApply_StopsWaitingForTheItemWhenItsCallerGivesUp(t *testing.T) {
 	expectWrites(t, e, 1)
 	if reads := r.reads.Load(); reads != 1 {
 		t.Errorf("%d state reads, want the first apply's alone", reads)
+	}
+}
+
+type endable struct {
+	context.Context
+	done chan struct{}
+	err  error
+}
+
+func (c *endable) Done() <-chan struct{} { return c.done }
+
+func (c *endable) Err() error {
+	select {
+	case <-c.done:
+		return c.err
+	default:
+		return nil
+	}
+}
+
+func (r *records) awaitConnectionWait(t *testing.T) {
+	t.Helper()
+	failed := time.After(failsafe)
+	tick := time.NewTicker(5 * time.Millisecond)
+	defer tick.Stop()
+	for r.pool.Stats().WaitCount == 0 {
+		select {
+		case <-tick.C:
+		case <-failed:
+			t.Fatalf("no apply waits for a connection within %v", failsafe)
+		}
+	}
+}
+
+func TestApply_StopsWaitingForAConnectionWhenItsCallerGivesUp(t *testing.T) {
+	item := document("plan")
+	for name, want := range map[string]error{
+		"canceled":          context.Canceled,
+		"past its deadline": context.DeadlineExceeded,
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRecords(t)
+			r.place(t, item, "a")
+			r.pool.SetMaxOpenConns(1)
+			only, err := r.pool.Conn(t.Context())
+			if err != nil {
+				t.Fatalf("hold the only connection: %v", err)
+			}
+			release := sync.OnceValue(only.Close)
+			t.Cleanup(func() { _ = release() })
+
+			e := newEngine()
+			caller := &endable{Context: t.Context(), done: make(chan struct{}), err: want}
+			abandoned := start(caller, r.applier(e), postgres.Change{Item: item})
+			r.awaitConnectionWait(t)
+			close(caller.done)
+			if got := receive(t, "abandoned apply", abandoned); !errors.Is(got.err, want) || got.token != "" {
+				t.Errorf("abandoned apply: %q, %v, want no token and %v", got.token, got.err, want)
+			}
+
+			if err := release(); err != nil {
+				t.Fatalf("release the only connection: %v", err)
+			}
+			if reads := r.reads.Load(); reads != 0 {
+				t.Errorf("%d state reads, want 0", reads)
+			}
+			expectWrites(t, e, 0)
+			expectApplied(t, "next apply", start(t.Context(), r.applier(e), postgres.Change{Item: item}), token(1))
+		})
 	}
 }
 

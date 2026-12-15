@@ -67,11 +67,12 @@ func New(db *sqlate.DB, relationships *access.Relationships, state State, opts O
 // state. Applies of different items don't wait on each other.
 //
 // A relationship of another item is refused with [ErrOtherItem]. ctx bounds
-// the wait for the lock alone: ending it while Apply waits for a free
-// connection, or once the lock is held, stops neither the state read nor the
-// write, which [Options.Timeout] bounds. After an error the write may have
-// been made, and one the timeout ended may still reach the engine after a
-// later one, so the caller applies the change again until it succeeds.
+// the waits for a free connection and for the lock: ending it during either
+// returns an error matching ctx.Err, with no state read and nothing written.
+// Once the lock is held, ending it stops neither the state read nor the
+// write, which [Options.Timeout] bounds. After any other error the write may
+// have been made, and one the timeout ended may still reach the engine after
+// a later one, so the caller applies the change again until it succeeds.
 // Applying a change again is always safe.
 func (a *Applier) Apply(ctx context.Context, change Change) (string, error) {
 	for _, r := range change.Left {
@@ -79,12 +80,23 @@ func (a *Applier) Apply(ctx context.Context, change Change) (string, error) {
 			return "", fmt.Errorf("%w: %+v left by %+v", ErrOtherItem, r, change.Item)
 		}
 	}
-	token, err := a.db.Transact(context.WithoutCancel(ctx), func(tx *sqlate.Tx) (string, error) {
+	beginning, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancel()
+	stop := context.AfterFunc(ctx, cancel)
+	defer stop()
+	begun := false
+	token, err := a.db.Transact(beginning, func(tx *sqlate.Tx) (string, error) {
+		if begun = stop(); !begun {
+			return "", ctx.Err()
+		}
 		if err := a.store.lockItem(ctx, tx, change.Item); err != nil {
 			return "", fmt.Errorf("lock: %w", err)
 		}
 		return a.converge(context.WithoutCancel(ctx), tx, change)
 	}, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if !begun && ctx.Err() != nil {
+		err = fmt.Errorf("begin: %w", ctx.Err())
+	}
 	if err != nil {
 		return "", fmt.Errorf("postgres: apply %+v: %w", change.Item, err)
 	}
