@@ -45,6 +45,6 @@
 //
 //   - [ErrNoEvaluations], [ErrLimit], [ErrTokenMismatch], [ErrInvalidToken],
 //     and [ErrOverCap] refuse a read.
-//   - [ErrNoUpdates], [ErrDuplicateRelationship], [ErrTooManyUpdates], and
-//     [ErrTooManyPreconditions] refuse a write.
+//   - [ErrNoUpdates], [ErrDuplicateRelationship], [ErrTooManyUpdates],
+//     [ErrTooManyPreconditions], and [ErrPreconditionFailed] refuse a write.
 package access
