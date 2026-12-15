@@ -48,8 +48,7 @@ none: it covers missed writes (item 3) and the delay after a revoke (item 4).
 - **first schema** (built): the [SpiceDB schema](../schema/schema.zed) for users, nested groups,
   directories, and files, and its [assertions](../schema/assertions.yaml)
 - **full schema** (built): the schema that answers every scenario, with one permission for each
-  operation, [the access model as tested](../docs/ontology.md), and the
-  [access model](access-model.md)'s planned parts
+  operation, and [the access model as tested](../docs/ontology.md)
 - **lists** (planned): exact pages and totals from the caller's grants and the tree in SQL
 - **go-access** (planned): the interface, its conformance suite, and the `spicedb` and `postgres`
   sub-modules, each a nested module

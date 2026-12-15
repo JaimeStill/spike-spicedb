@@ -30,6 +30,8 @@ one can do. Planned beyond it:
 - "Shared with me" and search ask SpiceDB which directories and files were granted to the caller,
   through `granted`, and SQL expands those over the tree, stopping at a restricted directory.
 - The database keeps one `restricted` value per directory, changed with SpiceDB's relationship.
+- Open: `granted` merges `viewer`, `editor`, and `owner`, so showing the owners above a restricted
+  directory that it exists needs their `owner` grants looked up apart.
 - A few seconds' lag in lists is acceptable. Opening or changing an item checks SpiceDB.
 - Assumes a caller has few direct grants: SpiceDB advises keeping a lookup under about 10,000
   results, and preferring bulk checks to lookups. `lists` measures it.

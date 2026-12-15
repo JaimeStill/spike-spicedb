@@ -92,10 +92,11 @@ less access, never more:
   state in SpiceDB. An unrestrict stopped before its SpiceDB write still refuses them. A move
   stopped after removing the old links refuses the readers and the owners of both places, while the
   directory's own viewer keeps access.
-- **Observed:** `TestMoveInOneWrite` replaces an item's links in one write: both links of an
-  inheriting directory, and the `parent` of a restricted directory and of a file. Afterward the old
-  place's viewer and owner are refused, the new place's owner manages, and the new place's viewer
-  reads the item unless it is restricted.
+- **Observed:** `TestMoveInOneWrite` checks the state a move ends in. It replaces an item's links
+  in one SpiceDB write, which reaches the same state as the move's two writes above: both links of
+  an inheriting directory, and the `parent` of a restricted directory and of a file. Afterward the
+  old place's viewer and owner are refused, the new place's owner manages, and the new place's
+  viewer reads the item unless it is restricted.
 - **Observed:** `TestGrantAndRevokeAtTheNextCheck` grants and revokes on a directory and a file, to
   a user and to a group's members. Each takes effect at the next check that carries the write's
   token.
@@ -114,7 +115,7 @@ moves a directory by replacing its `parent` and adding the new `access_parent`, 
 one. The old place's viewer still reads the directory, beside the new place's viewer, while the old
 place's owner can no longer manage it. Removing the leftover link closes it. SpiceDB accepted an
 `access_parent` that differs from `parent`: the schema can't require them to match, so only writing
-both links together, in create and in each write of a move, keeps them matched.
+both links together, in a create and in each of a move's two writes, keeps them matched.
 
 ## Depth
 
@@ -149,8 +150,8 @@ the item checked, or the groups nested between a grant and its member.
 - **Observed:** `TestDepthErrors` checks a user outside a chain too deep, 32 levels and 20 groups,
   and a user outside two groups that contain each other. Both get the depth error, not a refusal.
 - **Observed:** `TestShallowGrantBesideAChainTooDeep` gives a user a direct `viewer` grant on a
-  directory that also holds a grant through 60 nested groups, where the same user, before its
-  grant, gets the depth error. The grant was allowed in 200 of 200 checks, each on a fresh tree,
+  directory that also holds a grant through 60 nested groups. Before its own grant, the user gets
+  the depth error there. With it, the user was allowed in 200 of 200 checks, each on a fresh tree,
   and in 200 of 200 on one tree with one token: 0 refused, 0 errors.
 - **Documented:** SpiceDB v1.57.2 answers a union, such as `view`'s grants, with the first of its
   branches to decide: an error, or a branch that allows ([check.go][union]). A depth error beside a

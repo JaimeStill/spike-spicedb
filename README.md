@@ -65,14 +65,14 @@ must give for it, allowed and refused.
 
 The suite in [integration](integration) checks the schema against a running SpiceDB: at 32 directory
 levels and 10 nested groups, at SpiceDB's depth limit, and past it, and as directories are
-restricted and moved, grants change, and items, users, and groups are deleted. It runs on a developer's machine
-with Docker; there is no CI. It needs no running stack, because it starts its own:
+restricted and moved, grants change, and items, users, and groups are deleted. It runs on a
+developer's machine with Docker; there is no CI. It needs no running stack:
 
 ```sh
 mise run test:integration
 ```
 
-The task builds and starts a second PostgreSQL and SpiceDB, as the compose project
+The mise task builds and starts a second PostgreSQL and SpiceDB, as the compose project
 `spike-spicedb-test` on ports 5447 and 50052 (`INTEGRATION_POSTGRES_PORT` and
 `INTEGRATION_SPICEDB_PORT` change them), runs the suite, and removes that stack and its data
 whatever the result. It never touches the development stack. The suite prints the depth it measured

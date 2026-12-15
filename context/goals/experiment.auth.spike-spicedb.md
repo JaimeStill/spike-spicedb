@@ -133,7 +133,7 @@ revisiting that task.
 
 ## Progress
 
-slices 4/4 committed · standards done · spec done (1 gap closed) · editor —
+slices 4/4 committed · standards done · spec done (1 gap closed) · editor done
 - escalation, before slice 2: the suite's mise task, development stack or its own? its own, under a second compose project, removed after each run
 - decided, slice 2: a level is a directory below the root, which is level 0; measured boundary 46 for viewing a file, as derived
 
@@ -142,13 +142,6 @@ slices 4/4 committed · standards done · spec done (1 gap closed) · editor —
 - setup: the domain is directories and files on `blobfs`; rejected the units and documents of `spike-access-model`, which carry its model's shape.
 - setup: the libraries start as nested modules of this repository and graduate only once the answer is accepted.
 - foundation: PostgreSQL stays at its latest, 19.0, although 18 is the latest SpiceDB v1.57.2 lists as tested.
-- foundation: there are no Go tests yet; the first integration suite adds its build tag to vet, fix, and lint in `scripts/check.sh`.
-- access-model: a directory keeps two links, `parent` and `access_parent`; every create and move writes both in one call. Rejected the `inherits` flag, which needs a `user:*` wildcard.
-- access-model: PostgreSQL decides placement and restriction when the stores disagree; a repair rebuilds `parent` and `access_parent` from it. Grants and memberships live in SpiceDB alone.
-- access-model: a change spanning both stores leaves less access if it stops: remove in SpiceDB first, add last; a move removes old links, commits, then adds new ones.
-- access-model: caps are 32 directory levels and 10 nested groups at SpiceDB's default 50 steps; `service` enforces them and refuses a group inside itself.
-- access-model: service-wide access is a grant on the root; no role reaches inside a restricted directory until its owner grants itself access.
-- access-model: only `manage` shares, restricts, unrestricts, moves, and deletes; `edit` creates, renames, and changes contents, and is needed on a move's destination.
-- access-model: the schema names one permission per operation, defined from `view`, `edit`, and `manage`.
+- access-model: rejected an `inherits` flag that inheriting requires, with `&`, in place of `access_parent`: it needs a `user:*` wildcard.
 
 ## Pending edits
