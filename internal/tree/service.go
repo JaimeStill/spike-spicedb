@@ -16,6 +16,8 @@ import (
 	"github.com/standards-lab/sqlate/query"
 )
 
+const idleConnections = 32
+
 // Service is the tree in PostgreSQL: blobfs's directories and files and the
 // restricted directories. Its methods are safe for concurrent use.
 type Service struct {
@@ -26,8 +28,10 @@ type Service struct {
 }
 
 // New opens the PostgreSQL that dsn names, applies blobfs's migrations and
-// then the spike's, and verifies every statement against the schema. The
-// caller closes the Service.
+// then the spike's, and verifies every statement against the schema. Its
+// pool keeps up to 32 connections open between uses, so concurrent writers
+// reuse them rather than open one for each write. The caller closes the
+// Service.
 func New(ctx context.Context, dsn string) (*Service, error) {
 	dialect := sqlatepg.Dialect{}
 	catalog, err := query.NewCatalog(sqlatepg.Patterns(), data.Patterns())
@@ -46,6 +50,7 @@ func New(ctx context.Context, dsn string) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
+	pool.SetMaxIdleConns(idleConnections)
 	s := &Service{pool: pool, db: sqlate.Wrap(pool, dialect), blobs: blobs, store: st}
 	if err := s.migrate(ctx); err != nil {
 		return nil, errors.Join(err, s.Close())
