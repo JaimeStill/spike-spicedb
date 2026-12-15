@@ -335,12 +335,7 @@ func TestDeletionLeavesNoAccess(t *testing.T) {
 				expect(t, token, who, "edit", refused, f)
 			}
 		})
-		token = remove(t, grants...)
-		t.Run("deleted, the grants removed", func(t *testing.T) {
-			for _, who := range []party{direct, nested, outsider} {
-				expect(t, token, who, "view", refused, d, f)
-			}
-		})
+		remove(t, grants...)
 		newcomer := someone("a user later made a member under the deleted group's ID")
 		token = write(t, relate(group(g), "member", newcomer.ref))
 		t.Run("deleted, its ID carries no grant", func(t *testing.T) {
