@@ -133,7 +133,7 @@ revisiting that task.
 
 ## Progress
 
-slices 2/4 committed · standards — · spec — · editor —
+slices 3/4 committed · standards — · spec — · editor —
 - escalation, before slice 2: the suite's mise task, development stack or its own? its own, under a second compose project, removed after each run
 - decided, slice 2: a level is a directory below the root, which is level 0; measured boundary 46 for viewing a file, as derived
 
