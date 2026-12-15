@@ -91,14 +91,18 @@ A failed SpiceDB write is an error that says the change is recorded and not yet 
 over the outbox applies it later, once SpiceDB answers, and running the change again finishes it
 sooner. No program runs the relay yet: `service` will.
 
-The create and the move aren't built: `service` builds them on the same path. A grant and a group's
-deletion have no half in PostgreSQL:
+The create and the move aren't built. `service` will build them on the same path:
 
-- **Create** writes `parent` and, for an inheriting directory, `access_parent`, in one SpiceDB
+- **Create** will write `parent` and, for an inheriting directory, `access_parent`, in one SpiceDB
   write.
-- **Move** replaces both links in one SpiceDB write.
+- **Move** will replace both links in one SpiceDB write.
+
+Grants and groups live in SpiceDB alone, so these changes write nothing to PostgreSQL:
+
 - **A grant or a revoke** is one SpiceDB write.
 - **Deleting a group** removes its members first, then its grants.
+
+The integration suite checks the state these changes leave, finished or stopped partway:
 
 - **Observed:** `TestRestrictAndUnrestrictCommitBeforeSpiceDBIsWritten` runs a restrict, then an
   unrestrict, through package changes, and reads both stores before each SpiceDB write. PostgreSQL
@@ -134,7 +138,7 @@ deletion have no half in PostgreSQL:
   nested ones included, and once its grants are removed, a user added under its ID gets nothing.
 
 When the stores disagree, PostgreSQL decides where an item is and whether a directory is restricted.
-`parent` and `access_parent` are derived from it. Grants and memberships live in SpiceDB alone.
+`parent` and `access_parent` are derived from it.
 
 One leftover `access_parent` leaks access. **Observed:** `TestMoveLeavingTheOldAccessParentLeaks`
 moves a directory by replacing its `parent` and adding the new `access_parent`, and leaves the old

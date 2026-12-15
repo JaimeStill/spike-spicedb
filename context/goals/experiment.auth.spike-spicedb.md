@@ -116,7 +116,7 @@ Two-way. Nothing is released, and the new tables live in databases the spike's t
 
 ## Progress
 
-slices 4/4 committed · standards done · spec done · editor —
+slices 4/4 committed · standards done · spec done · editor done
 
 ## Decisions
 
@@ -125,16 +125,11 @@ slices 4/4 committed · standards done · spec done · editor —
 - lists: the lists start from `LookupResources` on `granted`; rejected `LookupResources` on `view` (unbounded under a grant on the root), a SQL page filtered by `CheckBulkPermissions` (no exact total), Materialize (AuthZed Dedicated only), and OpenFGA's `ListObjects` (capped).
 - lists: rejected a closure table; the recursive query over blobfs's `parent_id` stands unless measurements require one.
 - lists: the seeded tree-and-grants generator here replaces spike-access-model's `dataset`, which models units and documents and has no tag; `proof` reuses it.
-- reliable-writes: SpiceDB is written from the item's current PostgreSQL state under a lock on that item; rejected applying the recorded change, which is safe only through one relay under a lock shared by every change.
-- reliable-writes: the request writes SpiceDB after its commit, then the relay repeats it; rejected the relay alone, under which a restrict returns while the directory is still open.
-- reliable-writes: go-messaging's outbox carries the change; rejected a table of `go-access/postgres`'s own, which adds a migration and a retry loop to prove.
-- reliable-writes: `go-access/postgres` publishes no list filter; rejected one pattern binding several named sets, which would be merged into search's recursive query to save one line.
-- reliable-writes: proposed a 2 s SpiceDB write timeout and a 5 s relay delay, so the relay corrects a timed-out write that lands late; the delay counts from when the event is recorded, not its commit.
-- reliable-writes, build: `State func(ctx, sqlate.Session, access.Resource) ([]access.Update, error)`, `Change{Item, Left}`, and an `Applier` with `Apply` and `Handle`, on go-core, sqlate, and `go-access`; the composition root builds the recorder over the outbox.
-- reliable-writes, build: the item lock is `pg_advisory_xact_lock` in a read-committed transaction begun on `context.WithoutCancel`, with the caller's context on the lock statement alone, because `database/sql` rolls back when the begin context ends.
-- reliable-writes, build: one relay pass is `Receive` on a cancelled context with a positive `Drain`; each test takes its own database through sqlate's `pgtest`; the commit-order case is an unrestrict of an inheriting directory that enqueues first and commits last.
-- reliable-writes, build: go-database reads its environment only under a prefix and has no `sslmode` variable; the pool guard reads `sql.DB.Stats().MaxOpenConnections`, where 0 is unlimited.
+- reliable-writes: `go-access/postgres` doesn't prepare its lock statement against the live database at startup, as the DSL-driven-services standard asks, because `Applier` has no `Verify`; deferred to `service`, whose composition root would call it.
+- reliable-writes: `service` must set a drain timeout that lets a stopping relay finish the event in hand: a wait of up to 5 s, then an apply of up to 2 s once it holds the item's lock (`Applier.HandleBound`).
 
 ## Pending edits
 
-- coordinator · context/auth-strategy.md §2 and §4: they expect a published SQL scope pattern; `go-access/postgres` publishes none, because `Authority.Gather` is the shared half and each list names its own id sets.
+- coordinator · context/auth-strategy.md §2 and §4, and docs/auth-strategy.md "The scope pattern": they expect a published SQL scope pattern; `go-access/postgres` publishes none, because `Authority.Gather` is the shared half and each list names its own id sets.
+- coordinator · context/auth-strategy.md §9: it has grant writes emit events through go-messaging's outbox; with grants in SpiceDB alone, no PostgreSQL transaction commits a grant with its event, so §9 must have the service record each grant in PostgreSQL too, or drop the commitment.
+- coordinator · context/auth-strategy.md §10 and docs/auth-strategy.md "An externalized relationship store": they count a permanent dual write, with a strictly serialized relay and a reconciliation job, against a relationship store; restrict and unrestrict converge with neither, by writing SpiceDB from PostgreSQL's record under a lock on the item, except for the cases docs/libraries.md lists under "What remains".

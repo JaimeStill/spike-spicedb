@@ -76,14 +76,15 @@ Each section states its decisions and the alternatives they reject, and marks it
 
 ## Derived relationships
 
-The restrict and the unrestrict are built this way, in
-[package changes](../internal/changes/doc.go), and so is the relay behind them, in
-[package relay](../internal/relay/doc.go). No program runs either yet: the task `service` gives the
-relay a long-running process.
+`parent` and `access_parent` derive from the tree, so both are written to SpiceDB from
+PostgreSQL's record: first by the request that changes the tree, then again by a relay.
+[Package changes](../internal/changes/doc.go) restricts and unrestricts a directory this way, and
+[package relay](../internal/relay/doc.go) wires the relay, which `service` will run in a
+long-running process.
 
-- `parent` and `access_parent` derive from the tree. The transaction that changes the tree also
-  inserts one event into go-messaging's outbox. Right after the commit, the request that made the
-  change applies it to SpiceDB through `go-access/postgres`.
+- The transaction that changes the tree also inserts one event into go-messaging's outbox. Right
+  after the commit, the request that made the change applies it to SpiceDB through
+  `go-access/postgres`.
 - The event names the directory and the relationships the change ended, and never what SpiceDB
   should hold. A restrict ends the directory's `access_parent`; an unrestrict ends nothing. Both are
   recorded and applied even when the directory is already as asked.
@@ -120,8 +121,9 @@ relay a long-running process.
 
 - **The relay waits before it applies an event.** A SpiceDB write that timed out can still land,
   after a newer one. So `Handle` waits until its event is 5 seconds old, and an apply's state read
-  and write share 2 seconds. A write that lands in the 3 seconds between is corrected. The wait
-  holds the event's row and one connection, and a relay that is stopping finishes it first.
+  and write share 2 seconds. The 3 seconds between are the relay's margin: a timed-out write that
+  lands within it is corrected. The wait holds the event's row and one connection, and a relay that
+  is stopping finishes it first.
 - **Only an event that can't be decoded is quarantined.** A quarantined event is never applied, so
   `Handle` marks permanent only data that isn't a whole change, a relationship of another item
   included. Every other failure, PostgreSQL's or SpiceDB's, leaves the event in the outbox for the
@@ -140,14 +142,20 @@ relay a long-running process.
   - An event that fails every time. The relay applies events one at a time, so every later one waits
     behind it. A SpiceDB outage is meant to do this. A defect does it too: a state function that
     always fails or returns another item's relationship, an item of a type it doesn't know, or a
-    write SpiceDB always refuses. The relay reports the failure at each pass and never drops the
-    event, so the fix is to correct the code. Nothing records such an event today.
-  - Access is wrong until the relay runs. How long that lasts is unmeasured: `proof` will measure
-    it.
-- `context/auth-strategy.md` §9, in standards-lab/org, already plans for grant writes to emit events
-  through go-messaging's outbox.
+    write SpiceDB always refuses. The relay never drops the event, so the fix is to correct the
+    code. At each pass it gives the failure to the `Report` function its caller supplies, and
+    nothing else records it.
+  - A change whose request stopped or failed before applying it. Access stays wrong until the relay
+    runs, and `proof` will measure for how long.
+- `context/auth-strategy.md` §9, in standards-lab/org, plans for grant writes to emit events through
+  go-messaging's outbox. A grant here is a SpiceDB write alone today, so no PostgreSQL transaction
+  commits it with an event.
 - Rejected: applying the change each request recorded. It converges only when the last one applied
   is the latest, which a stalled request breaks.
+- Rejected: the relay alone, with no apply in the request. A restrict would return while the
+  directory is still open.
+- Rejected: a table of `go-access/postgres`'s own in place of go-messaging's outbox. It adds a
+  migration and a retry loop to prove.
 - Rejected: the ordered writes plus a repair. Each change needs its own order, and a change stopped
   partway stays wrong, with too much access after a missed delete, until someone runs the repair.
 
@@ -192,8 +200,9 @@ relay a long-running process.
 
 ## Connection pools
 
-- Each program's composition root, and the integration suite, opens one pool through go-database and
-  closes it. [Package tree](../internal/tree/service.go) takes the pool and never closes it.
+- Each program's composition root opens one pool through go-database and closes it. The integration
+  suite opens one for the tests that share a database, and one for each test with a database of its
+  own. [Package tree](../internal/tree/service.go) takes the pool and never closes it.
 - The pools take go-database's defaults, 25 open and 5 idle connections, except the measure
   program's, which allows 32 open and 32 idle. **Observed:** with database/sql's default of 2 idle,
   loading the tree of [the lists at 100,000 items](lists.md#the-run) opened a connection for each

@@ -35,11 +35,11 @@ what it leaves open.
    [the access model as tested](../docs/ontology.md).
 2. Lists match an independent evaluator exactly, with no copy of SpiceDB's relationships:
    [the lists at 100,000 items](../docs/lists.md).
-3. A failure in either store never leaves access wrong for good. Proved only for restricting and
-   unrestricting a directory, under forced interleavings and a SpiceDB outage:
-   [derived relationships](../docs/libraries.md#derived-relationships), which names what remains.
-   `proof` must still stop real processes and both stores under load, and measure how long access
-   stays wrong.
+3. A failure in either store never leaves access wrong for good. This is proved only for restricting
+   and unrestricting a directory, under forced interleavings and a SpiceDB outage.
+   [Derived relationships](../docs/libraries.md#derived-relationships) records the tests and the
+   cases that remain open. `proof` must still stop real processes and both stores under load, and
+   measure how long access stays wrong.
 4. A revoke applies the next time an item is opened, and the delay in lists is measured.
 5. The service depends on `go-access` alone; only its composition root imports the SpiceDB provider.
 6. The API rules in [the access model](access-model.md#the-api-rules) hold, in code or by a
@@ -66,7 +66,8 @@ what it leaves open.
   the suite and which the spike's code runs on
 - **go-access/postgres** (built): the [reliable writes](../go-access/postgres/doc.go) alone, with no
   list filter, as [the libraries as designed](../docs/libraries.md#derived-relationships) records;
-  the restrict, the unrestrict, and the [relay](../internal/relay/doc.go) run on it
+  the restrict, the unrestrict, and the [relay](../internal/relay/doc.go) use it, and no program
+  runs them yet
 - **service** (planned): the small service over directories and files, built on those libraries
 - **proof** (planned): the independent evaluator, the 1M-item run, failures, delay, and operating
   cost
