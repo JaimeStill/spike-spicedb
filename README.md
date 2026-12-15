@@ -47,6 +47,23 @@ time: it gives the same result, and finishes a run that was interrupted.
 If you remove a grant or change the tree in that file, run `mise run db:reset` and `mise run db:up`
 first, because the program deletes the one grant it revokes and nothing else.
 
+## Run the measurement
+
+It needs no running stack:
+
+```sh
+mise run measure
+```
+
+The program in [cmd/measure](cmd/measure) loads a 100,000-item tree through blobfs and SpiceDB, then
+times SpiceDB's lookups and each list for readers with 1, 100, 1,000, and 10,000 grants and for the
+root's viewer, and prints the table. Last, it prints the verdict: whether the lists still match
+SpiceDB's checks at that size. It exits nonzero if they don't. The mise task builds and starts a
+PostgreSQL and SpiceDB of its own, as the compose project `spike-spicedb-measure` on ports 5448 and
+50053 (`MEASURE_POSTGRES_PORT` and `MEASURE_SPICEDB_PORT` change them), and removes that stack and its
+data whatever the result. It never touches the development stack. A run takes about three minutes;
+[the lists at 100,000 items](docs/lists.md) records its figures.
+
 ## Run the check
 
 The check tests the SpiceDB schema, builds, vets, and lints the Go code, and lints the repository's

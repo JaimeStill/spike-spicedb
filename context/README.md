@@ -31,7 +31,8 @@ none: it covers missed writes (item 3) and the delay after a revoke (item 4).
 
 1. The schema answers every scenario correctly, nested groups and restricted directories included:
    [the access model as tested](../docs/ontology.md).
-2. Lists match an independent evaluator exactly, with no copy of SpiceDB's relationships.
+2. Lists match an independent evaluator exactly, with no copy of SpiceDB's relationships:
+   [the lists at 100,000 items](../docs/lists.md).
 3. A failure in either store never leaves access wrong for good.
 4. A revoke applies the next time an item is opened, and the delay in lists is measured.
 5. The service depends on `go-access` alone; only its composition root imports the SpiceDB provider.
