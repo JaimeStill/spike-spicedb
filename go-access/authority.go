@@ -21,7 +21,7 @@ type Authority struct {
 // New fronts reader, reading its Limits once. It panics on a nil reader.
 func New(reader Reader) *Authority {
 	if reader == nil {
-		panic("access: nil reader")
+		panic("access: New requires a Reader")
 	}
 	return &Authority{reader: reader, limits: reader.Limits()}
 }
@@ -34,7 +34,11 @@ func (a *Authority) Limits() Limits {
 // Evaluate decides whether the evaluation's subject may take its action on
 // its resource.
 func (a *Authority) Evaluate(ctx context.Context, freshness Freshness, evaluation Evaluation) (bool, error) {
-	return a.reader.Evaluate(ctx, freshness, evaluation)
+	decision, err := a.reader.Evaluate(ctx, freshness, evaluation)
+	if err != nil {
+		return false, fmt.Errorf("access: evaluate: %w", err)
+	}
+	return decision, nil
 }
 
 // Evaluations decides every evaluation, one decision each, in their order.
@@ -46,10 +50,10 @@ func (a *Authority) Evaluations(ctx context.Context, freshness Freshness, evalua
 	}
 	decisions, err := a.reader.Evaluations(ctx, freshness, evaluations)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("access: evaluations: %w", err)
 	}
 	if len(decisions) != len(evaluations) {
-		return nil, fmt.Errorf("access: %d decisions to %d evaluations", len(decisions), len(evaluations))
+		return nil, fmt.Errorf("access: evaluations: %d decisions to %d evaluations", len(decisions), len(evaluations))
 	}
 	return decisions, nil
 }
@@ -75,7 +79,7 @@ func (a *Authority) Search(ctx context.Context, freshness Freshness, search Sear
 	}
 	page, err := a.reader.Search(ctx, freshness, search)
 	if err != nil {
-		return Page{}, err
+		return Page{}, fmt.Errorf("access: search: %w", err)
 	}
 	if page.Token != "" {
 		page.Token = wrap(page.Token, mark)
@@ -84,22 +88,22 @@ func (a *Authority) Search(ctx context.Context, freshness Freshness, search Sear
 }
 
 func fingerprint(freshness Freshness, search Search) [sha256.Size]byte {
-	var b bytes.Buffer
+	var b []byte
 	field := func(s string) {
-		b.Write(binary.AppendUvarint(nil, uint64(len(s))))
-		b.WriteString(s)
+		b = binary.AppendUvarint(b, uint64(len(s)))
+		b = append(b, s...)
 	}
 	field(search.Subject.Type)
 	field(search.Subject.ID)
 	field(search.Subject.Relation)
 	field(search.Action.Name)
 	field(search.ResourceType)
-	b.Write(binary.AppendVarint(nil, int64(search.Limit)))
-	b.Write(binary.AppendVarint(nil, int64(freshness.Consistency)))
+	b = binary.AppendVarint(b, int64(search.Limit))
+	b = binary.AppendVarint(b, int64(freshness.Consistency))
 	if freshness.Consistency == AtLeastAsFresh {
 		field(freshness.Token)
 	}
-	return sha256.Sum256(b.Bytes())
+	return sha256.Sum256(b)
 }
 
 func wrap(provider string, mark [sha256.Size]byte) string {

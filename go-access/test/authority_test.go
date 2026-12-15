@@ -21,25 +21,36 @@ type stub struct {
 	evaluated   []access.Freshness
 	searches    []searchCall
 	next        string
+	err         error
+	short       bool
 }
 
 func (s *stub) Evaluate(_ context.Context, freshness access.Freshness, evaluation access.Evaluation) (bool, error) {
 	s.evaluated = append(s.evaluated, freshness)
-	return evaluation.Resource.ID == "allowed", nil
+	return evaluation.Resource.ID == "allowed", s.err
 }
 
 func (s *stub) Evaluations(_ context.Context, freshness access.Freshness, evaluations []access.Evaluation) ([]bool, error) {
 	s.evaluations = append(s.evaluations, evaluations)
 	s.evaluated = append(s.evaluated, freshness)
+	if s.err != nil {
+		return nil, s.err
+	}
 	decisions := make([]bool, len(evaluations))
 	for i, e := range evaluations {
 		decisions[i] = e.Resource.ID == "allowed"
+	}
+	if s.short {
+		decisions = decisions[1:]
 	}
 	return decisions, nil
 }
 
 func (s *stub) Search(_ context.Context, freshness access.Freshness, search access.Search) (access.Page, error) {
 	s.searches = append(s.searches, searchCall{freshness: freshness, search: search})
+	if s.err != nil {
+		return access.Page{}, s.err
+	}
 	return access.Page{IDs: []string{"a", "b"}, Token: s.next}, nil
 }
 
@@ -111,26 +122,61 @@ func TestEvaluations_DecidesInRequestOrder(t *testing.T) {
 	}
 }
 
-func TestFreshness_ZeroValueIsFastest(t *testing.T) {
-	var f access.Freshness
-	if f.Consistency != access.Fastest {
-		t.Errorf("zero Freshness: got %v, want Fastest", f.Consistency)
-	}
-	s := &stub{}
-	if _, err := access.New(s).Evaluate(t.Context(), access.Freshness{}, evaluation("allowed")); err != nil {
-		t.Fatalf("Evaluate: %v", err)
-	}
-	if s.evaluated[0].Consistency != access.Fastest {
-		t.Errorf("provider got %v, want Fastest", s.evaluated[0].Consistency)
+func TestEvaluations_RefusesAMiscountFromTheProvider(t *testing.T) {
+	a := access.New(&stub{short: true})
+	if _, err := a.Evaluations(t.Context(), access.Freshness{}, []access.Evaluation{evaluation("allowed"), evaluation("denied")}); err == nil {
+		t.Error("Evaluations: got no error for one decision to two evaluations")
 	}
 }
 
-func TestFreshness_ConstructorsChoose(t *testing.T) {
-	if got := access.AtLeast("t1"); got != (access.Freshness{Consistency: access.AtLeastAsFresh, Token: "t1"}) {
-		t.Errorf("AtLeast: got %+v", got)
+func TestReads_WrapAProviderError(t *testing.T) {
+	failure := errors.New("engine down")
+	reads := map[string]func(*access.Authority) error{
+		"Evaluate": func(a *access.Authority) error {
+			_, err := a.Evaluate(t.Context(), access.Freshness{}, evaluation("allowed"))
+			return err
+		},
+		"Evaluations": func(a *access.Authority) error {
+			_, err := a.Evaluations(t.Context(), access.Freshness{}, []access.Evaluation{evaluation("allowed")})
+			return err
+		},
+		"Search": func(a *access.Authority) error {
+			_, err := a.Search(t.Context(), access.Freshness{}, search())
+			return err
+		},
 	}
-	if got := access.Consistent(); got.Consistency != access.FullyConsistent {
-		t.Errorf("Consistent: got %+v", got)
+	for name, read := range reads {
+		t.Run(name, func(t *testing.T) {
+			err := read(access.New(&stub{err: failure}))
+			if !errors.Is(err, failure) {
+				t.Fatalf("got %v, want it to wrap %v", err, failure)
+			}
+			if err == failure {
+				t.Errorf("got the provider's error bare, want it wrapped")
+			}
+		})
+	}
+}
+
+func TestEvaluate_PassesTheFreshness(t *testing.T) {
+	cases := map[string]struct {
+		freshness access.Freshness
+		want      access.Freshness
+	}{
+		"zero value": {access.Freshness{}, access.Freshness{Consistency: access.Fastest}},
+		"AtLeast":    {access.AtLeast("t1"), access.Freshness{Consistency: access.AtLeastAsFresh, Token: "t1"}},
+		"Consistent": {access.Consistent(), access.Freshness{Consistency: access.FullyConsistent}},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			s := &stub{}
+			if _, err := access.New(s).Evaluate(t.Context(), c.freshness, evaluation("allowed")); err != nil {
+				t.Fatalf("Evaluate: %v", err)
+			}
+			if len(s.evaluated) != 1 || s.evaluated[0] != c.want {
+				t.Errorf("provider got %+v, want %+v", s.evaluated, c.want)
+			}
+		})
 	}
 }
 

@@ -17,7 +17,7 @@ type Relationships struct {
 // nil writer.
 func NewRelationships(writer Writer) *Relationships {
 	if writer == nil {
-		panic("access: nil writer")
+		panic("access: NewRelationships requires a Writer")
 	}
 	return &Relationships{writer: writer, limits: writer.Limits()}
 }
