@@ -6,8 +6,8 @@ lists exact. [context/README.md](context/README.md) has the question and the evi
 
 The repository starts SpiceDB and PostgreSQL, tests the SpiceDB schema, runs a scenario that checks
 who may do what in a tree kept by [blobfs](https://github.com/standards-lab/blobfs), serves that
-tree over HTTP, and measures the lists on a generated tree. Its code reaches SpiceDB through three libraries, each a Go module of
-its own:
+tree over HTTP, and measures the lists on a generated tree. Its code reaches SpiceDB through three
+libraries, each a Go module of its own:
 
 - [go-access](go-access) is the common interface.
 - [go-access/spicedb](go-access/spicedb) is its SpiceDB provider.
@@ -18,11 +18,11 @@ Only the programs' composition roots build the SpiceDB provider:
 measurement, and [internal/service](internal/service) for the service. Every other package takes
 `go-access`'s interface.
 
-[The libraries as designed](docs/libraries.md) records why they are shaped as they are. Two packages
-make changes through `go-access/postgres`, and the service runs both.
+[The libraries as designed](docs/libraries.md) records why they are shaped as they are.
 [internal/changes](internal/changes) creates, renames, and moves a directory or a file, and
-restricts and unrestricts a directory. [internal/relay](internal/relay) applies each of those
-changes but a rename again from its event.
+restricts and unrestricts a directory. It applies each change but a rename to SpiceDB through
+`go-access/postgres`, and [internal/relay](internal/relay) applies that change again from its event.
+The service runs both packages.
 
 ## Run the stack
 
@@ -74,8 +74,9 @@ Start from an empty stack, with `mise run db:reset` and then `mise run db:up`, i
 ## Run the service
 
 The service reads the tree over HTTP, creates, renames, and moves directories and files in it, and
-restricts and unrestricts its directories. In the same process, a relay applies each change that
-SpiceDB missed. It writes no grant, so run the scenario first: it makes `olivia` the root's owner.
+restricts and unrestricts its directories. In the same process, a relay applies each recorded change
+to SpiceDB again, so a change that SpiceDB missed still reaches it. The service writes no grant, so
+run the scenario first: it makes `olivia` the root's owner.
 Then, with the stack running:
 
 ```sh

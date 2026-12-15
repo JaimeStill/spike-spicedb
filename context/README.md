@@ -35,17 +35,28 @@ what it leaves open.
    [the access model as tested](../docs/ontology.md).
 2. Lists match an independent evaluator exactly, with no copy of SpiceDB's relationships:
    [the lists at 100,000 items](../docs/lists.md).
-3. A failure in either store never leaves access wrong for good. This is proved only for restricting
-   and unrestricting a directory, under forced interleavings and a SpiceDB outage.
+3. A failure in either store never leaves access wrong for good. This is proved for creating and
+   moving directories and files, and for restricting and unrestricting a directory, under forced
+   interleavings and a SpiceDB outage.
    [Derived relationships](../docs/libraries.md#derived-relationships) records the tests and the
    cases that remain open. `proof` must still stop real processes and both stores under load, and
    measure how long access stays wrong.
-4. A revoke applies the next time an item is opened, and the delay in lists is measured.
+4. A revoke applies the next time an item is opened, and the delay in lists is measured. The first
+   half is proved: the service checks every open and every change with full consistency, and
+   [a test](../docs/libraries.md#freshness) sees a revoke at the next open. `proof` must still
+   measure the delay in lists.
 5. The service depends on `go-access` alone; only its composition root imports the SpiceDB provider.
+   This is proved, by an import rule in the check and a test of the service's import graph
+   ([Modules](../docs/libraries.md#modules)).
 6. The API rules in [the access model](access-model.md#the-api-rules) hold, in code or by a
-   conformance test. The service isn't built, so this is open.
-   [The conformance suite](../docs/libraries.md#the-conformance-suite) proves that the SpiceDB
-   provider holds rules 2, 4, and 6, and part of rule 3.
+   conformance test. This is proved in part, as
+   [the conformance suite](../docs/libraries.md#the-conformance-suite) records. The service enforces
+   rule 1 for directories, and `sharing` must still enforce it for groups. The suite proves that the
+   SpiceDB provider holds rules 2, 4, and 6. Rule 3 is proved in part: the service's tests check
+   that [each operation asks for its own permission](../internal/items/doc.go), and the provider
+   fails an unknown one, but nothing refuses a relation in place of a permission. The interface
+   holds rule 5 by offering no relationship read. The service's item ids and the check's schema
+   validation hold rule 7.
 7. The cost of running one SpiceDB instance per system of record is known.
 
 ## The answer
@@ -66,9 +77,12 @@ what it leaves open.
   the suite and which the spike's code runs on
 - **go-access/postgres** (built): the [reliable writes](../go-access/postgres/doc.go) alone, with no
   list filter, as [the libraries as designed](../docs/libraries.md#derived-relationships) records;
-  the restrict, the unrestrict, and the [relay](../internal/relay/doc.go) use it, and no program
-  runs them yet
-- **service** (planned): the small service over directories and files, built on those libraries
+  the service's changes and its [relay](../internal/relay/doc.go) use it
+- **service** (built): [the service](../docs/service.md), which opens, lists, creates, renames, and
+  moves directories and files over HTTP, restricts and unrestricts directories, and runs the relay;
+  it has no grants, groups, or deletes
+- **sharing** (planned): grants, revokes, groups with their nesting cap, and deletes, through the
+  service
 - **proof** (planned): the independent evaluator, the 1M-item run, failures, delay, and operating
   cost
 

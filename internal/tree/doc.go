@@ -25,7 +25,7 @@
 // blobfs's store, never alters them, and keys its one table,
 // spike_restricted_directory, to blobfs_directory. A directory without a row
 // there inherits access. The record holds no SpiceDB relationship; the
-// changes package derives a directory's from its Placement.
+// changes package derives an item's from its Placement.
 //
 // EnsureFile discards a file's contents, since no check reads them, and
 // CreateFile takes none.

@@ -16,25 +16,17 @@ rules they give, the write order for each change, and the depth a check can reac
 
 ## Access
 
-The ontology covers how access flows, how a restricted directory stops it, and what an owner above
-one can do. The lists show such an owner the directory by name only, and leave it out of everyone
-else's pages and totals ([the lists](../docs/lists.md)).
+[The ontology](../docs/ontology.md#rules) covers how access flows, how a restricted directory stops
+it, and what an owner above one can do. [The service](../docs/service.md#what-a-refusal-reveals)
+says what a refused caller learns. The lists show an owner above a restricted directory that
+directory by name only, and leave it out of everyone else's pages and totals
+([the lists](../docs/lists.md)).
 
-A refusal never reveals an item to a caller who can't already see it. A caller refused an operation
-gets a `403` if it may open or manage the item, and otherwise a `404`, the same answer as for an
-item that doesn't exist. So an owner above a restricted directory gets a `403` on opening it, or
-anything in it, because it manages them; everyone else without access gets a `404`. [Package
-items](../internal/items/doc.go) applies the rule to every operation on an item. A create is an
-operation on the directory it creates in, and a move is one on the item and one on its new
-directory.
-
-One refusal does reveal an item. `blobfs` keeps names unique in a directory, so a create, a rename,
-or a move to a name that a hidden item holds is refused as taken.
-
-Planned beyond them:
+Planned beyond them, for the task `sharing`:
 
 - An owner above a restricted directory may grant itself access, and the grant is a recorded
-  change.
+  change. A grant is [one SpiceDB write](../docs/ontology.md#the-write-order-for-each-change) that
+  PostgreSQL doesn't record, so `sharing` settles whether it leaves a record there.
 
 ## Lists
 
@@ -54,9 +46,8 @@ enforced in code or proven by a conformance test.
 after the first:
 
 1. A create or a move past 32 directory levels is refused, as are an 11th nested group and a group
-   inside itself. [The ontology](../docs/ontology.md#depth) measures the depth behind the limits.
-   [Package changes](../internal/changes/doc.go) refuses the create and the move, at a level limit
-   that a setting can lower. `sharing` will refuse the groups.
+   inside itself. [The ontology](../docs/ontology.md#depth) measures the depth behind the limits,
+   and records that the create and the move are refused. `sharing` will refuse the groups.
 2. Relationships are written with `TOUCH`, with preconditions where order matters.
 3. Callers check permissions, never relations, and each operation names its own permission.
 4. Every write returns a freshness token, and every check accepts one.

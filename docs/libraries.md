@@ -4,13 +4,12 @@ This page records the design of the three libraries the service reaches SpiceDB 
 `go-access`, the common interface, called the standard tier; `go-access/spicedb`, its SpiceDB
 provider; and `go-access/postgres`, the reliable writes.
 
-`go-access`, its conformance suite, and the SpiceDB provider are built, and the spike's code runs on
-them. `go-access/postgres` is built too: it applies one change, from a request or from the outbox's
-relay, and the spike's create, move, restrict, and unrestrict run on it. [The service](service.md)
-runs on all three: it opens, lists, creates, renames, and moves items, restricts and unrestricts
-directories, and runs the relay. The package documentation of [go-access](../go-access/doc.go),
-[accesstest](../go-access/accesstest/doc.go), [spicedb](../go-access/spicedb/doc.go), and
-[postgres](../go-access/postgres/doc.go) lists what each exports.
+All three are built, as is `go-access`'s conformance suite, and [the service](service.md) runs on
+them. `go-access/postgres` applies one change, from a request or from the outbox's relay, and the
+service's create, move, restrict, and unrestrict run on it. The package documentation of
+[go-access](../go-access/doc.go), [accesstest](../go-access/accesstest/doc.go),
+[spicedb](../go-access/spicedb/doc.go), and [postgres](../go-access/postgres/doc.go) lists what each
+exports.
 
 Each section states its decisions and the alternatives they reject, and marks its evidence:
 
@@ -161,7 +160,7 @@ runs in [the service](../internal/service/doc.go).
   (`TestChange_KeepsItsJSONForm`).
 - **What remains.** The relay doesn't close these:
   - A SpiceDB write that lands after the relay's margin. It can undo a newer change, and nothing
-    corrects it until the directory is applied again. The margin counts from when the event is
+    corrects it until the item is applied again. The margin counts from when the event is
     recorded, not from its commit, so a transaction that stays open after recording its event
     shortens it. A clock that differs between the service's hosts shifts it too. A fence inside
     SpiceDB would close it, and none is designed.
@@ -197,23 +196,24 @@ service reads the directory's version before the check, and the change compares 
 caller gives the item's version in `If-Match`, so the guard also catches a change made since the
 caller last opened the item. blobfs compares that version as it updates the item's row.
 
-- **What it covers.** At the commit, neither has been moved, renamed, or marked for deletion since
-  its check. **Observed:** the service refuses a restrict and an unrestrict of a
+- **What it covers.** At the commit, no guarded item or directory has been moved, renamed, or marked
+  for deletion since its check. **Observed:** the service refuses a restrict and an unrestrict of a
   directory that any of the three changed after the check, and without the guard it records them
   (`TestTheServiceRefusesAChangeToADirectoryThatChangedSinceItsCheck`). It refuses a create the same
   way; without the guard it creates in a renamed or a moved directory, and blobfs alone refuses one
   marked for deletion (`TestTheServiceRefusesACreateInADirectoryThatChangedSinceItsCheck`). It
   refuses a rename and a move when the item changed after the check, and a move when the new
   directory did; without the guard it makes them after a rename or a move
-  (`TestTheServiceRefusesARenameOrMoveOfWhatChangedSinceItsCheck`). An edit
-  that starts after the comparison waits for the commit, and without the lock it doesn't
+  (`TestTheServiceRefusesARenameOrMoveOfWhatChangedSinceItsCheck`). An edit that starts after the
+  comparison waits for the commit, and without the lock it doesn't
   (`TestAnEditWaitsForAChangeToCommit`).
 - The directory's lock is shared, so changes to its restriction, and creates of files in it and
   moves of files into it, don't wait on each other for it.
 - **The level limit needs a second lock.** A directory's level changes when any directory above it
   moves, which the version guard doesn't see. So a directory's create and its move first take
   blobfs's tree lock, and hold it until the commit. Each takes the tree lock, then the parent's row,
-  then changes its own, so no two wait for each other in a circle. Under the lock, a move also reads
+  then changes its own, so no two wait for each other in a circle. A directory's rename takes the
+  tree lock too, because blobfs renames by moving, though it changes no level. Under the lock, a move also reads
   the links the directory leaves, and measures how deep its subtree now goes. A file has no level,
   so its create and its move take no tree lock. **Observed:** while a move waits to commit, a
   directory's create waits for it and a file's doesn't

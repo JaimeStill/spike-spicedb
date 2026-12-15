@@ -136,7 +136,7 @@ Two-way. Nothing is released, and the databases can be rebuilt.
 
 ## Progress
 
-slices 4/4 committed · standards done · spec done, 4 gaps: 3 closed, 1 kept as built · editor —
+slices 4/4 committed · standards done · spec done, 4 gaps: 3 closed, 1 kept as built · editor done
 
 ## Decisions
 
@@ -145,14 +145,13 @@ slices 4/4 committed · standards done · spec done, 4 gaps: 3 closed, 1 kept as
 - lists: the lists start from `LookupResources` on `granted`; rejected `LookupResources` on `view` (unbounded under a grant on the root), a SQL page filtered by `CheckBulkPermissions` (no exact total), Materialize (AuthZed Dedicated only), and OpenFGA's `ListObjects` (capped).
 - lists: rejected a closure table; the recursive query over blobfs's `parent_id` stands unless measurements require one.
 - lists: the seeded tree-and-grants generator here replaces spike-access-model's `dataset`, which models units and documents and has no tag; `proof` reuses it.
-- reliable-writes: `go-access/postgres` doesn't prepare its lock statement against the live database at startup, as the DSL-driven-services standard asks, because `Applier` has no `Verify`; deferred to `service`, whose composition root would call it.
-- reliable-writes: `service` must set a drain timeout that lets a stopping relay finish the event in hand: a wait of up to 5 s, then an apply of up to 2 s once it holds the item's lock (`Applier.HandleBound`).
 - service: grants, revokes, groups with their nesting cap, and deletes are a task of their own, `sharing`, which a `plan` session adds before `proof`. It settles how the group cap sees the nesting, whether a deleted item's grants are removed, and whether a grant leaves a record in PostgreSQL.
 - service: rejected an owner grant for an item's creator: each would count toward the creator's 10,000-grant list cap, and PostgreSQL has no record to restore it from.
 - service: files are records without bytes; rejected an object store, because no evidence item concerns content.
+- service: an owner above a restricted directory may move it but can't open it, so it has no route to the version `If-Match` needs; the self-grant `sharing` plans would close this.
 
 ## Pending edits
 
 - coordinator · context/auth-strategy.md §2 and §4, and docs/auth-strategy.md "The scope pattern": they expect a published SQL scope pattern; `go-access/postgres` publishes none, because `Authority.Gather` is the shared half and each list names its own id sets.
 - coordinator · context/auth-strategy.md §9: it has grant writes emit events through go-messaging's outbox; with grants in SpiceDB alone, no PostgreSQL transaction commits a grant with its event, so §9 must have the service record each grant in PostgreSQL too, or drop the commitment.
-- coordinator · context/auth-strategy.md §10 and docs/auth-strategy.md "An externalized relationship store": they count a permanent dual write, with a strictly serialized relay and a reconciliation job, against a relationship store; restrict and unrestrict converge with neither, by writing SpiceDB from PostgreSQL's record under a lock on the item, except for the cases docs/libraries.md lists under "What remains".
+- coordinator · context/auth-strategy.md §10 and docs/auth-strategy.md "An externalized relationship store": they count a permanent dual write, with a strictly serialized relay and a reconciliation job, against a relationship store; creates, moves, restricts, and unrestricts converge with neither, by writing SpiceDB from PostgreSQL's record under a lock on the item, except for the cases docs/libraries.md lists under "What remains".

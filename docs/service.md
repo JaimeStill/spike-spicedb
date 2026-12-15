@@ -1,8 +1,8 @@
 # The service
 
 The service serves the tree of directories and files over HTTP, and runs the relay that applies each
-recorded change to SpiceDB again. [The README](../README.md#run-the-service)
-says how to run it, and how a request names its caller.
+recorded change to SpiceDB again. [The README](../README.md#run-the-service) says how to run it, and
+how a request names its caller.
 
 ## Routes
 
@@ -43,9 +43,8 @@ answer's `Location` is the new item's route.
 - A file is a record without contents, so its size is 0. Its `type` is required, and must be a media
   type.
 - A name is 1 to 255 characters, with no `/` and no control character, and isn't `.` or `..`. A
-  directory can't hold two directories of one name, nor two files. A taken name is 409 even when the
-  caller can't see the item that holds it, such as a restricted directory, so the refusal reveals
-  that the name is in use.
+  directory can't hold two directories of one name, nor two files of one name. A taken name is 409,
+  even when [the caller can't see the item that holds it](#what-a-refusal-reveals).
 - A directory can't be created below the level limit, 32 [levels](ontology.md#depth) below the root
   by default. `SPIKE_LEVEL_LIMIT` sets it, from 1 to 32. Directories already deeper stay. Files add
   no level.
@@ -65,8 +64,8 @@ JSON object with no other members than these:
   come first, so a caller who may not see the item gets its 404 whatever the version.
 - Neither answer has a body, only the new version as the `ETag`. An owner above a restricted
   directory may move it and what it holds, and not open them, so the answer gives no record.
-- Only opening, creating, renaming, or moving an item returns its version. So an owner who can't open
-  an item needs the version from someone who can.
+- Only opening, creating, renaming, or moving an item returns its version. So an owner who can't
+  open an item needs the version from someone who can.
 - A rename changes no one's access. The name follows [the rules of a create](#creating).
 - A move keeps the item's name, so a name taken in the new directory is 409. What a directory holds
   moves with it. The item now inherits from its new directory, and keeps its own grants. A
@@ -96,6 +95,9 @@ A change commits to PostgreSQL first, then is applied to SpiceDB. A change that 
 commit, or after it, is usually a 503, whose `type` says whether the change was recorded. A rename
 has nothing to apply, so its 503 always means that nothing was recorded. When the commit itself
 fails, the answer is a 500 that says the change may be recorded, because the service can't tell.
+Making that change again is safe. If a create was recorded, the second is refused because its name
+is taken. If a rename or a move was recorded, the second, with the same `If-Match`, is refused
+because the version has changed.
 
 ### Recorded, not yet applied
 
@@ -130,14 +132,25 @@ Errors are [problem documents](https://www.rfc-editor.org/rfc/rfc9457):
 |---|---|
 | 400 | the id, the body, a name, a type, `If-Match`, the size, the cursor, or another parameter is malformed; the root is renamed, moved, restricted, or unrestricted; or an item is moved to the directory it is in |
 | 401 | the header is missing, repeated, or malformed |
-| 403 | the operation is refused to a caller who may open or manage the item, which for a create is the directory it creates in, and for a move the item or its new directory |
+| 403 | the operation is refused to a caller who may open or manage the item ([What a refusal reveals](#what-a-refusal-reveals)) |
 | 404 | the item, or the directory it would move into, is missing, pending, or being deleted, or the caller may neither open nor manage it |
 | 409 | the caller holds more than 10,000 grants, so a list would be partial; a directory changed while a change to it, or a create in it or a move into it, was being checked; the name is taken; a directory would move into itself or beneath itself; or a directory would be below the level limit |
 | 412 | the item to rename or move isn't at the version in `If-Match` |
 | 413 | the body is over 16 KiB |
 | 428 | a rename or a move has no `If-Match` |
-| 500 | the service failed, or PostgreSQL closed the request's connection as it stopped; if the body says that the change may be recorded, its commit failed partway, and making it again is safe: a create that was recorded is then refused, because its name is taken, and so is a rename or a move with the same `If-Match`, because the version has changed |
+| 500 | the service failed, or PostgreSQL closed the request's connection as it stopped; the body says so when [a change may be recorded](#when-a-change-doesnt-finish) |
 | 503 | a store couldn't be reached or didn't answer, or the request ran out of time; [a change's 503](#changes) says whether it was recorded |
+
+### What a refusal reveals
+
+A refusal never reveals an item to a caller who can't already see it. A caller refused an operation
+gets a 403 if it may open or manage the item, and otherwise a 404, the same answer as for an item
+that doesn't exist. So an owner above a restricted directory gets a 403 on opening it, or anything
+in it, because it manages them. Everyone else without access gets a 404. A create is an operation on
+the directory it creates in. A move is one on the item and one on its new directory.
+
+A taken name is the exception. `blobfs` keeps names unique in a directory, so a create, a rename, or
+a move to a name that a hidden item holds is a 409, which reveals that the name is in use.
 
 ## Limits and shutdown
 
@@ -148,9 +161,8 @@ On an interrupt, the service stops taking requests and answers those in hand. Th
 finishes the event in hand, and the stores close. Events the relay hasn't reached stay in the outbox
 for the next start. All of it has 20 seconds, which `SPIKE_SHUTDOWN_TIMEOUT` changes. The service
 won't start with less than 19 seconds: 12 for the last request, and 7 for an event, which the relay
-applies only once it is 5 seconds old. An event that also waits for a connection or for its
-directory's lock can take longer, up to 8 seconds before the relay gives up and leaves it for its
-next pass.
+applies only once it is 5 seconds old. An event that also waits for a connection or for its item's
+lock can take longer, up to 8 seconds before the relay gives up and leaves it for its next pass.
 
 The relay logs each event it fails to apply. `/readyz` reports the relay as not ready while it can't
 read the outbox.

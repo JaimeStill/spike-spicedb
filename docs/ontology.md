@@ -77,10 +77,10 @@ Each operation has a permission of its own, defined from one base permission:
 
 The service keeps its tree in PostgreSQL and its relationships in SpiceDB, and the two share no
 transaction. [Package changes](../internal/changes/doc.go) runs the create, the move, the restrict,
-and the unrestrict. Each commits to PostgreSQL first, with an event that names it, then writes
-SpiceDB [from what PostgreSQL records](libraries.md#derived-relationships). [The
-service](service.md#changes) serves all four. A change that stops between the two leaves SpiceDB as
-it was:
+and the unrestrict, which [the service](service.md#changes) serves. Each commits to PostgreSQL
+first, with an event that names it, then writes SpiceDB
+[from what PostgreSQL records](libraries.md#derived-relationships). A change that stops between the
+two leaves SpiceDB as it was:
 
 - **Create** commits the new item, then writes its `parent` and, for a directory, its
   `access_parent`, in one SpiceDB write. A new directory always inherits. Stopped partway, it leaves
@@ -189,7 +189,7 @@ the item checked, or the groups nested between a grant and its member.
 - Package changes enforces the cap on levels when a directory is created or moved: a directory at
   level 32 holds files and no directory. A move counts the level its directory comes to and the
   deepest directory beneath it. [A setting](service.md#creating) lowers the cap. **Observed:** a
-  chain created through the service stops at level 32, and at the limit a lower setting gives
+  chain created through the service stops at level 32, and at the cap a lower setting gives
   (`TestTheServiceRefusesA33rdLevel`, `TestTheServiceTakesALowerLevelLimit`). A directory with two
   levels beneath it moves to level 30 and not to level 31
   (`TestAMoveCountsWhatItsDirectoryHoldsAgainstTheLevelLimit`).
