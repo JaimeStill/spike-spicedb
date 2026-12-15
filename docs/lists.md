@@ -47,6 +47,9 @@ arguments; nothing copies a relationship ([package lists](../internal/lists/doc.
 
 - **A directory page:** one check of `open` on the directory and one bulk check of `open` and
   `manage` on its restricted children ([`DirectoryPage`](../internal/lists/service.go)).
+  **Documented:** SpiceDB v1.58.0 refuses a bulk check of more than 10,000 items
+  ([`maxBulkCheckCount`](https://github.com/authzed/spicedb/blob/v1.58.0/internal/services/v1/bulkcheck.go#L46)),
+  so a directory with more than 5,000 restricted children can't be listed until the check is split.
 - **Shared with me:** the `granted` lookup on directories and files
   ([`SharedWithMe`](../internal/lists/service.go)).
 - **Search:** the `granted` and `owned` lookups, expanded down the tree in SQL
