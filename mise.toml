@@ -37,9 +37,14 @@ description = "Stop the development PostgreSQL and SpiceDB and delete their data
 run = "docker compose down -v"
 
 [tasks.scenario]
-description = "Build the scenario's tree in the development PostgreSQL on POSTGRES_PORT (default 5446) and its relationships in SpiceDB on SPICEDB_PORT (default 50051), and print each check's expected and actual answer, exiting nonzero on a mismatch; a repeat gives the same result"
+description = "Build the scenario's tree in the development PostgreSQL on POSTGRES_PORT (default 5446) and its relationships in SpiceDB on SPICEDB_PORT (default 50051), and print each check's expected and actual answer, exiting nonzero on a mismatch; a repeat gives the same result unless the service renamed, moved, restricted, or unrestricted part of that tree"
 env = { SPIKE_DATABASE_HOST = "127.0.0.1", SPIKE_DATABASE_PORT = "{{ get_env(name='POSTGRES_PORT', default='5446') }}", SPIKE_DATABASE_NAME = "app", SPIKE_DATABASE_USER = "app", SPIKE_DATABASE_PASSWORD = "app", SPICEDB_ENDPOINT = "127.0.0.1:{{ get_env(name='SPICEDB_PORT', default='50051') }}", SPICEDB_KEY = "spike-spicedb" }
 run = "go run ./cmd/scenario"
+
+[tasks.serve]
+description = "Serve the tree in the development PostgreSQL on POSTGRES_PORT (default 5446) and SpiceDB on SPICEDB_PORT (default 50051) over HTTP, on loopback at SERVICE_PORT (default 8086), until interrupted; it takes each caller's word for who it is, from the X-Development-Caller header"
+env = { SPIKE_DATABASE_HOST = "127.0.0.1", SPIKE_DATABASE_PORT = "{{ get_env(name='POSTGRES_PORT', default='5446') }}", SPIKE_DATABASE_NAME = "app", SPIKE_DATABASE_USER = "app", SPIKE_DATABASE_PASSWORD = "app", SPICEDB_ENDPOINT = "127.0.0.1:{{ get_env(name='SPICEDB_PORT', default='50051') }}", SPICEDB_KEY = "spike-spicedb", SPIKE_SERVER_HOST = "127.0.0.1", SPIKE_SERVER_PORT = "{{ get_env(name='SERVICE_PORT', default='8086') }}", SPIKE_ALLOW_DEVELOPMENT_CALLERS = "true" }
+run = "go run ./cmd/service"
 
 [tasks."test:integration"]
 description = "Run three suites on two stacks of PostgreSQL and SpiceDB that it builds and starts: the conformance suite with the SpiceDB provider's other tests, as compose project spike-spicedb-conformance on CONFORMANCE_POSTGRES_PORT (default 5449) and CONFORMANCE_SPICEDB_PORT (default 50054), then go-access/postgres's tests and the integration suite, both as spike-spicedb-test on INTEGRATION_POSTGRES_PORT (default 5447) and INTEGRATION_SPICEDB_PORT (default 50052), each even when one before it fails; then remove both stacks and their data whatever the result, exiting nonzero if any suite fails; never touches the development stack"

@@ -7,7 +7,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"io"
 	"reflect"
 	"slices"
 	"testing"
@@ -52,6 +51,19 @@ type subject struct {
 	above    *v1.ObjectReference
 	below    *v1.ObjectReference
 	reader   party
+}
+
+const (
+	firstVersion     = int64(1)
+	firstFileVersion = int64(2)
+)
+
+func restrict(service *changes.Service, ctx context.Context, id string) (string, error) {
+	return service.Restrict(ctx, id, firstVersion)
+}
+
+func unrestrict(service *changes.Service, ctx context.Context, id string) (string, error) {
+	return service.Unrestrict(ctx, id, firstVersion)
 }
 
 func longAgo() time.Time { return time.Now().Add(-time.Hour) }
@@ -113,38 +125,17 @@ func (s *subject) applierWith(writer access.Writer, opts accesspg.Options) appli
 }
 
 func (s *subject) service(applier changes.Applier) *changes.Service {
-	return changes.New(s.records.DB(), s.records, s.recorder, applier)
+	return changes.New(s.records.DB(), s.records, s.recorder, applier, changes.Options{})
 }
 
 func (s *subject) links() links {
 	s.t.Helper()
-	ctx := s.t.Context()
-	ids, err := s.records.Restricted(ctx)
+	ids, err := s.records.Restricted(s.t.Context())
 	if err != nil {
 		s.t.Fatal(err)
 	}
-	stream, err := client.ReadRelationships(ctx, &v1.ReadRelationshipsRequest{
-		Consistency: &v1.Consistency{Requirement: &v1.Consistency_FullyConsistent{FullyConsistent: true}},
-		RelationshipFilter: &v1.RelationshipFilter{
-			ResourceType:       s.below.ObjectType,
-			OptionalResourceId: s.below.ObjectId,
-			OptionalRelation:   "access_parent",
-		},
-	})
-	if err != nil {
-		s.t.Fatal(err)
-	}
-	found := links{recorded: slices.Contains(ids, s.below.ObjectId)}
-	for {
-		_, err := stream.Recv()
-		if errors.Is(err, io.EOF) {
-			return found
-		}
-		if err != nil {
-			s.t.Fatal(err)
-		}
-		found.linked = true
-	}
+	_, linked := relationsOf(s.t, s.below)["access_parent"]
+	return links{recorded: slices.Contains(ids, s.below.ObjectId), linked: linked}
 }
 
 func (s *subject) expectLinks(want links) {
@@ -235,7 +226,7 @@ func TestRestrictAndUnrestrictCommitBeforeSpiceDBIsWritten(t *testing.T) {
 		return nil
 	}}))
 
-	token, err := service.Restrict(t.Context(), s.below.ObjectId)
+	token, err := restrict(service, t.Context(), s.below.ObjectId)
 	if err != nil {
 		t.Fatalf("restrict: %v", err)
 	}
@@ -248,7 +239,7 @@ func TestRestrictAndUnrestrictCommitBeforeSpiceDBIsWritten(t *testing.T) {
 	expect(t, zedToken(token), s.reader, "view", allowed, s.above)
 
 	seen = nil
-	token, err = service.Unrestrict(t.Context(), s.below.ObjectId)
+	token, err = unrestrict(service, t.Context(), s.below.ObjectId)
 	if err != nil {
 		t.Fatalf("unrestrict: %v", err)
 	}
@@ -266,7 +257,7 @@ func TestAChangeAlreadyMadeIsRecordedAndAppliedAgain(t *testing.T) {
 	service := s.service(s.applier(provider))
 
 	remove(t, s.accessParent())
-	token, err := service.Unrestrict(t.Context(), s.below.ObjectId)
+	token, err := unrestrict(service, t.Context(), s.below.ObjectId)
 	if err != nil {
 		t.Fatalf("unrestrict an inheriting directory: %v", err)
 	}
@@ -274,11 +265,11 @@ func TestAChangeAlreadyMadeIsRecordedAndAppliedAgain(t *testing.T) {
 	s.expectEvents(s.lifting())
 	expect(t, zedToken(token), s.reader, "view", allowed, s.below)
 
-	if _, err := service.Restrict(t.Context(), s.below.ObjectId); err != nil {
+	if _, err := restrict(service, t.Context(), s.below.ObjectId); err != nil {
 		t.Fatalf("restrict: %v", err)
 	}
 	write(t, s.accessParent())
-	token, err = service.Restrict(t.Context(), s.below.ObjectId)
+	token, err = restrict(service, t.Context(), s.below.ObjectId)
 	if err != nil {
 		t.Fatalf("restrict a restricted directory: %v", err)
 	}
@@ -292,14 +283,14 @@ func TestARefusedChangeLeavesNoEvent(t *testing.T) {
 	s := newSubject(t)
 	service := s.service(s.applier(provider))
 	missing := newID()
-	for name, run := range map[string]func(context.Context, string) (string, error){
-		"restrict":   service.Restrict,
-		"unrestrict": service.Unrestrict,
+	for name, run := range map[string]func(*changes.Service, context.Context, string) (string, error){
+		"restrict":   restrict,
+		"unrestrict": unrestrict,
 	} {
-		if _, err := run(t.Context(), blobfs.RootID); !errors.Is(err, changes.ErrRoot) {
+		if _, err := run(service, t.Context(), blobfs.RootID); !errors.Is(err, changes.ErrRoot) {
 			t.Errorf("%s the root: %v, want changes.ErrRoot", name, err)
 		}
-		if _, err := run(t.Context(), missing); !errors.Is(err, blobfs.ErrNotFound) {
+		if _, err := run(service, t.Context(), missing); !errors.Is(err, blobfs.ErrNotFound) {
 			t.Errorf("%s a missing directory: %v, want blobfs.ErrNotFound", name, err)
 		}
 	}
@@ -320,9 +311,9 @@ func TestAChangeSpiceDBRefusesIsRecordedNotYetApplied(t *testing.T) {
 		readers outcome
 		end     links
 	}{
-		{"a restrict leaves the readers above allowed", nil, (*changes.Service).Restrict,
+		{"a restrict leaves the readers above allowed", nil, restrict,
 			links{recorded: true, linked: true}, allowed, restricted},
-		{"an unrestrict leaves them refused", (*changes.Service).Restrict, (*changes.Service).Unrestrict,
+		{"an unrestrict leaves them refused", restrict, unrestrict,
 			links{recorded: false, linked: false}, refused, inherits},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -365,7 +356,7 @@ func TestADirectoryDeletedBeforeTheApply(t *testing.T) {
 	t.Run("restrict removes the link it ended", func(t *testing.T) {
 		t.Parallel()
 		s := newSubject(t)
-		token, err := deleting(s).Restrict(t.Context(), s.below.ObjectId)
+		token, err := restrict(deleting(s), t.Context(), s.below.ObjectId)
 		if err != nil {
 			t.Fatalf("restrict: %v", err)
 		}
@@ -375,7 +366,7 @@ func TestADirectoryDeletedBeforeTheApply(t *testing.T) {
 	t.Run("unrestrict has nothing to write and is not found", func(t *testing.T) {
 		t.Parallel()
 		s := newSubject(t)
-		token, err := deleting(s).Unrestrict(t.Context(), s.below.ObjectId)
+		token, err := unrestrict(deleting(s), t.Context(), s.below.ObjectId)
 		if !errors.Is(err, blobfs.ErrNotFound) || errors.Is(err, changes.ErrNotApplied) || token != "" {
 			t.Errorf("%q, %v, want no token and blobfs.ErrNotFound alone", token, err)
 		}

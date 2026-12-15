@@ -62,6 +62,9 @@ type ListOptions struct {
 	// Freshness is the freshness every answer from the access authority
 	// carries. The default is access.Fastest.
 	Freshness access.Freshness
+	// SkipOpenCheck tells DirectoryPage that its caller has already checked
+	// open on the directory, so it doesn't check again. The default checks.
+	SkipOpenCheck bool
 	// MaxGrants is the most grants SharedWithMe and Search take, and the
 	// most owned directories Search takes, each counted apart; a caller with
 	// more is ErrTooManyGrants. The default, 0 or below, is

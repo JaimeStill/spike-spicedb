@@ -104,7 +104,7 @@ func (h heldSink) Write(ctx context.Context, tx *sqlate.Tx, events ...event.Even
 
 func (s *subject) serviceHolding(a changes.Applier, recorded func() error) *changes.Service {
 	recorder := event.NewRecorder(heldSink{s.box.Sink(), recorded}, "integration", event.Options{Clock: longAgo})
-	return changes.New(s.records.DB(), s.records, recorder, a)
+	return changes.New(s.records.DB(), s.records, recorder, a, changes.Options{})
 }
 
 func unreachableSpiceDB(t *testing.T) *spicedb.Client {
@@ -139,8 +139,8 @@ type change struct {
 }
 
 var (
-	restricting   = change{"restrict", (*changes.Service).Restrict, restricted}
-	unrestricting = change{"unrestrict", (*changes.Service).Unrestrict, inherits}
+	restricting   = change{"restrict", restrict, restricted}
+	unrestricting = change{"unrestrict", unrestrict, inherits}
 )
 
 func (c change) start(s *subject, service *changes.Service) <-chan result {

@@ -8,6 +8,8 @@ import (
 	"github.com/standards-lab/go-database"
 )
 
+const prefix = "SPIKE"
+
 // Settings is how to reach both stores. Database is finalized.
 type Settings struct {
 	Database        database.Config
@@ -23,7 +25,6 @@ type Settings struct {
 // PostgreSQL don't use TLS.
 func Load(task string, pool database.Config) (Settings, error) {
 	const endpoint, key = "SPICEDB_ENDPOINT", "SPICEDB_KEY"
-	const prefix = "SPIKE"
 	names := database.NewEnv(prefix)
 	var missing []error
 	for _, name := range []string{names.Host, names.Port, names.Name, names.User, names.Password, endpoint, key} {

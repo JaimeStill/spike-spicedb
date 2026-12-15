@@ -79,6 +79,16 @@ func New(db *sqlate.DB, relationships *access.Relationships, state State, opts O
 	}
 }
 
+// Verify prepares the statement that locks an item against the database, so
+// one PostgreSQL can't run fails at startup and not at the first change. It
+// runs nothing. A program calls it before it serves.
+func (a *Applier) Verify(ctx context.Context) error {
+	if err := a.store.verify(ctx, a.db); err != nil {
+		return fmt.Errorf("postgres: verify: %w", err)
+	}
+	return nil
+}
+
 // Apply locks the change's item, reads its state, makes at most one
 // relationship write, and releases the lock. The write holds the state's
 // updates and a Delete for each relationship in change.Left that they don't

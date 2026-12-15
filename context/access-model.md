@@ -16,14 +16,17 @@ rules they give, the write order for each change, and the depth a check can reac
 
 ## Access
 
-The ontology covers how access flows, how a restricted directory stops it, and what an owner above
-one can do. The lists show such an owner the directory by name only, and leave it out of everyone
-else's pages and totals ([the lists](../docs/lists.md)). Planned beyond them:
+[The ontology](../docs/ontology.md#rules) covers how access flows, how a restricted directory stops
+it, and what an owner above one can do. [The service](../docs/service.md#what-a-refusal-reveals)
+says what a refused caller learns. The lists show an owner above a restricted directory that
+directory by name only, and leave it out of everyone else's pages and totals
+([the lists](../docs/lists.md)).
+
+Planned beyond them, for the task `sharing`:
 
 - An owner above a restricted directory may grant itself access, and the grant is a recorded
-  change.
-- Opening an item the caller may not view is a `404`. A name conflict can still reveal the item,
-  because `blobfs` keeps names unique in a directory.
+  change. A grant is [one SpiceDB write](../docs/ontology.md#the-write-order-for-each-change) that
+  PostgreSQL doesn't record, so `sharing` settles whether it leaves a record there.
 
 ## Lists
 
@@ -38,12 +41,13 @@ and how long it takes. Planned beyond it:
 ## The API rules
 
 From SpiceDB's [best practices](https://authzed.com/docs/spicedb/best-practices). Each is to be
-enforced in code or proven by a conformance test. `service` will enforce rule 1, and
-[the conformance suite](../docs/libraries.md#the-conformance-suite) records what holds the others:
+enforced in code or proven by a conformance test.
+[The conformance suite](../docs/libraries.md#the-conformance-suite) records what holds the rules
+after the first:
 
 1. A create or a move past 32 directory levels is refused, as are an 11th nested group and a group
-   inside itself. The limits are configurable; [the ontology](../docs/ontology.md#depth) measures
-   the depth behind them.
+   inside itself. [The ontology](../docs/ontology.md#depth) measures the depth behind the limits,
+   and records that the create and the move are refused. `sharing` will refuse the groups.
 2. Relationships are written with `TOUCH`, with preconditions where order matters.
 3. Callers check permissions, never relations, and each operation names its own permission.
 4. Every write returns a freshness token, and every check accepts one.

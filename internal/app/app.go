@@ -40,8 +40,11 @@ func run(ctx context.Context, stdout io.Writer) (err error) {
 	if err := db.Start(ctx); err != nil {
 		return fmt.Errorf("open PostgreSQL: %w", err)
 	}
-	t, err := tree.New(ctx, db.Conn())
+	t, err := tree.New(db.Conn())
 	if err != nil {
+		return fmt.Errorf("open the tree: %w", err)
+	}
+	if err := t.Start(ctx); err != nil {
 		return fmt.Errorf("open the tree: %w", err)
 	}
 	provider, err := spicedb.New(cfg.SpiceDBEndpoint, cfg.SpiceDBKey)

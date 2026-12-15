@@ -63,11 +63,50 @@
 //     change applied, no relay pass, or no wait before the relay applies. They
 //     also check that only an event that doesn't decode is quarantined, and
 //     that a pool of two connections is enough.
+//   - the service tests run the service's composition root, each over a
+//     database of its own that the service migrates, and drive it over HTTP.
+//     They compare what five callers may open and list in one tree, inside
+//     and outside a restricted directory, revoke a grant and open the item at
+//     once, look for items that are missing, pending, or being deleted, and
+//     cut the service off from SpiceDB. They also fail each startup step and
+//     check that the service names it and never listens.
+//   - the service create tests create directories and files over HTTP, allowed
+//     and refused, in inheriting and restricted directories, and compare what
+//     each reader, editor, and owner may do with the new item. They check that
+//     the create writes no grant, refuse a taken name, and cut the service off
+//     from SpiceDB before a create's check and between its check and its
+//     SpiceDB write. They create down to the level limit, at its default and at
+//     a lower setting, create beside a move that hasn't committed, and refuse a
+//     create's event to show that no item stays without one.
+//   - the service move tests rename and move directories, restricted ones
+//     included, and files over HTTP, allowed and refused, and compare what each
+//     reader, editor, and owner of either place may do with the item before and
+//     after. They count the SpiceDB writes and the events of a rename, which are
+//     none. They cut the service off from SpiceDB before a check and between a
+//     move's check and its SpiceDB write, and replay a create's or an earlier
+//     move's event after later moves. They move a subtree to the level limit and
+//     past it, and race a move with a create and with another move there. The
+//     replay and the races each have a counterpart without what protects them.
+//   - the service change tests restrict and unrestrict directories over HTTP,
+//     allowed and refused, and cut the service off from SpiceDB before a
+//     change's check, when nothing is recorded, and between its check and its
+//     SpiceDB write, when the relay applies it later. One runs the built
+//     program, interrupts it while its relay holds an event, and checks that
+//     the event is applied before the program exits.
+//   - the guard tests rename, move, and mark an item for deletion between a
+//     change's check and its commit, and check that the service refuses the
+//     change, a create in that directory, a rename or a move of that item, and a
+//     move into that directory, and that an edit waits for a change that has
+//     compared versions to commit. Each has a counterpart without the guard or
+//     its lock.
 //
 // The suite writes the schema before any test, then each test writes
 // relationships of its own, under UUIDs no other test uses, and checks at
-// least as fresh as its write. The tests that write the tree add
-// directories under the root with names no other test uses.
+// least as fresh as its write. The service tests write theirs through
+// go-access, and the service writes the same schema again as it starts. The
+// tests that write the tree add directories under the root with names no other
+// test uses.
+//
 // `mise run test:integration` starts a stack of the suite's own and sets
 // the variables that package settings reads to reach it.
 package integration

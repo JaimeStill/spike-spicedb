@@ -12,107 +12,127 @@
 4. [x] library-design
 5. [x] libraries
 6. [x] reliable-writes
-7. [ ] service
+7. [x] service
 8. [ ] proof
 9. [ ] answer
 
-## Task brief · reliable-writes
+## Task brief · service
 
 **Problem**
 
-A change to the tree spans PostgreSQL and SpiceDB, which share no transaction. Today a request that
-stalls between its two writes can undo a later change, and a directory PostgreSQL records as
-restricted stays open for good. Evidence item 3 needs writes that always converge, and `service`
-builds its create, move, and delete on them.
+No program serves the access model, the lists, or the reliable writes. Evidence items 5 and 6 need a
+service that reaches SpiceDB only through the libraries and keeps the API rules, and `proof` needs
+one to measure.
 
 **Behaviors**
 
-1. Every program and suite opens PostgreSQL through go-database, from separate host, port, name, user,
-   and password settings. `DATABASE_DSN` is gone, and a missing required setting is an error that says
-   how to run the program. The measure program allows 32 open and 32 idle connections; everything else
-   takes go-database's 25 and 5. The scenario's output is byte-identical.
-2. `go-access/postgres` is a module of its own. It names no table, relation, program, or SpiceDB type,
-   and has no migration. The caller supplies a state function, which reads an item in the transaction
-   it is given and returns a touch for each relationship that must exist and a delete for each that
-   must not.
-3. Applying a change locks the item, then reads its state in a separate statement, then makes at most
-   one SpiceDB write, then releases the lock. Two applies of one item never overlap; two items don't
-   wait on each other.
-4. A change names its item and the relationships the item left. Apply deletes each of those unless the
-   state still requires it. A relationship of any other item is refused.
-5. An item that no longer exists has no state. Apply deletes what the change says it left, or writes
-   nothing, and succeeds, so the relay never sticks on a deleted item.
-6. Restrict and unrestrict commit the tree's change and one outbox event in one transaction, even when
-   the directory is already as asked, then apply it. Success returns the write's token, and a read at
-   that token reflects this change or a later one. The root is still refused, and a missing directory
-   is still not found; neither leaves an event.
-7. When the commit succeeds and the apply fails, the caller gets a distinct "recorded, not yet
-   applied" error that wraps the cause, and no token.
-8. The relay applies every event through the same path, and waits until an event is older than a delay
-   longer than the SpiceDB write's timeout. No PostgreSQL or SpiceDB failure is marked permanent, so
-   none is quarantined; only an event that can't be decoded is.
-9. A caller that gives up stops waiting for the lock, but never cancels a SpiceDB write in flight. The
-   state read and the write share one timeout.
-10. Wiring the relay over a pool limited to one open connection is an error that names the minimum,
-    two.
-11. After each of these, SpiceDB's links match PostgreSQL's record:
-    - a request that stalls after its commit while a later change is applied;
-    - two changes whose events commit in the opposite order to their insertion;
-    - an event replayed after a later change, with the directory never reopened in between;
-    - a restrict racing an unrestrict, whichever commits last;
-    - SpiceDB unreachable for the request, then reachable for the relay;
-    - an item moved twice, with the first move's event replayed, in the library's tests;
-    - a timed-out write that lands after a newer one, once the relay's pass has run.
-12. The check refuses an import of go-messaging inside the `go-access` modules.
+1. One process serves the HTTP API and runs the relay. Before listening, it migrates and verifies
+   PostgreSQL, the applier's lock statement included, and writes the SpiceDB schema. Any failure
+   stops startup and names the step. Liveness and readiness probes need no caller.
+2. Shutdown has 20 s: requests drain first, then the relay finishes its event in hand, then the
+   stores close. Each request is limited to 10 s.
+3. A development header names the caller: exactly one value, 1 to 128 letters, digits, `-`, or `_`.
+   Anything else is 401. The service starts only when a setting explicitly allows this header and
+   the listen address is loopback, and it logs a warning that callers aren't authenticated.
+4. Every route's check is fully consistent and names that operation's own permission. Lists take the
+   fastest answer. A refused operation is 403 if the caller can open or manage the item, else 404. An
+   item that is missing, pending, or being deleted is 404, and a malformed id is 400.
+5. A check that fails with an error is 503, and nothing is recorded.
+6. Opening a directory or file returns its record: id, parent, name, and version, plus a directory's
+   restriction or a file's type and size.
+7. Three lists, a directory's page, shared with me, and search, return entries, an exact total, and a
+   cursor. A directory's page follows behavior 4; the others are empty for a caller with no grants. A
+   name-only entry has its id, name, kind, and a name-only mark, and counts in the total. A bad
+   cursor or size is 400. A caller past the grant cap gets 409, never a partial list.
+8. Creating a directory or file checks `create` on the parent. A new directory inherits access.
+   Nobody gets a grant, the creator included.
+9. A file is a record without bytes. Its row is inserted, made available, and recorded with its event
+   in one transaction. The caller must give its type, and its size is 0.
+10. A rename checks `rename`. It changes no relationship, so it records no event and writes
+    nothing to SpiceDB.
+11. A move checks `move` on the item and `create` on the destination, and keeps the name. Its event
+    names the old `parent` and, for a directory, the old `access_parent`, read under the tree lock.
+    A move to the item's current directory is 400. A cycle or a taken name is 409.
+12. Restrict and unrestrict check their own permissions and keep their present results, including
+    when repeated. The root can't be renamed, moved, restricted, or unrestricted.
+13. Each change compares versions in its transaction, under a lock held until commit:
+    - Rename and move require the item's version in `If-Match`: 428 when missing, 412 when stale.
+    - Create guards the parent, move also guards the destination, and restrict and unrestrict guard
+      the directory. Each uses the version read before its check, and a difference is 409.
+14. When a create, move, restrict, or unrestrict commits but isn't applied, the answer is 503 with a
+    problem type of its own that gives the item's id and says the change is recorded and will be
+    applied. The relay applies it.
+15. The state function requires `parent` alone for a file. A directory's rule is unchanged, and a
+    missing item requires nothing.
+16. A create or move that would put a directory below the level limit is 409, with nothing recorded.
+    The limit is a setting from 1 to 32, 32 by default. A move counts the destination's level, the
+    directory, and the deepest directory beneath it. Files add no level. Directory
+    creates and moves take one tree lock, so concurrent ones can't pass the limit together.
+17. The check refuses an import of the SpiceDB provider outside composition roots, the provider's own
+    module, and tests.
+
+**What the version guard covers**
+
+At commit, each guarded item has not been moved, renamed, or marked for deletion since its check.
+Documented as remaining, because these can still change in between:
+
+- a grant or group membership revoked;
+- an ancestor moved or restricted;
+- the item or the destination itself restricted, which doesn't change its version.
+
+So a request past its check can finish under access just lost. The next check sees a revoke at once,
+and a tree change once it is applied.
 
 **Test seams**
 
-- The library's apply and event handler, over a real PostgreSQL and a stub `access.Writer` that the
-  test can hold, fail, or release late.
-- Restrict and unrestrict, over a real PostgreSQL and SpiceDB, with the relay run one pass at a time.
-- Every case in behavior 11 is forced by channels and observed lock waits, never by sleeping. Each is
-  shown able to fail: the ordering cases against a writer that applies the recorded change, the outage
-  case with no relay pass, and the late write with the relay's delay at zero.
+- The HTTP handler over stub access interfaces, with no SpiceDB. Each route asks for exactly its
+  permissions, never a relation (API rule 3).
+- The HTTP handler over a real PostgreSQL and SpiceDB, with grants written through `go-access`: every
+  operation, allowed and refused, on inheriting and restricted directories and their files; each 503;
+  and each version conflict, forced between the check and the commit.
+- Level limit (API rule 1's directory half): a create racing a move, and two racing moves, forced by
+  observed lock waits, never by sleeping. Each case is shown to fail without the lock.
+- Creates and moves of both kinds converge after a SpiceDB outage and after an earlier move's event
+  is replayed.
+- Evidence item 5: the import graph of every service package below the composition root holds neither
+  the provider, SpiceDB's client, nor gRPC. The composition root's holds the provider, which shows
+  the test can fail.
+- The process stops cleanly while the relay holds an event, and that event is applied.
 
 **Slices**
 
 Each slice leaves `mise run check` passing and corrects the documentation it makes false.
 
-1. **The pool.** go-database's settings replace the DSN in both programs, the suites, and their tasks,
-   and the tree takes its pool from the composition root. Demo: the scenario's output is unchanged.
-2. **The library.** The module joins the module list the check and currency share, at `v0.0.0` through
-   `replace`, with behaviors 2 to 5 and 9, the import rule, and the double-move case. Its PostgreSQL
-   tests join the integration task.
-3. **The new order.** go-messaging's migrations run between blobfs's and the spike's, in every
-   database. The tree's methods take the caller's transaction, and restrict and unrestrict follow
-   behaviors 6 and 7. Demo: the stalled request.
-4. **The relay.** Its handler, its wiring with the connection guard, and the remaining cases of
-   behavior 11. Demo: a restrict recorded while SpiceDB is unreachable closes on the next pass.
+1. **Reading.** The process, the development header, opening, the three lists, the import rule, and
+   its test. blobfs's migration creates the root, and the scenario program grants its first owner.
+   Demo: run the scenario, then read its tree through the service as owner, viewer, and stranger.
+2. **Restricting.** Restrict and unrestrict with their guards, both 503s, the relay in the process,
+   and the drain. Demo: a restrict that SpiceDB misses answers 503, and the relay closes the
+   directory.
+3. **Creating.** Directories and files, the state function for files, and the level limit. Demo: a
+   33rd level is refused.
+4. **Renaming and moving.** Both kinds, with the guards, the subtree's height, and the races. Demo: a
+   moved directory changes who can read it.
 
-Documentation corrected with the slices:
+Documentation:
 
-- **The libraries as designed:** the derived relationships as built, which gaps closed, and what
-  remains: a SpiceDB write that lands later than the relay's margin, which a long change transaction
-  shortens. No list filter is published, and why; the pools; and the new module.
-- **The access model as tested:** the new write order. A restrict stopped partway now leaves more
-  access until the relay runs, not less. `service` builds create and move on the same path.
-- **The lists at 100,000 items:** the measure program's pool. Its figures stand unless a rerun changes
-  them.
-- **The capability map:** `go-access/postgres` is built, as the reliable writes alone.
-- **Evidence item 3:** proved here, for restrict and unrestrict, that each forced interleaving and a
-  SpiceDB outage converge. `proof` must still stop real processes and both stores under load, and
-  measure how long access stays wrong.
+- **README:** how to run the service and its relay.
+- **The libraries as designed:** the running relay, the applier's verification, files' state, and
+  what the version guard leaves open.
+- **The access model as tested:** create and move as built, and who enforces each cap.
+- **The access model note:** the 403 and 404 rule, and API rule 1's group half moving to `sharing`.
+- **Evidence and capability map:** items 3, 5, and 6 as far as proved, and the service as built.
 
 **Out of scope**
 
-- The create, move, and delete operations, and a long-running process for the relay: `service`.
-- Removing the grants of a deleted item, and deleting old outbox rows.
-- A published list filter, and any change to the lists.
-- A fence inside SpiceDB against a write that lands later than the relay's margin.
+- Grants, revokes, groups, and deletes: `sharing`.
+- File bytes and changing contents.
+- Authentication, and an OpenAPI document.
+- Deleting old outbox rows, and measurements.
 
 **Door**
 
-Two-way. Nothing is released, and the new tables live in databases the spike's tasks can rebuild.
+Two-way. Nothing is released, and the databases can be rebuilt.
 
 ## Decisions
 
@@ -121,11 +141,13 @@ Two-way. Nothing is released, and the new tables live in databases the spike's t
 - lists: the lists start from `LookupResources` on `granted`; rejected `LookupResources` on `view` (unbounded under a grant on the root), a SQL page filtered by `CheckBulkPermissions` (no exact total), Materialize (AuthZed Dedicated only), and OpenFGA's `ListObjects` (capped).
 - lists: rejected a closure table; the recursive query over blobfs's `parent_id` stands unless measurements require one.
 - lists: the seeded tree-and-grants generator here replaces spike-access-model's `dataset`, which models units and documents and has no tag; `proof` reuses it.
-- reliable-writes: `go-access/postgres` doesn't prepare its lock statement against the live database at startup, as the DSL-driven-services standard asks, because `Applier` has no `Verify`; deferred to `service`, whose composition root would call it.
-- reliable-writes: `service` must set a drain timeout that lets a stopping relay finish the event in hand: a wait of up to 5 s, then an apply of up to 2 s once it holds the item's lock (`Applier.HandleBound`).
+- service: grants, revokes, groups with their nesting cap, and deletes are a task of their own, `sharing`, which a `plan` session adds before `proof`. It settles how the group cap sees the nesting, whether a deleted item's grants are removed, and whether a grant leaves a record in PostgreSQL.
+- service: rejected an owner grant for an item's creator: each would count toward the creator's 10,000-grant list cap, and PostgreSQL has no record to restore it from.
+- service: files are records without bytes; rejected an object store, because no evidence item concerns content.
+- service: an owner above a restricted directory may move it but can't open it, so it has no route to the version `If-Match` needs; the self-grant `sharing` plans would close this.
 
 ## Pending edits
 
 - coordinator · context/auth-strategy.md §2 and §4, and docs/auth-strategy.md "The scope pattern": they expect a published SQL scope pattern; `go-access/postgres` publishes none, because `Authority.Gather` is the shared half and each list names its own id sets.
 - coordinator · context/auth-strategy.md §9: it has grant writes emit events through go-messaging's outbox; with grants in SpiceDB alone, no PostgreSQL transaction commits a grant with its event, so §9 must have the service record each grant in PostgreSQL too, or drop the commitment.
-- coordinator · context/auth-strategy.md §10 and docs/auth-strategy.md "An externalized relationship store": they count a permanent dual write, with a strictly serialized relay and a reconciliation job, against a relationship store; restrict and unrestrict converge with neither, by writing SpiceDB from PostgreSQL's record under a lock on the item, except for the cases docs/libraries.md lists under "What remains".
+- coordinator · context/auth-strategy.md §10 and docs/auth-strategy.md "An externalized relationship store": they count a permanent dual write, with a strictly serialized relay and a reconciliation job, against a relationship store; creates, moves, restricts, and unrestricts converge with neither, by writing SpiceDB from PostgreSQL's record under a lock on the item, except for the cases docs/libraries.md lists under "What remains".

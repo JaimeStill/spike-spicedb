@@ -14,6 +14,7 @@ require (
 	github.com/standards-lab/go-database/postgres v0.8.0
 	github.com/standards-lab/go-messaging v0.11.0
 	github.com/standards-lab/go-messaging/postgres v0.8.0
+	github.com/standards-lab/go-web-sdk v0.22.0
 	github.com/standards-lab/sqlate v0.9.0
 	github.com/standards-lab/sqlate/postgres v0.10.0
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20261214173527-5f09e1c32006

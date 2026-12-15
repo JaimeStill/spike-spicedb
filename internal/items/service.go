@@ -1,0 +1,337 @@
+package items
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/standards-lab/blobfs"
+	"github.com/standards-lab/sqlate"
+
+	access "github.com/JaimeStill/spike-spicedb/go-access"
+	"github.com/JaimeStill/spike-spicedb/internal/changes"
+	"github.com/JaimeStill/spike-spicedb/internal/lists"
+)
+
+const (
+	directoryType = "directory"
+	fileType      = "file"
+)
+
+const (
+	openPermission       = "open"
+	managePermission     = "manage"
+	createPermission     = "create"
+	renamePermission     = "rename"
+	movePermission       = "move"
+	restrictPermission   = "restrict"
+	unrestrictPermission = "unrestrict"
+)
+
+// Service runs a caller's operations on the tree. Its methods are safe for
+// concurrent use.
+type Service struct {
+	db        sqlate.Session
+	authority *access.Authority
+	lists     *lists.Service
+	changes   *changes.Service
+	store     *store
+}
+
+// New returns the Service that reads records through db, checks each
+// operation with authority, lists through lister, and makes changes through
+// changer. It compiles the statements and performs no I/O. It panics when any
+// is nil.
+func New(db sqlate.Session, authority *access.Authority, lister *lists.Service, changer *changes.Service) (*Service, error) {
+	if db == nil {
+		panic("items: New requires a DB")
+	}
+	if authority == nil {
+		panic("items: New requires an Authority")
+	}
+	if lister == nil {
+		panic("items: New requires a lists.Service")
+	}
+	if changer == nil {
+		panic("items: New requires a changes.Service")
+	}
+	st, err := newStore()
+	if err != nil {
+		return nil, err
+	}
+	return &Service{db: db, authority: authority, lists: lister, changes: changer, store: st}, nil
+}
+
+// Verify prepares every statement against the database, so one the schema
+// no longer satisfies fails at startup.
+func (s *Service) Verify(ctx context.Context) error {
+	if err := s.store.verify(ctx, s.db); err != nil {
+		return fmt.Errorf("items: verify: %w", err)
+	}
+	return nil
+}
+
+// OpenDirectory returns the record of the directory with id, for a caller
+// who may open it.
+func (s *Service) OpenDirectory(ctx context.Context, caller, id string) (Directory, error) {
+	d, err := s.store.openDirectory(ctx, s.db, id)
+	if err != nil {
+		return Directory{}, fmt.Errorf("items: open directory %s: %w", id, err)
+	}
+	if err := s.authorize(ctx, caller, openPermission, access.Resource{Type: directoryType, ID: d.ID}); err != nil {
+		return Directory{}, fmt.Errorf("items: open directory %s: %w", id, err)
+	}
+	return d, nil
+}
+
+// OpenFile returns the record of the file with id, for a caller who may open
+// it.
+func (s *Service) OpenFile(ctx context.Context, caller, id string) (File, error) {
+	f, err := s.store.openFile(ctx, s.db, id)
+	if err != nil {
+		return File{}, fmt.Errorf("items: open file %s: %w", id, err)
+	}
+	if err := s.authorize(ctx, caller, openPermission, access.Resource{Type: fileType, ID: f.ID}); err != nil {
+		return File{}, fmt.Errorf("items: open file %s: %w", id, err)
+	}
+	return f, nil
+}
+
+// DirectoryPage returns one page of the directory with id, for a caller who
+// may open it, as lists.Service.DirectoryPage builds it.
+func (s *Service) DirectoryPage(ctx context.Context, caller, id string, page lists.Page) (lists.Listing, error) {
+	d, err := s.OpenDirectory(ctx, caller, id)
+	if err != nil {
+		return lists.Listing{}, err
+	}
+	return s.lists.DirectoryPage(ctx, caller, d.ID, page, lists.ListOptions{SkipOpenCheck: true})
+}
+
+// SharedWithMe returns one page of the items caller holds a grant on, as
+// lists.Service.SharedWithMe builds it: empty for a caller with no grants.
+func (s *Service) SharedWithMe(ctx context.Context, caller string, page lists.Page) (lists.Listing, error) {
+	return s.lists.SharedWithMe(ctx, caller, page, lists.ListOptions{})
+}
+
+// Search returns one page of the items caller may see whose names contain
+// term, as lists.Service.Search builds it: empty for a caller with no
+// grants.
+func (s *Service) Search(ctx context.Context, caller, term string, page lists.Page) (lists.Listing, error) {
+	return s.lists.Search(ctx, caller, term, page, lists.ListOptions{})
+}
+
+// CreateDirectory creates a directory in the directory with parentID, for a
+// caller who may create in it, and returns its record. It inherits access, and
+// no one is granted any on it, the caller included.
+//
+// A command that doesn't validate is an [InvalidError], before any check. A
+// parent moved, renamed, or marked for deletion while the caller was being
+// checked is tree.ErrStale, a directory below the level limit
+// changes.ErrTooDeep, and a taken name blobfs.ErrNameTaken, or
+// blobfs.ErrDeleting while the item that holds it is being deleted. None of
+// them records anything. A [NotAppliedError] means the directory is recorded,
+// and a changes.ErrUncertain that it may be.
+func (s *Service) CreateDirectory(ctx context.Context, caller, parentID string, c CreateDirectory) (Directory, error) {
+	var created blobfs.Directory
+	err := s.createIn(ctx, caller, parentID, c, func(parent located) (id string, err error) {
+		created, _, err = s.changes.CreateDirectory(ctx, parent.ID, parent.version, c.Name)
+		return created.ID, err
+	})
+	if err != nil {
+		return Directory{}, fmt.Errorf("items: create directory in %s: %w", parentID, err)
+	}
+	return Directory{ID: created.ID, ParentID: created.ParentID, Name: created.Name, Version: created.Version}, nil
+}
+
+// CreateFile creates a file with no contents in the directory with parentID,
+// for a caller who may create in it, and returns its record. Its access and
+// its errors are [Service.CreateDirectory]'s, except that a file adds no
+// level, so it is never changes.ErrTooDeep.
+func (s *Service) CreateFile(ctx context.Context, caller, parentID string, c CreateFile) (File, error) {
+	var created blobfs.File
+	err := s.createIn(ctx, caller, parentID, c, func(parent located) (id string, err error) {
+		created, _, err = s.changes.CreateFile(ctx, parent.ID, parent.version, c.Name, c.Type)
+		return created.ID, err
+	})
+	if err != nil {
+		return File{}, fmt.Errorf("items: create file in %s: %w", parentID, err)
+	}
+	return File{ID: created.ID, ParentID: created.DirectoryID, Name: created.Name, Version: created.Version, Type: created.ContentType, Size: *created.Size}, nil
+}
+
+type command interface {
+	Validate() error
+}
+
+func (s *Service) createIn(ctx context.Context, caller, parentID string, c command, run func(parent located) (id string, err error)) error {
+	if err := c.Validate(); err != nil {
+		return err
+	}
+	parent, err := s.permit(ctx, caller, createPermission, access.Resource{Type: directoryType, ID: parentID})
+	if err != nil {
+		return err
+	}
+	id, err := run(parent)
+	return outcome(id, err)
+}
+
+func outcome(id string, err error) error {
+	if errors.Is(err, changes.ErrNotApplied) {
+		return &NotAppliedError{ID: id, Err: err}
+	}
+	return err
+}
+
+// Rename renames item, a directory or a file, for a caller who may rename it,
+// and returns its new version. A rename changes no one's access.
+//
+// version is the item's as the caller knows it. An item that isn't at it, or
+// that is moved, renamed, or marked for deletion while the caller is being
+// checked, is tree.ErrVersionMismatch, which only a caller who may rename the
+// item learns. The root is changes.ErrRoot. A name that blobfs refuses is an
+// [InvalidError], before any check, and a taken one is refused as
+// [Service.CreateDirectory] refuses it. None of them renames the item. A
+// changes.ErrUncertain means that it may be renamed.
+func (s *Service) Rename(ctx context.Context, caller string, item access.Resource, version int64, r Rename) (int64, error) {
+	renamed, err := s.rename(ctx, caller, item, version, r)
+	if err != nil {
+		return 0, fmt.Errorf("items: rename %s %s: %w", item.Type, item.ID, err)
+	}
+	return renamed, nil
+}
+
+func (s *Service) rename(ctx context.Context, caller string, item access.Resource, version int64, r Rename) (int64, error) {
+	if err := r.Validate(); err != nil {
+		return 0, err
+	}
+	found, err := s.permit(ctx, caller, renamePermission, item)
+	if err != nil {
+		return 0, err
+	}
+	return s.changes.Rename(ctx, found.Resource, version, r.Name)
+}
+
+// Move moves item, a directory or a file, into the directory m names, for a
+// caller who may move the item and create in that directory, and returns the
+// item's new version. It returns no more of the record, because a caller who
+// manages the item may move it and not open it. The item's access is then
+// what its new place and its own grants give.
+//
+// version, the root, and a taken name are refused as [Service.Rename] refuses
+// them. A parent that isn't a UUID is an [InvalidError], before any check. The
+// new parent is refused as [Service.CreateDirectory] refuses its parent. The
+// directory the item is in is changes.ErrAlreadyThere, a directory moved into
+// itself or beneath itself blobfs.ErrCycle, and a directory that the move
+// would put below the level limit, or that holds one it would,
+// changes.ErrTooDeep. None of them records anything. A [NotAppliedError]
+// means the move is recorded, and a changes.ErrUncertain that it may be.
+func (s *Service) Move(ctx context.Context, caller string, item access.Resource, version int64, m Move) (int64, error) {
+	moved, err := s.move(ctx, caller, item, version, m)
+	if err != nil {
+		return 0, fmt.Errorf("items: move %s %s: %w", item.Type, item.ID, err)
+	}
+	return moved, nil
+}
+
+func (s *Service) move(ctx context.Context, caller string, item access.Resource, version int64, m Move) (int64, error) {
+	destination, err := m.destination()
+	if err != nil {
+		return 0, err
+	}
+	found, err := s.permit(ctx, caller, movePermission, item)
+	if err != nil {
+		return 0, err
+	}
+	into, err := s.permit(ctx, caller, createPermission, destination)
+	if err != nil {
+		return 0, err
+	}
+	moved, _, err := s.changes.Move(ctx, found.Resource, version, into.ID, into.version)
+	return moved, outcome(found.ID, err)
+}
+
+type located struct {
+	access.Resource
+	version int64
+}
+
+func (s *Service) permit(ctx context.Context, caller, permission string, item access.Resource) (located, error) {
+	found, err := s.locate(ctx, item)
+	if err != nil {
+		return located{}, err
+	}
+	return found, s.authorize(ctx, caller, permission, found.Resource)
+}
+
+func (s *Service) locate(ctx context.Context, item access.Resource) (located, error) {
+	if item.Type == fileType {
+		f, err := s.store.openFile(ctx, s.db, item.ID)
+		return located{access.Resource{Type: fileType, ID: f.ID}, f.Version}, err
+	}
+	d, err := s.store.openDirectory(ctx, s.db, item.ID)
+	return located{access.Resource{Type: directoryType, ID: d.ID}, d.Version}, err
+}
+
+// Restrict restricts the directory with id, so it uses its own grants alone,
+// for a caller who may restrict it. Restricting a restricted directory
+// succeeds and applies the restriction again.
+//
+// The root is changes.ErrRoot. A directory moved, renamed, or marked for
+// deletion while the caller was being checked is tree.ErrStale. Neither
+// records anything. A [NotAppliedError] means the change is recorded, and a
+// changes.ErrUncertain that it may be.
+func (s *Service) Restrict(ctx context.Context, caller, id string) error {
+	return s.changeDirectory(ctx, caller, id, restrictPermission, s.changes.Restrict)
+}
+
+// Unrestrict lets the directory with id inherit again, for a caller who may
+// unrestrict it. Unrestricting a directory that inherits succeeds. Its errors
+// are [Service.Restrict]'s.
+func (s *Service) Unrestrict(ctx context.Context, caller, id string) error {
+	return s.changeDirectory(ctx, caller, id, unrestrictPermission, s.changes.Unrestrict)
+}
+
+type change func(ctx context.Context, id string, version int64) (token string, err error)
+
+func (s *Service) changeDirectory(ctx context.Context, caller, id, permission string, run change) error {
+	d, err := s.permit(ctx, caller, permission, access.Resource{Type: directoryType, ID: id})
+	if err == nil {
+		_, err = run(ctx, d.ID, d.version)
+	}
+	if err = outcome(d.ID, err); err != nil {
+		return fmt.Errorf("items: %s directory %s: %w", permission, id, err)
+	}
+	return nil
+}
+
+func (s *Service) authorize(ctx context.Context, caller, permission string, item access.Resource) error {
+	allowed, err := s.allowed(ctx, caller, permission, item)
+	if err != nil || allowed {
+		return err
+	}
+	for _, reveals := range []string{openPermission, managePermission} {
+		if reveals == permission {
+			continue
+		}
+		visible, err := s.allowed(ctx, caller, reveals, item)
+		if err != nil {
+			return err
+		}
+		if visible {
+			return ErrForbidden
+		}
+	}
+	return ErrNotFound
+}
+
+func (s *Service) allowed(ctx context.Context, caller, permission string, item access.Resource) (bool, error) {
+	allowed, err := s.authority.Evaluate(ctx, access.Consistent(), access.Evaluation{
+		Subject:  access.Subject{Type: "user", ID: caller},
+		Action:   access.Action{Name: permission},
+		Resource: item,
+	})
+	if err != nil {
+		return false, fmt.Errorf("%s: %w: %w", permission, ErrUnanswered, err)
+	}
+	return allowed, nil
+}

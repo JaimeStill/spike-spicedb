@@ -3,26 +3,43 @@
 // PostgreSQL first, with an event that names it, and SpiceDB is then written
 // from what PostgreSQL records:
 //
-//   - Service restricts and unrestricts a directory, built by New over the
-//     tree's database, a Tree, a Recorder, and an Applier.
+//   - Service creates, renames, and moves a directory or a file, and restricts
+//     and unrestricts a directory, built by New over the tree's database, a
+//     Tree, a Recorder, and an Applier. Options holds its level limit, and
+//     MaxLevelLimit is the greatest one.
 //   - Tree is the record of the tree the Service reads and writes.
-//   - Applier is what brings a directory's relationships to its record,
+//   - Applier is what brings an item's relationships to its record,
 //     go-access/postgres's Applier in a running program.
 //   - Recorder is the event recorder each change emits its event through.
 //   - State is the state function that Applier reads the record with: the
-//     parent and access_parent a directory must and must not have.
-//   - ErrRoot is the refusal to restrict or unrestrict the root.
+//     parent and access_parent a directory must and must not have, and the
+//     parent a file must have.
+//   - ErrRoot is the refusal to rename, move, restrict, or unrestrict the root.
+//   - ErrAlreadyThere is the refusal to move an item to the directory it is in.
+//   - ErrTooDeep is the refusal to create a directory below the level limit, or
+//     to move one so that it or one beneath it would be there.
+//   - ErrUncertain is a change whose commit failed, so PostgreSQL may hold it.
 //   - ErrNotApplied is a change PostgreSQL holds and SpiceDB may not.
 //
-// The event's data is go-access/postgres's Change as JSON, the directory and
+// A rename is the exception: it changes no relationship, so it commits to
+// PostgreSQL alone, with no event.
+//
+// Each change takes versions from its caller, and is refused when what they
+// guard has been moved, renamed, or marked for deletion since: the parent for a
+// create, the directory for a restrict or an unrestrict, the item for a rename,
+// and the item and its new parent for a move.
+//
+// The event's data is go-access/postgres's Change as JSON, the item and
 // the relationships the change ended, so a change can be applied again from
 // its event alone, as the relay package does. The composition root builds the
 // recorder over the outbox.
 //
 // A change stopped between its two stores leaves SpiceDB as it was: after a
-// restrict, the readers above are still allowed, and after an unrestrict,
-// still refused. The relay finishes it from its event, and since each repeats
-// safely, so does running it again.
+// restrict, the readers above are still allowed; after an unrestrict, they are
+// still refused; after a create, no one is allowed anything on the new item; and
+// after a move, access is still what the old place gave. The relay finishes it
+// from its event. Running a restrict or an unrestrict again finishes it too, but
+// a create's name is then taken, and a moved item is already there.
 //
 // See docs/ontology.md
 package changes

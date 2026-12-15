@@ -24,11 +24,11 @@ type Service struct {
 	store *store
 }
 
-// New applies blobfs's migrations, then go-messaging's, then the spike's to
-// the PostgreSQL that pool reaches, and verifies every statement of the three
-// against the schema. The caller sizes pool, and closes it once done with the
-// Service, or when New fails. A nil pool panics.
-func New(ctx context.Context, pool *sql.DB) (*Service, error) {
+// New returns the Service over the PostgreSQL that pool reaches. It compiles
+// the statements and performs no I/O; Start must succeed before any other
+// method is called. The caller sizes pool, and closes it once done with the
+// Service. A nil pool panics.
+func New(pool *sql.DB) (*Service, error) {
 	dialect := sqlatepg.Dialect{}
 	catalog, err := query.NewCatalog(sqlatepg.Patterns(), data.Patterns())
 	if err != nil {
@@ -42,27 +42,29 @@ func New(ctx context.Context, pool *sql.DB) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Service{db: sqlate.Wrap(pool, dialect), blobs: blobs, store: st}
-	if err := s.migrate(ctx); err != nil {
-		return nil, err
+	return &Service{db: sqlate.Wrap(pool, dialect), blobs: blobs, store: st}, nil
+}
+
+// Start applies blobfs's migrations, then go-messaging's, then the spike's,
+// and verifies every statement of the three against the schema. Its error
+// says whether the migration or the verification failed.
+func (s *Service) Start(ctx context.Context) error {
+	if err := s.store.migrate(ctx, s.db); err != nil {
+		return fmt.Errorf("tree: migrate: %w", err)
 	}
-	return s, nil
+	if err := messagingpg.Verify(ctx, s.db); err != nil {
+		return fmt.Errorf("tree: verify go-messaging: %w", err)
+	}
+	if err := query.Verify(ctx, s.db, s.blobs, s.store); err != nil {
+		return fmt.Errorf("tree: verify: %w", err)
+	}
+	return nil
 }
 
 // DB returns the session over the tree's database, for the statements of
 // packages that read the tree and for the transactions of its changes.
 func (s *Service) DB() *sqlate.DB {
 	return s.db
-}
-
-func (s *Service) migrate(ctx context.Context) error {
-	if err := s.store.migrate(ctx, s.db); err != nil {
-		return err
-	}
-	if err := messagingpg.Verify(ctx, s.db); err != nil {
-		return err
-	}
-	return query.Verify(ctx, s.db, s.blobs, s.store)
 }
 
 // Directory returns the directory with id.
@@ -95,6 +97,30 @@ func (s *Service) EnsureFile(ctx context.Context, id, directoryID, name string) 
 	return file, err
 }
 
+// CreateDirectory creates the directory named name in the directory with
+// parentID, through session, and returns it. It inherits access. A name that
+// blobfs refuses is blobfs.ErrInvalidName, and one that another directory
+// there holds is blobfs.ErrNameTaken, or blobfs.ErrDeleting while that
+// directory is being deleted. A missing parent is blobfs.ErrNotFound, and one
+// being deleted blobfs.ErrDeleting.
+func (s *Service) CreateDirectory(ctx context.Context, session sqlate.Session, parentID, name string) (blobfs.Directory, error) {
+	return s.blobs.Directories.Create(ctx, session, parentID, name, data.CreateOptions{})
+}
+
+// CreateFile creates the file named name, of the media type contentType, in
+// the directory with directoryID, through session, and returns it. The file
+// is available at once, with no contents, so session must be a transaction:
+// outside one, a failure can leave it pending. Its errors are
+// [Service.CreateDirectory]'s, with the name compared among files.
+func (s *Service) CreateFile(ctx context.Context, session sqlate.Session, directoryID, name, contentType string) (blobfs.File, error) {
+	spec := data.FileSpec{DirectoryID: directoryID, Name: name, ContentType: contentType}
+	pending, err := s.blobs.Files.Create(ctx, session, discardStore{}, spec, data.CreateOptions{})
+	if err != nil {
+		return blobfs.File{}, err
+	}
+	return s.blobs.Files.Complete(ctx, session, pending.ID, pending.Version, blobfs.Object{ContentType: contentType, ETag: pending.Key})
+}
+
 // Placement returns the placement of the directory with directoryID, read
 // through session. A missing directory is blobfs.ErrNotFound.
 func (s *Service) Placement(ctx context.Context, session sqlate.Session, directoryID string) (Placement, error) {
@@ -106,6 +132,108 @@ func (s *Service) Placement(ctx context.Context, session sqlate.Session, directo
 		return Placement{}, fmt.Errorf("tree: placement of %s: %w", directoryID, err)
 	}
 	return p, nil
+}
+
+// FilePlacement returns the placement of the file with fileID, read through
+// session. A missing file is blobfs.ErrNotFound.
+func (s *Service) FilePlacement(ctx context.Context, session sqlate.Session, fileID string) (Placement, error) {
+	f, err := s.blobs.Files.Find(ctx, session, fileID)
+	if err != nil {
+		return Placement{}, fmt.Errorf("tree: placement of file %s: %w", fileID, err)
+	}
+	return Placement{ID: f.ID, ParentID: &f.DirectoryID, Name: f.Name, Version: f.Version}, nil
+}
+
+// MoveDirectory moves the directory placed at from into the directory with
+// parentID as name, in tx, and returns it; with its own parent's id it renames
+// it. What it holds moves with it. It takes the tree lock until tx ends.
+//
+// A directory no longer at from's version is [ErrVersionMismatch], and one
+// that is missing or being deleted blobfs.ErrNotFound. A parentID that is the
+// directory or beneath it is blobfs.ErrCycle, and from the root
+// blobfs.ErrRootDirectory. The name and the parent are refused as
+// [Service.CreateDirectory] refuses them.
+func (s *Service) MoveDirectory(ctx context.Context, tx *sqlate.Tx, from Placement, parentID, name string) (blobfs.Directory, error) {
+	moved, err := s.blobs.Directories.Move(ctx, tx, from.ID, data.DirectoryMove{ParentID: parentID, Name: name, Version: from.Version})
+	return moved, from.refused(err)
+}
+
+// MoveFile moves the file placed at from into the directory with directoryID
+// as name, through session, and returns it; with its own directory's id it
+// renames it. Its errors are [Service.MoveDirectory]'s for a directory below
+// the root, except that a file makes no cycle, and it takes no tree lock.
+func (s *Service) MoveFile(ctx context.Context, session sqlate.Session, from Placement, directoryID, name string) (blobfs.File, error) {
+	moved, err := s.blobs.Files.Move(ctx, session, from.ID, data.FileMove{DirectoryID: directoryID, Name: name, Version: from.Version})
+	return moved, from.refused(err)
+}
+
+func (p Placement) refused(err error) error {
+	if errors.Is(err, query.ErrVersionMismatch) {
+		return fmt.Errorf("%w: %v", ErrVersionMismatch, err)
+	}
+	deleting, ok := errors.AsType[*blobfs.DeletingError](err)
+	if ok && (deleting.ID == p.ID || p.ParentID != nil && deleting.ID == *p.ParentID) {
+		return fmt.Errorf("%w: %v", blobfs.ErrNotFound, err)
+	}
+	return err
+}
+
+// LockTree takes blobfs's tree lock until tx ends, so no directory is moved
+// or marked for deletion meanwhile, and no other holder of the lock runs.
+// blobfs's own moves take it before they change a row, so a transaction that
+// also calls Hold takes this lock first.
+func (s *Service) LockTree(ctx context.Context, tx *sqlate.Tx) error {
+	return s.blobs.Directories.LockTree(ctx, tx)
+}
+
+// Level returns how many directories below the root the directory with
+// directoryID is, read through session: 0 for the root. It stays true only
+// while the session's transaction holds the tree lock. A missing directory is
+// blobfs.ErrNotFound.
+func (s *Service) Level(ctx context.Context, session sqlate.Session, directoryID string) (int, error) {
+	level, err := s.store.level(ctx, session, directoryID)
+	if err == nil && level < 0 {
+		err = blobfs.ErrNotFound
+	}
+	if err != nil {
+		return 0, fmt.Errorf("tree: level of %s: %w", directoryID, err)
+	}
+	return int(level), nil
+}
+
+// Height returns how many levels of directories are beneath the directory with
+// directoryID, read through session: 0 for one that holds no directory. It
+// looks no more than most levels down, so it returns most for any height from
+// there up. It stays true only while the session's transaction holds the tree
+// lock. A missing directory is blobfs.ErrNotFound.
+func (s *Service) Height(ctx context.Context, session sqlate.Session, directoryID string, most int) (int, error) {
+	height, err := s.store.height(ctx, session, directoryID, most)
+	if err == nil && height < 0 {
+		err = blobfs.ErrNotFound
+	}
+	if err != nil {
+		return 0, fmt.Errorf("tree: height of %s: %w", directoryID, err)
+	}
+	return int(height), nil
+}
+
+// Hold keeps the directory with directoryID from being moved, renamed, or
+// marked for deletion until session's transaction ends, so session must be
+// one. It waits for a transaction that is doing so, then compares versions: a
+// directory no longer at version is [ErrStale], and a missing one is
+// blobfs.ErrNotFound. Holders of one directory don't wait on each other.
+func (s *Service) Hold(ctx context.Context, session sqlate.Session, directoryID string, version int64) error {
+	current, err := s.store.hold(ctx, session, directoryID)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = blobfs.ErrNotFound
+	}
+	if err == nil && current != version {
+		err = fmt.Errorf("%w: it was at %d and is at %d", ErrStale, version, current)
+	}
+	if err != nil {
+		return fmt.Errorf("tree: hold %s: %w", directoryID, err)
+	}
+	return nil
 }
 
 // Restrict records the directory with directoryID as restricted, through

@@ -1,0 +1,168 @@
+# The service
+
+The service serves the tree of directories and files over HTTP, and runs the relay that applies each
+recorded change to SpiceDB again. [The README](../README.md#run-the-service) says how to run it, and
+how a request names its caller.
+
+## Routes
+
+| Route | Answers |
+|---|---|
+| `GET /api/directories/{id}` | a directory's id, parent, name, version, and whether it is restricted |
+| `GET /api/files/{id}` | a file's id, parent, name, version, type, and size |
+| `GET /api/directories/{id}/entries` | one page of what the caller may see in the directory |
+| `GET /api/shared` | one page of the items the caller holds a grant on |
+| `GET /api/search?q=` | one page of the items the caller may see whose names contain `q` |
+| `POST /api/directories/{id}/directories` | 201: the record of the directory created in the directory |
+| `POST /api/directories/{id}/files` | 201: the record of the file created in the directory |
+| `POST /api/directories/{id}/rename`, `POST /api/files/{id}/rename` | 204: the item has the new name |
+| `POST /api/directories/{id}/move`, `POST /api/files/{id}/move` | 204: the item is in the new directory |
+| `POST /api/directories/{id}/restrict` | 204: the directory now uses its own grants alone |
+| `POST /api/directories/{id}/unrestrict` | 204: the directory inherits access again |
+| `GET /healthz`, `GET /readyz` | whether the process is up, and whether it is ready; neither needs a caller |
+
+The root directory's id is `00000000-0000-0000-0000-000000000000`. Opening, creating, renaming, or
+moving an item also returns its version as the `ETag`. Restricting a directory doesn't change its
+version.
+
+## Changes
+
+### Creating
+
+A create takes a JSON object and no other members than these:
+
+| Creating | Body |
+|---|---|
+| a directory | `{"name": "audits"}` |
+| a file | `{"name": "plan.md", "type": "text/markdown"}` |
+
+Each checks `create` on the directory it creates in, which an editor or an owner there has. The
+answer's `Location` is the new item's route.
+
+- The new item inherits access. The create grants no one anything on it, its creator included.
+- A file is a record without contents, so its size is 0. Its `type` is required, and must be a media
+  type.
+- A name is 1 to 255 characters, with no `/` and no control character, and isn't `.` or `..`. A
+  directory can't hold two directories of one name, nor two files of one name. A taken name is 409,
+  even when [the caller can't see the item that holds it](#what-a-refusal-reveals).
+- A directory can't be created below the level limit, 32 [levels](ontology.md#depth) below the root
+  by default. `SPIKE_LEVEL_LIMIT` sets it, from 1 to 32. Directories already deeper stay. Files add
+  no level.
+
+### Renaming and moving
+
+Both take the item's version in `If-Match`, as its `ETag` gave it, such as `If-Match: "3"`, and a
+JSON object with no other members than these:
+
+| Change | Body | Checks |
+|---|---|---|
+| rename | `{"name": "plan-2027.md"}` | `rename` on the item, which an editor or an owner there has |
+| move | `{"parent_id": "01a275db-9cde-7661-b15d-b6ccfb021ce9"}` | `move` on the item, which an owner of it or of any directory above it has, and `create` on the new directory |
+
+- The version guards against a change the caller hasn't seen. Without it, the answer is 428. If the
+  item isn't at that version, the answer is 412: open the item again to see what changed. The checks
+  come first, so a caller who may not see the item gets its 404 whatever the version.
+- Neither answer has a body, only the new version as the `ETag`. An owner above a restricted
+  directory may move it and what it holds, and not open them, so the answer gives no record.
+- Only opening, creating, renaming, or moving an item returns its version. So an owner who can't
+  open an item needs the version from someone who can.
+- A rename changes no one's access. The name follows [the rules of a create](#creating).
+- A move keeps the item's name, so a name taken in the new directory is 409. What a directory holds
+  moves with it. The item now inherits from its new directory, and keeps its own grants. A
+  restricted directory stays restricted, so only who manages it changes.
+- Moving an item to the directory it is in is 400. Moving a directory into itself or beneath itself
+  is 409.
+- A directory can't move where it, or any directory beneath it, would be below the level limit. That
+  is 409, and a file never meets it.
+- The root can't be renamed or moved.
+
+### Restricting
+
+Restricting and unrestricting take no body. Each checks its own permission, `restrict` or
+`unrestrict`, which an owner of the directory or of any directory above it has. Making either change
+again succeeds and applies it again. The root inherits from nothing, so it can't be restricted or
+unrestricted.
+
+### When a change doesn't finish
+
+If a directory being restricted, unrestricted, created in, or moved into is itself moved, renamed,
+or marked for deletion between the check and the commit, the answer is 409. If that happens to an
+item being renamed or moved, the answer is 412, as for any other version but its own. Nothing is
+recorded either way. [What that leaves open](libraries.md#the-version-guard) is in the libraries as
+designed.
+
+A change commits to PostgreSQL first, then is applied to SpiceDB. A change that fails before the
+commit, or after it, is usually a 503, whose `type` says whether the change was recorded. A rename
+has nothing to apply, so its 503 always means that nothing was recorded. When the commit itself
+fails, the answer is a 500 that says the change may be recorded, because the service can't tell.
+Making that change again is safe. If a create was recorded, the second is refused because its name
+is taken. If a rename or a move was recorded, the second, with the same `If-Match`, is refused
+because the version has changed.
+
+### Recorded, not yet applied
+
+When PostgreSQL has the change and SpiceDB may not, the 503's `type` is
+`https://github.com/JaimeStill/spike-spicedb/blob/main/docs/service.md#recorded-not-yet-applied`,
+and its `id` is the changed or created item's. The relay applies the change once it is 5 seconds old
+and SpiceDB answers. Until then access may be as it was: after a restrict, readers above can still
+open the directory; after a create, no one can open the new item; and after a move, the item is
+still open to the readers of the directory it left, and not to those of its new one. Don't repeat a
+create or a move: the name is taken, or the item has a new version.
+
+### Nothing recorded
+
+Any other 503, with the `type` `about:blank`, means that nothing was recorded, so the change must be
+made again.
+
+## Lists
+
+A list takes `size`, from 1 to 1,000 and 50 by default, and `cursor`, the `next` of the page before.
+Each page gives the exact `total` of the whole list. An entry with `name_only` true is a restricted
+directory that the caller manages but can't open.
+
+What a list holds can lag a change to a grant by a few seconds. Opening an item never does, and
+neither does the check on a directory before its page
+([Freshness](libraries.md#freshness)).
+
+## Errors
+
+Errors are [problem documents](https://www.rfc-editor.org/rfc/rfc9457):
+
+| Status | When |
+|---|---|
+| 400 | the id, the body, a name, a type, `If-Match`, the size, the cursor, or another parameter is malformed; the root is renamed, moved, restricted, or unrestricted; or an item is moved to the directory it is in |
+| 401 | the header is missing, repeated, or malformed |
+| 403 | the operation is refused to a caller who may open or manage the item ([What a refusal reveals](#what-a-refusal-reveals)) |
+| 404 | the item, or the directory it would move into, is missing, pending, or being deleted, or the caller may neither open nor manage it |
+| 409 | the caller holds more than 10,000 grants, so a list would be partial; a directory changed while a change to it, or a create in it or a move into it, was being checked; the name is taken; a directory would move into itself or beneath itself; or a directory would be below the level limit |
+| 412 | the item to rename or move isn't at the version in `If-Match` |
+| 413 | the body is over 16 KiB |
+| 428 | a rename or a move has no `If-Match` |
+| 500 | the service failed, or PostgreSQL closed the request's connection as it stopped; the body says so when [a change may be recorded](#when-a-change-doesnt-finish) |
+| 503 | a store couldn't be reached or didn't answer, or the request ran out of time; [a change's 503](#changes) says whether it was recorded |
+
+### What a refusal reveals
+
+A refusal never reveals an item to a caller who can't already see it. A caller refused an operation
+gets a 403 if it may open or manage the item, and otherwise a 404, the same answer as for an item
+that doesn't exist. So an owner above a restricted directory gets a 403 on opening it, or anything
+in it, because it manages them. Everyone else without access gets a 404. A create is an operation on
+the directory it creates in. A move is one on the item and one on its new directory.
+
+A taken name is the exception. `blobfs` keeps names unique in a directory, so a create, a rename, or
+a move to a name that a hidden item holds is a 409, which reveals that the name is in use.
+
+## Limits and shutdown
+
+A request has 10 seconds. A change that is already writing to SpiceDB when they end, or when the
+client disconnects, still has the rest of that write's 2 seconds.
+
+On an interrupt, the service stops taking requests and answers those in hand. Then the relay
+finishes the event in hand, and the stores close. Events the relay hasn't reached stay in the outbox
+for the next start. All of it has 20 seconds, which `SPIKE_SHUTDOWN_TIMEOUT` changes. The service
+won't start with less than 19 seconds: 12 for the last request, and 7 for an event, which the relay
+applies only once it is 5 seconds old. An event that also waits for a connection or for its item's
+lock can take longer, up to 8 seconds before the relay gives up and leaves it for its next pass.
+
+The relay logs each event it fails to apply. `/readyz` reports the relay as not ready while it can't
+read the outbox.

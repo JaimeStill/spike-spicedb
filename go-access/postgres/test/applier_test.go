@@ -6,6 +6,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -49,6 +50,29 @@ func TestNew_PanicsOnAWiringMistake(t *testing.T) {
 			}()
 			build()
 		})
+	}
+}
+
+func TestVerify_PreparesTheLockAndRunsNothing(t *testing.T) {
+	db, recorder := scripted(t)
+	e := newEngine()
+	if err := postgres.New(db, access.NewRelationships(e), returning(), postgres.Options{}).Verify(t.Context()); err != nil {
+		t.Fatalf("Verify: %v", err)
+	}
+	calls := recorder.Calls()
+	if len(calls) != 1 || calls[0].Op != sqltest.OpPrepare || !strings.Contains(calls[0].SQL, "pg_advisory_xact_lock") {
+		t.Errorf("PostgreSQL took %+v, want one prepare of the lock", calls)
+	}
+	expectWrites(t, e, 0)
+}
+
+func TestVerify_ReportsALockTheDatabaseRefuses(t *testing.T) {
+	failure := errors.New("no function pg_advisory_xact_lock")
+	db, recorder := scripted(t)
+	recorder.FailPrepare = func(string) error { return failure }
+	err := postgres.New(db, access.NewRelationships(newEngine()), returning(), postgres.Options{}).Verify(t.Context())
+	if !errors.Is(err, failure) || !strings.Contains(err.Error(), "lock_item") {
+		t.Errorf("Verify: %v, want an error that wraps %v and names lock_item", err, failure)
 	}
 }
 

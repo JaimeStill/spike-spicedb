@@ -2,23 +2,31 @@
 // directories and files, and the spike's record of which directories are
 // restricted.
 //
-//   - Service brings blobfs's schema, go-messaging's, and the spike's own to
-//     their latest migrations, and reads and writes the tree, built by New
-//     over the composition root's pool; its DB is the session other packages'
-//     statements read the tree through and its changes begin transactions on.
-//   - Placement is where a directory is and whether it is restricted.
+//   - Service reads and writes the tree, built by New over the composition
+//     root's pool. Its Start brings blobfs's schema, go-messaging's, and the
+//     spike's own to their latest migrations, and its DB is the session other
+//     packages' statements read the tree through and its changes begin
+//     transactions on.
+//   - Placement is where a directory or a file is, at which version, and
+//     whether it is restricted.
+//   - ErrStale refuses to hold a directory that changed after its version was
+//     read, and ErrVersionMismatch to move or rename an item that is not at the
+//     version given.
 //   - Source and Table name the spike's migration set and its history table,
 //     which sit above blobfs's set and go-messaging's.
 //
-// Placement, Restrict, and Unrestrict run on the session the caller passes, so
-// a change records its event in the same transaction. go-messaging's tables
-// hold those events; the package creates them and never writes them.
+// CreateDirectory, CreateFile, MoveDirectory, MoveFile, Placement,
+// FilePlacement, LockTree, Level, Height, Hold, Restrict, and Unrestrict run on
+// the session the caller passes, so a change guards its directories and records
+// its event in one transaction. go-messaging's tables hold those events; the
+// package creates them and never writes them.
 //
 // blobfs's tables are blobfs's: the package writes them only through
 // blobfs's store, never alters them, and keys its one table,
 // spike_restricted_directory, to blobfs_directory. A directory without a row
 // there inherits access. The record holds no SpiceDB relationship; the
-// changes package derives a directory's from its Placement.
+// changes package derives an item's from its Placement.
 //
-// A file's contents are discarded, since no check reads them.
+// EnsureFile discards a file's contents, since no check reads them, and
+// CreateFile takes none.
 package tree

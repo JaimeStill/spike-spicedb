@@ -8,8 +8,10 @@
 //     DefaultPageSize and MaxPageSize; Listing is the page returned, of
 //     Entry items, each of a Kind, KindDirectory or KindFile.
 //   - ListOptions configures one request: the freshness of the
-//     authority's answers, and the most grants a shared list or a search
-//     takes, DefaultMaxGrants by default.
+//     authority's answers, whether a directory's page skips its check of the
+//     directory, and the most grants a shared list or a search takes,
+//     DefaultMaxGrants by default.
+//   - ErrUnanswered reports that the authority failed to answer.
 //   - ErrNotFound refuses a list the caller may not see, ErrCursor a cursor
 //     another list issued, ErrPageSize a size out of range, and
 //     ErrTooManyGrants a caller with more grants, or more owned

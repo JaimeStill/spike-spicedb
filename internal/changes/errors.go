@@ -3,13 +3,29 @@ package changes
 import "errors"
 
 var (
-	// ErrRoot refuses to restrict or unrestrict the root directory, which has
-	// no directory above it to inherit from.
-	ErrRoot = errors.New("changes: the root directory inherits from nothing")
+	// ErrRoot refuses to rename, move, restrict, or unrestrict the root
+	// directory, which has no directory above it to be in or inherit from.
+	ErrRoot = errors.New("changes: the root directory is in no other")
+
+	// ErrAlreadyThere refuses to move an item to the directory it is in.
+	ErrAlreadyThere = errors.New("changes: the item is already in that directory")
+
+	// ErrTooDeep refuses to create a directory below the level limit, and to
+	// move one that would be below it or would take one beneath it there.
+	ErrTooDeep = errors.New("changes: a directory would be below the level limit")
+
+	// ErrUncertain reports a change whose commit failed, so PostgreSQL may or
+	// may not hold it. The error wraps the cause too. Running the change again
+	// is always safe: a create that PostgreSQL holds is then refused, because
+	// its name is taken, and a rename or a move, because the item's version has
+	// advanced.
+	ErrUncertain = errors.New("changes: the commit failed, so the change may be recorded")
 
 	// ErrNotApplied reports a change that PostgreSQL holds, with its event, and
 	// that SpiceDB may not: its relationship write failed or never ran. The
 	// error wraps the cause too. A relay over the event applies the change
-	// later, and running it again is always safe.
+	// later. Running a restrict or an unrestrict again applies it sooner; a
+	// create or a move can't be run again, because the name is taken or the
+	// item is already there.
 	ErrNotApplied = errors.New("changes: recorded, not yet applied")
 )

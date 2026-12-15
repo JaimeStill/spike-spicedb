@@ -1,0 +1,358 @@
+package items
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/standards-lab/blobfs"
+	"github.com/standards-lab/go-web-sdk"
+	"github.com/standards-lab/sqlate"
+
+	access "github.com/JaimeStill/spike-spicedb/go-access"
+	"github.com/JaimeStill/spike-spicedb/internal/changes"
+	"github.com/JaimeStill/spike-spicedb/internal/identity"
+	"github.com/JaimeStill/spike-spicedb/internal/lists"
+	"github.com/JaimeStill/spike-spicedb/internal/tree"
+)
+
+// NotAppliedType is the type of the 503 problem that answers a change that is
+// recorded and not yet applied. Its id member is the changed item's id. A 503
+// of any other type means that nothing was recorded.
+const NotAppliedType = "https://github.com/JaimeStill/spike-spicedb/blob/main/docs/service.md#recorded-not-yet-applied"
+
+const (
+	termParam       = "q"
+	maxCommandBytes = 16 << 10
+)
+
+var pageLimits = web.Limits{DefaultSize: lists.DefaultPageSize, MaxSize: lists.MaxPageSize, Cursor: true}
+
+type handler struct {
+	service *Service
+}
+
+// Routes returns the routes over service, one group for each resource, which
+// the caller mounts beneath the middleware that names each request's caller:
+//
+//   - GET /directories/{id} opens a directory, and GET /files/{id} a file.
+//     The ETag is the record's version, as If-Match takes it.
+//   - GET /directories/{id}/entries is one page of a directory.
+//   - POST /directories/{id}/directories creates a directory in the directory,
+//     and POST /directories/{id}/files a file. Each takes a JSON object, a
+//     [CreateDirectory] or a [CreateFile], and answers 201 with the new item's
+//     record, its ETag, and its Location.
+//   - POST /directories/{id}/rename and POST /files/{id}/rename rename an item,
+//     and POST /directories/{id}/move and POST /files/{id}/move move it. Each
+//     takes the item's version in If-Match and a JSON object, a [Rename] or a
+//     [Move], and answers 204 with the new version as the ETag.
+//   - POST /directories/{id}/restrict restricts a directory, and POST
+//     /directories/{id}/unrestrict lets it inherit again. Each takes no body
+//     and answers 204.
+//   - GET /shared is one page of what is shared with the caller.
+//   - GET /search?q= is one page of what the caller's search finds; with no
+//     q it finds every item the caller may see.
+//
+// Each list takes a size and the cursor its last page returned, and refuses
+// any other parameter. logger receives the cause of every 5xx. Routes panics
+// when service or logger is nil.
+func Routes(service *Service, logger *slog.Logger) []*web.Group {
+	if service == nil {
+		panic("items: Routes requires a Service")
+	}
+	h := &handler{service: service}
+	ew := web.NewErrorWriter(logger, problem)
+	group := func(prefix string) *web.Group {
+		g := web.NewGroup(prefix)
+		g.SetErrorWriter(ew)
+		return g
+	}
+	directories, files, shared, search := group("/directories"), group("/files"), group("/shared"), group("/search")
+	directories.HandleErr("GET", "/{id}", h.openDirectory)
+	directories.HandleErr("GET", "/{id}/entries", h.directoryPage)
+	directories.HandleErr("POST", "/{id}/directories", h.createDirectory)
+	directories.HandleErr("POST", "/{id}/files", h.createFile)
+	directories.HandleErr("POST", "/{id}/restrict", onDirectory(service.Restrict))
+	directories.HandleErr("POST", "/{id}/unrestrict", onDirectory(service.Unrestrict))
+	directories.HandleErr("POST", "/{id}/rename", atVersion(directoryType, service.Rename))
+	directories.HandleErr("POST", "/{id}/move", atVersion(directoryType, service.Move))
+	files.HandleErr("GET", "/{id}", h.openFile)
+	files.HandleErr("POST", "/{id}/rename", atVersion(fileType, service.Rename))
+	files.HandleErr("POST", "/{id}/move", atVersion(fileType, service.Move))
+	shared.HandleErr("GET", "", h.sharedWithMe)
+	search.HandleErr("GET", "", h.search)
+	return []*web.Group{directories, files, shared, search}
+}
+
+func (h *handler) openDirectory(w http.ResponseWriter, r *http.Request) error {
+	id, err := web.PathUUID(r, "id")
+	if err != nil {
+		return err
+	}
+	d, err := h.service.OpenDirectory(r.Context(), identity.Caller(r.Context()), id)
+	if err != nil {
+		return err
+	}
+	return writeRecord(w, http.StatusOK, d.Version, d)
+}
+
+func (h *handler) openFile(w http.ResponseWriter, r *http.Request) error {
+	id, err := web.PathUUID(r, "id")
+	if err != nil {
+		return err
+	}
+	f, err := h.service.OpenFile(r.Context(), identity.Caller(r.Context()), id)
+	if err != nil {
+		return err
+	}
+	return writeRecord(w, http.StatusOK, f.Version, f)
+}
+
+func (h *handler) createDirectory(w http.ResponseWriter, r *http.Request) error {
+	parentID, command, err := parseCreate[CreateDirectory](w, r)
+	if err != nil {
+		return err
+	}
+	d, err := h.service.CreateDirectory(r.Context(), identity.Caller(r.Context()), parentID, command)
+	if err != nil {
+		return err
+	}
+	w.Header().Set("Location", locate(r, "/directories/", d.ID))
+	return writeRecord(w, http.StatusCreated, d.Version, d)
+}
+
+func (h *handler) createFile(w http.ResponseWriter, r *http.Request) error {
+	parentID, command, err := parseCreate[CreateFile](w, r)
+	if err != nil {
+		return err
+	}
+	f, err := h.service.CreateFile(r.Context(), identity.Caller(r.Context()), parentID, command)
+	if err != nil {
+		return err
+	}
+	w.Header().Set("Location", locate(r, "/files/", f.ID))
+	return writeRecord(w, http.StatusCreated, f.Version, f)
+}
+
+func parseCreate[T any](w http.ResponseWriter, r *http.Request) (parentID string, command T, err error) {
+	if parentID, err = web.PathUUID(r, "id"); err != nil {
+		return "", command, err
+	}
+	command, err = web.DecodeJSON[T](w, r, maxCommandBytes)
+	return parentID, command, err
+}
+
+func locate(r *http.Request, collection, id string) string {
+	mount, _, _ := strings.Cut(r.URL.Path, "/directories/")
+	return mount + collection + id
+}
+
+func writeRecord(w http.ResponseWriter, status int, version int64, record any) error {
+	tagVersion(w, version)
+	return web.WriteJSON(w, status, record)
+}
+
+func tagVersion(w http.ResponseWriter, version int64) {
+	w.Header().Set("ETag", fmt.Sprintf(`"%d"`, version))
+}
+
+func (h *handler) directoryPage(w http.ResponseWriter, r *http.Request) error {
+	id, err := web.PathUUID(r, "id")
+	if err != nil {
+		return err
+	}
+	q, err := parsePage(r)
+	if err != nil {
+		return err
+	}
+	if err := refuseFilters(q.Filters); err != nil {
+		return err
+	}
+	listing, err := h.service.DirectoryPage(r.Context(), identity.Caller(r.Context()), id, pageOf(q))
+	if err != nil {
+		return err
+	}
+	return writeListing(w, q, listing)
+}
+
+func onDirectory(run func(ctx context.Context, caller, id string) error) func(http.ResponseWriter, *http.Request) error {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		id, err := web.PathUUID(r, "id")
+		if err != nil {
+			return err
+		}
+		if err := run(r.Context(), identity.Caller(r.Context()), id); err != nil {
+			return err
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return nil
+	}
+}
+
+func atVersion[T any](itemType string, run func(ctx context.Context, caller string, item access.Resource, version int64, command T) (int64, error)) func(http.ResponseWriter, *http.Request) error {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		id, err := web.PathUUID(r, "id")
+		if err != nil {
+			return err
+		}
+		version, err := web.IfMatch(r)
+		if err != nil {
+			return err
+		}
+		command, err := web.DecodeJSON[T](w, r, maxCommandBytes)
+		if err != nil {
+			return err
+		}
+		changed, err := run(r.Context(), identity.Caller(r.Context()), access.Resource{Type: itemType, ID: id}, version, command)
+		if err != nil {
+			return err
+		}
+		tagVersion(w, changed)
+		w.WriteHeader(http.StatusNoContent)
+		return nil
+	}
+}
+
+func (h *handler) sharedWithMe(w http.ResponseWriter, r *http.Request) error {
+	q, err := parsePage(r)
+	if err != nil {
+		return err
+	}
+	if err := refuseFilters(q.Filters); err != nil {
+		return err
+	}
+	listing, err := h.service.SharedWithMe(r.Context(), identity.Caller(r.Context()), pageOf(q))
+	if err != nil {
+		return err
+	}
+	return writeListing(w, q, listing)
+}
+
+func (h *handler) search(w http.ResponseWriter, r *http.Request) error {
+	q, err := parsePage(r)
+	if err != nil {
+		return err
+	}
+	term, err := parseTerm(q.Filters)
+	if err != nil {
+		return err
+	}
+	listing, err := h.service.Search(r.Context(), identity.Caller(r.Context()), term, pageOf(q))
+	if err != nil {
+		return err
+	}
+	return writeListing(w, q, listing)
+}
+
+func parsePage(r *http.Request) (web.Query, error) {
+	values, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return web.Query{}, web.Problem{Status: http.StatusBadRequest, Detail: "the query string is malformed"}
+	}
+	q, err := web.ParseQuery(values, pageLimits)
+	if err != nil {
+		return web.Query{}, err
+	}
+	if q.Page > 1 {
+		return web.Query{}, &web.QueryError{Param: "page", Value: values.Get("page"), Reason: "this list continues by cursor"}
+	}
+	if len(q.Sort) > 0 {
+		return web.Query{}, &web.QueryError{Param: "sort", Value: values.Get("sort"), Reason: "this list has one order"}
+	}
+	return q, nil
+}
+
+func refuseFilters(filters []web.Filter) error {
+	if len(filters) == 0 {
+		return nil
+	}
+	return &web.QueryError{Param: filters[0].Field, Value: strings.Join(filters[0].Values, ", "), Reason: "this list doesn't take it"}
+}
+
+func parseTerm(filters []web.Filter) (string, error) {
+	term := ""
+	for _, f := range filters {
+		if f.Field != termParam || f.Op != "" {
+			return "", refuseFilters([]web.Filter{f})
+		}
+		if len(f.Values) > 1 {
+			return "", &web.QueryError{Param: termParam, Value: strings.Join(f.Values, ", "), Reason: "must be given once"}
+		}
+		term = f.Values[0]
+	}
+	if !utf8.ValidString(term) || strings.ContainsRune(term, 0) {
+		return "", &web.QueryError{Param: termParam, Value: term, Reason: "must be UTF-8 text with no NUL"}
+	}
+	return term, nil
+}
+
+func pageOf(q web.Query) lists.Page {
+	return lists.Page{Size: q.Size, After: lists.Cursor(q.Cursor)}
+}
+
+type entry struct {
+	ID       string     `json:"id"`
+	Name     string     `json:"name"`
+	Kind     lists.Kind `json:"kind"`
+	NameOnly bool       `json:"name_only"`
+}
+
+func writeListing(w http.ResponseWriter, q web.Query, listing lists.Listing) error {
+	entries := make([]entry, len(listing.Entries))
+	for i, e := range listing.Entries {
+		entries[i] = entry(e)
+	}
+	next := string(listing.Next)
+	return web.WriteJSON(w, http.StatusOK, web.NewPage(entries, q, web.Paging{Total: &listing.Total, More: next != "", Next: next}))
+}
+
+func problem(err error) (web.Problem, bool) {
+	if e, ok := errors.AsType[*NotAppliedError](err); ok {
+		return web.Problem{
+			Type:   NotAppliedType,
+			Title:  "Recorded, Not Yet Applied",
+			Status: http.StatusServiceUnavailable,
+			Detail: "the change is recorded and will be applied; until then, access may be as it was",
+			Extras: map[string]any{"id": e.ID},
+		}, true
+	}
+	if e, ok := errors.AsType[*InvalidError](err); ok {
+		return web.Problem{Status: http.StatusBadRequest, Detail: "the " + e.Field + " " + e.Reason}, true
+	}
+	switch {
+	case errors.Is(err, changes.ErrUncertain):
+		return web.Problem{Status: http.StatusInternalServerError, Detail: "the change may be recorded; making it again is safe"}, true
+	case errors.Is(err, changes.ErrRoot):
+		return web.Problem{Status: http.StatusBadRequest, Detail: "the root directory can't be renamed, moved, restricted, or unrestricted"}, true
+	case errors.Is(err, changes.ErrAlreadyThere):
+		return web.Problem{Status: http.StatusBadRequest, Detail: "the item is already in that directory"}, true
+	case errors.Is(err, tree.ErrVersionMismatch):
+		return web.Problem{Status: http.StatusPreconditionFailed, Detail: "the item is not at the version If-Match names"}, true
+	case errors.Is(err, tree.ErrStale):
+		return web.Problem{Status: http.StatusConflict, Detail: "a directory the request names changed while the request was being checked"}, true
+	case errors.Is(err, blobfs.ErrCycle):
+		return web.Problem{Status: http.StatusConflict, Detail: "a directory can't move into itself or a directory beneath it"}, true
+	case errors.Is(err, changes.ErrTooDeep):
+		return web.Problem{Status: http.StatusConflict, Detail: "a directory would be below the level limit"}, true
+	case errors.Is(err, blobfs.ErrNameTaken), errors.Is(err, blobfs.ErrDeleting):
+		return web.Problem{Status: http.StatusConflict, Detail: "the name is taken in that directory"}, true
+	case errors.Is(err, ErrNotFound), errors.Is(err, blobfs.ErrNotFound):
+		return web.Problem{Status: http.StatusNotFound}, true
+	case errors.Is(err, ErrForbidden):
+		return web.Problem{Status: http.StatusForbidden}, true
+	case errors.Is(err, lists.ErrCursor):
+		return web.Problem{Status: http.StatusBadRequest, Detail: "the cursor doesn't continue this list"}, true
+	case errors.Is(err, lists.ErrTooManyGrants):
+		return web.Problem{Status: http.StatusConflict, Detail: "the caller holds more grants than a list takes"}, true
+	case errors.Is(err, ErrUnanswered), errors.Is(err, lists.ErrUnanswered):
+		return web.Problem{Status: http.StatusServiceUnavailable, Detail: "the caller's access could not be checked"}, true
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, sqlate.ErrConnectionFailed):
+		return web.Problem{Status: http.StatusServiceUnavailable}, true
+	}
+	return web.Problem{}, false
+}

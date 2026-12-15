@@ -49,7 +49,8 @@ const directoryList = "directory"
 
 // DirectoryPage returns one page of the directory with directoryID as the
 // user caller sees it, ordered by name, then kind, then id. It is
-// ErrNotFound unless the caller may open the directory. The page holds
+// ErrNotFound unless the caller may open the directory, which it checks
+// unless opts.SkipOpenCheck says its own caller has. The page holds
 // every file and inheriting subdirectory, every restricted subdirectory the
 // caller may open, and, as NameOnly entries, every restricted subdirectory
 // the caller may manage but not open. SpiceDB answers one check on the
@@ -60,12 +61,14 @@ func (s *Service) DirectoryPage(ctx context.Context, caller, directoryID string,
 	if err != nil {
 		return Listing{}, err
 	}
-	open, err := s.authority.Evaluate(ctx, opts.Freshness, question(caller, "open", directoryID))
-	if err != nil {
-		return Listing{}, fmt.Errorf("lists: directory page %s: open: %w", directoryID, err)
-	}
-	if !open {
-		return Listing{}, ErrNotFound
+	if !opts.SkipOpenCheck {
+		open, err := s.authority.Evaluate(ctx, opts.Freshness, question(caller, "open", directoryID))
+		if err != nil {
+			return Listing{}, fmt.Errorf("lists: directory page %s: open: %w: %w", directoryID, ErrUnanswered, err)
+		}
+		if !open {
+			return Listing{}, ErrNotFound
+		}
 	}
 	restricted, err := s.store.restrictedChildren(ctx, s.db, directoryID)
 	if err != nil {
@@ -96,7 +99,7 @@ func (s *Service) sortRestricted(ctx context.Context, freshness access.Freshness
 	}
 	allowed, err := s.authority.Evaluations(ctx, freshness, evaluations)
 	if err != nil {
-		return nil, nil, fmt.Errorf("open and manage on %d restricted subdirectories: %w", len(ids), err)
+		return nil, nil, fmt.Errorf("open and manage on %d restricted subdirectories: %w: %w", len(ids), ErrUnanswered, err)
 	}
 	for i, id := range ids {
 		switch {
@@ -226,7 +229,7 @@ func (s *Service) gather(ctx context.Context, caller, permission string, kind Ki
 		return nil, ErrTooManyGrants
 	}
 	if err != nil {
-		return nil, fmt.Errorf("%s on %s: %w", permission, kind, err)
+		return nil, fmt.Errorf("%s on %s: %w: %w", permission, kind, ErrUnanswered, err)
 	}
 	if len(ids) > most {
 		return nil, ErrTooManyGrants
