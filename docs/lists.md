@@ -20,18 +20,23 @@ never stops it.
   entry and total with SpiceDB's bulk checks of `open`, `manage`, and `granted` on every item.
 - **Observed:** at 100,000 items, the `granted` lookup of the reader with 10,000 grants returned
   all 10,000, without an error, followed in batches of 1,000 under one cursor per resource type.
-- **Observed:** at 100,000 items, a spot check once per reader, untimed: the "shared with me" total
-  equals the items `CheckBulkPermissions` answers `granted` on, and the total of a search for the
-  empty term equals the items it answers `open` on plus the restricted directories it answers
-  `manage` and not `open` on. Every reader passed:
+- **Observed:** at 100,000 items, every list of every reader matches SpiceDB's own checks, page by
+  page, untimed, at least as fresh as the load. For each reader, `CheckBulkPermissions` answers
+  `granted` and `open` on all 100,001 items, the root included, and `manage` on the 500 restricted
+  directories, and the measure program walks each list at 1,000 a page and compares every entry
+  and every page's total with those answers. "Shared with me" is the items that check `granted`.
+  The search for the empty term is the items that check `open` and, by name only, the restricted
+  directories that check `manage` and not `open`. Each of the 10,001 directories either lists the
+  children that check the same, or refuses the reader with `ErrNotFound`, exactly when it checks no
+  on `open`. Each list is ordered by name, byte by byte, then kind, then id. Every reader passed:
 
-| Reader | Shared with me | Granted checks | Search for "" | Open checks | Restricted, manage without open |
-|---|--:|--:|--:|--:|--:|
-| 1 grant | 1 | 1 | 1 | 1 | 0 |
-| 100 grants, through 2 nested groups | 100 | 100 | 439 | 439 | 0 |
-| 1,000 grants | 1,000 | 1,000 | 11,748 | 11,682 | 66 |
-| 10,000 grants, through 2 nested groups | 10,000 | 10,000 | 45,746 | 45,732 | 14 |
-| the root's viewer | 1 | 1 | 61,450 | 61,450 | 0 |
+| Reader | Shared with me: pages, entries | Search for "": pages, entries (name only) | Directory pages: directories, pages, entries | Refused |
+|---|--:|--:|--:|--:|
+| 1 grant | 1, 1 | 1, 1 (0) | 0, 0, 0 | 10,001 |
+| 100 grants, through 2 nested groups | 1, 100 | 1, 439 (0) | 33, 33, 339 | 9,968 |
+| 1,000 grants | 1, 1,000 | 12, 11,748 (66) | 1,079, 1,079, 10,817 | 8,922 |
+| 10,000 grants, through 2 nested groups | 10, 10,000 | 46, 45,746 (14) | 4,027, 4,027, 39,741 | 5,974 |
+| the root's viewer | 1, 1 | 62, 61,450 (0) | 6,133, 6,133, 61,449 | 3,868 |
 
 - **Observed:** the first run found a bug, fixed within the design. "Shared with me" and search
   failed for the reader with 10,000 grants with `InvalidArgument`: `the cursor provided does not
@@ -58,7 +63,9 @@ arguments; nothing copies a relationship ([package lists](../internal/lists/doc.
 ## The run
 
 - **Environment:** SpiceDB v1.58.0 and PostgreSQL 19.0, each in Docker, on one machine with 22 CPUs
-  and 30 GiB of memory, on 2026-12-15. The run's wall time was 158 seconds; loading took 43.
+  and 30 GiB of memory, on 2026-12-15. The run's wall time was 321 seconds; loading took 42. The
+  verdict's checks of every list added about 160 seconds over the run before them, which compared
+  totals alone.
 - **Dataset:** seed 20261215 with the dataset's default options
   ([package dataset](../internal/dataset/doc.go)): 100,000 items, 10,000 directories (500 of them
   restricted) and 90,000 files, at most 12 levels deep; 1,000 users in 104 groups; 21,102 grants. The named
@@ -78,36 +85,37 @@ arguments; nothing copies a relationship ([package lists](../internal/lists/doc.
 
 | Reader | Measure | Subject | Result | p50 ms | p95 ms | max ms |
 |---|---|---|---|--:|--:|--:|
-| 1 grant | LookupResources granted | directory and file | 1: 0 directories, 1 file | 1.3 | 2.1 | 2.2 |
-| 1 grant | LookupResources view | directory and file | 1: 0 directories, 1 file | 0.7 | 1.6 | 2.0 |
+| 1 grant | LookupResources granted | directory and file | 1: 0 directories, 1 file | 1.4 | 2.0 | 2.4 |
+| 1 grant | LookupResources view | directory and file | 1: 0 directories, 1 file | 0.9 | 1.6 | 1.7 |
 | 1 grant | directory page | — | — | — | — | — |
-| 1 grant | shared with me | — | first page 1, total 1 | 1.1 | 2.2 | 2.4 |
-| 1 grant | search | "7" | first page 1, total 1 | 59.6 | 75.4 | 79.3 |
-| 100 grants, through 2 nested groups | LookupResources granted | directory and file | 100: 14 directories, 86 files | 2.1 | 3.1 | 8.7 |
-| 100 grants, through 2 nested groups | LookupResources view | directory and file | 439: 33 directories, 406 files | 3.4 | 4.6 | 4.7 |
-| 100 grants, through 2 nested groups | directory page | /d68/d69/d232/d345/d459/d506 (19 children) | first page 19, total 19 | 1.7 | 2.6 | 2.7 |
-| 100 grants, through 2 nested groups | shared with me | — | first page 50, total 100 | 1.8 | 2.7 | 3.2 |
-| 100 grants, through 2 nested groups | search | "7" | first page 50, total 176 | 99.8 | 103.2 | 105.7 |
-| 1,000 grants | LookupResources granted | directory and file | 1,000: 113 directories, 887 files | 5.7 | 7.5 | 8.3 |
-| 1,000 grants | LookupResources view | directory and file | 11,682: 1,079 directories, 10,603 files | 55.2 | 77.5 | 151.0 |
-| 1,000 grants | directory page | /d5/d7/d13/d127/d401 (21 children) | first page 21, total 21 | 1.2 | 2.5 | 2.7 |
-| 1,000 grants | shared with me | — | first page 50, total 1,000 | 8.3 | 15.0 | 15.6 |
-| 1,000 grants | search | "7" | first page 50, total 4,850 | 249.9 | 256.0 | 258.1 |
-| 10,000 grants, through 2 nested groups | LookupResources granted | directory and file | 10,000: 1,027 directories, 8,973 files | 40.8 | 52.1 | 104.9 |
-| 10,000 grants, through 2 nested groups | LookupResources view | directory and file | 45,732: 4,027 directories, 41,705 files | 307.4 | 865.1 | 875.0 |
-| 10,000 grants, through 2 nested groups | directory page | /d5/d9/d10/d89/d363/d1346/d3218 (22 children) | first page 22, total 22 | 1.4 | 5.6 | 6.1 |
-| 10,000 grants, through 2 nested groups | shared with me | — | first page 50, total 10,000 | 63.7 | 125.2 | 143.8 |
-| 10,000 grants, through 2 nested groups | search | "7" | first page 50, total 18,730 | 1040.2 | 1100.3 | 1104.8 |
-| the root's viewer | LookupResources granted | directory and file | 1: 1 directory, 0 files | 0.9 | 1.5 | 3.2 |
-| the root's viewer | LookupResources view | directory and file | 61,450: 6,133 directories, 55,317 files | 341.9 | 1018.9 | 1066.3 |
-| the root's viewer | directory page | / (19 children) | first page 18, total 18 | 1.6 | 3.7 | 4.3 |
-| the root's viewer | shared with me | — | first page 1, total 1 | 0.9 | 3.9 | 4.4 |
-| the root's viewer | search | "7" | first page 50, total 25,067 | 107.6 | 125.6 | 136.6 |
+| 1 grant | shared with me | — | first page 1, total 1 | 1.8 | 2.7 | 3.2 |
+| 1 grant | search | "7" | first page 1, total 1 | 53.3 | 56.5 | 59.1 |
+| 100 grants, through 2 nested groups | LookupResources granted | directory and file | 100: 14 directories, 86 files | 1.8 | 2.5 | 2.7 |
+| 100 grants, through 2 nested groups | LookupResources view | directory and file | 439: 33 directories, 406 files | 3.1 | 11.0 | 13.6 |
+| 100 grants, through 2 nested groups | directory page | /d68/d69/d232/d345/d459/d506 (19 children) | first page 19, total 19 | 1.2 | 1.9 | 3.1 |
+| 100 grants, through 2 nested groups | shared with me | — | first page 50, total 100 | 2.0 | 2.8 | 11.4 |
+| 100 grants, through 2 nested groups | search | "7" | first page 50, total 176 | 74.6 | 79.3 | 82.1 |
+| 1,000 grants | LookupResources granted | directory and file | 1,000: 113 directories, 887 files | 4.4 | 4.8 | 5.4 |
+| 1,000 grants | LookupResources view | directory and file | 11,682: 1,079 directories, 10,603 files | 52.7 | 65.4 | 76.6 |
+| 1,000 grants | directory page | /d5/d7/d13/d127/d401 (21 children) | first page 21, total 21 | 1.1 | 1.4 | 1.5 |
+| 1,000 grants | shared with me | — | first page 50, total 1,000 | 8.1 | 10.4 | 11.2 |
+| 1,000 grants | search | "7" | first page 50, total 4,850 | 93.4 | 96.8 | 100.7 |
+| 10,000 grants, through 2 nested groups | LookupResources granted | directory and file | 10,000: 1,027 directories, 8,973 files | 44.1 | 135.5 | 136.0 |
+| 10,000 grants, through 2 nested groups | LookupResources view | directory and file | 45,732: 4,027 directories, 41,705 files | 301.9 | 925.1 | 926.1 |
+| 10,000 grants, through 2 nested groups | directory page | /d5/d9/d10/d89/d363/d1346/d3218 (22 children) | first page 22, total 22 | 1.4 | 3.7 | 5.8 |
+| 10,000 grants, through 2 nested groups | shared with me | — | first page 50, total 10,000 | 62.5 | 73.9 | 129.6 |
+| 10,000 grants, through 2 nested groups | search | "7" | first page 50, total 18,730 | 1032.4 | 1122.0 | 1133.5 |
+| the root's viewer | LookupResources granted | directory and file | 1: 1 directory, 0 files | 1.1 | 1.6 | 3.8 |
+| the root's viewer | LookupResources view | directory and file | 61,450: 6,133 directories, 55,317 files | 361.9 | 1020.6 | 1100.3 |
+| the root's viewer | directory page | / (19 children) | first page 18, total 18 | 1.6 | 3.0 | 3.5 |
+| the root's viewer | shared with me | — | first page 1, total 1 | 0.9 | 2.1 | 2.4 |
+| the root's viewer | search | "7" | first page 50, total 25,067 | 104.1 | 112.6 | 126.6 |
 
-- **Observed:** "shared with me" grows with the caller's grants, to 64 ms at p50 for 10,000; the
-  `granted` lookup alone takes 41 ms at p50 for the same reader.
-- **Observed:** search grows with what the caller may view: 1,040 ms at p50 for the reader with
-  10,000 grants, whose search walks 18,730 matches of 45,746 viewable items, and 108 ms for the
+- **Observed:** "shared with me" grows with the caller's grants, to 63 ms at p50 for 10,000; the
+  `granted` lookup alone takes 44 ms at p50 for the same reader.
+- **Observed:** search grows with what the caller may view: 1,032 ms at p50 for the reader with
+  10,000 grants, whose search walks 18,730 matches of 45,746 viewable items, and 104 ms for the
   root's viewer, whose walk starts at one directory.
-- **Observed:** a directory page stays under 6 ms at p95 for every reader, since it asks one check
-  and at most one bulk check.
+- **Observed:** in this run, a directory page took at most 3.7 ms at p95 for any reader, since it
+  asks one check and at most one bulk check; the p95 varies between runs, and an earlier run
+  measured 6.6 ms.

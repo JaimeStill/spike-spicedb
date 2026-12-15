@@ -28,6 +28,7 @@ type session struct {
 	data      dataset.Dataset
 	loaded    dataset.Loaded
 	progress  io.Writer
+	rootName  string
 }
 
 type reader struct {

@@ -8,6 +8,9 @@
 //     takes, and Term the search term timed.
 //   - Summarize gives a measure's Summary, its p50, p95, and max, and
 //     WriteTable writes each Row of results as a Markdown table.
+//   - Compare walks a list page by page and compares it with the entries
+//     wanted, and Compared is what it found: the pages, the entries, and
+//     the first mismatch.
 //
 // Each named reader and the root's viewer is measured in turn: one warm-up
 // run of every measure, not counted, then Runs runs of each, every one
@@ -23,10 +26,14 @@
 // Before measuring, Run waits until minimize_latency sees the load, then
 // checks the verdict at least as fresh as the load, untimed: the granted
 // lookup of the reader with the most grants returns every one without
-// error, and for every reader, the total of what is shared with it equals
-// the items SpiceDB's bulk checks answer granted on, and the total of its
-// search for the empty term equals the items they answer open on plus the
-// restricted directories they answer manage on and not open. The verdict
-// fails when either does not hold, and nothing else fails it; the timings
-// never do.
+// error, and every list of every reader equals SpiceDB's bulk checks of
+// granted and open on every item and of manage on every restricted
+// directory, each list walked with Compare. What is shared with the reader
+// is the items that check granted. Its search for the empty term is the
+// items that check open and, by name only, the restricted directories that
+// check manage and not open. Each directory's page is its children that do
+// the same, and a directory that checks no on open is refused with
+// lists.ErrNotFound. Each is ordered by name, then kind, then id. The
+// verdict fails when any of these does not hold, and nothing else fails
+// it; the timings never do.
 package measure

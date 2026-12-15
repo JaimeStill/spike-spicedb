@@ -89,7 +89,11 @@ func run(ctx context.Context, stdout, progress io.Writer) (passed bool, err erro
 		return false, err
 	}
 
-	s := session{authority: authority, lister: lister, data: d, loaded: loaded, progress: progress}
+	root, err := records.Directory(ctx, blobfs.RootID)
+	if err != nil {
+		return false, fmt.Errorf("read the root: %w", err)
+	}
+	s := session{authority: authority, lister: lister, data: d, loaded: loaded, progress: progress, rootName: root.Name}
 	v, err := s.verdict(ctx)
 	if err != nil {
 		return false, err
