@@ -113,9 +113,10 @@ Two-way: the spike releases nothing, and every piece stays inside this repositor
 
 ## Progress
 
-slices 6/6 committed · standards done · spec — · editor —
+slices 6/6 committed · standards done · spec done (round 2) · editor —
 - slice 1: left the setup page's `minimize_latency` freshness observation as is; a re-probe missed writes on v1.57.2 and v1.58.0 alike. For `proof`, which measures the delay after a revoke.
 - slice 6: the first 100,000-item run failed "shared with me" and search for the 10,000-grant reader: the lists shrank a lookup's limit mid-cursor, which SpiceDB refuses. A bug within the design, not a stop; slice 6 fixes it and reruns.
+- spec round 1: behavior 8 compared only totals at 100,000 items; closed by comparing every page of every list for every named reader. The freshness-token option stays as API rule 4's seam.
 
 ## Decisions
 
