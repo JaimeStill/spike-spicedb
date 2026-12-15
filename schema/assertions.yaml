@@ -1,7 +1,7 @@
 # The answers the schema must give. Under directory:root, projects inherits its access, and payroll
 # and legal are restricted. Under payroll, payslips inherits and audits is restricted again. Groups
 # nest company > staff > engineering.
-# See context/access-model.md
+# See docs/ontology.md
 schemaFile: "schema.zed"
 
 relationships: |-

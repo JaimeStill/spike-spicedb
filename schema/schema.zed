@@ -1,5 +1,5 @@
 // The access model for a tree of directories and files, with one permission for each operation.
-// See context/access-model.md
+// See docs/ontology.md
 
 definition user {}
 
