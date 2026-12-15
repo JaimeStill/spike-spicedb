@@ -97,11 +97,12 @@ mise run test:integration
 - The conformance suite, [go-access/accesstest](go-access/accesstest), checks that the SpiceDB
   provider behaves as `go-access` says. The provider's other tests against a real SpiceDB, in
   [go-access/spicedb/test](go-access/spicedb/test), run with it.
-- The suite in [integration](integration) checks the schema, the lists, and the changes: at 32
-  directory levels and 10 nested groups, at SpiceDB's depth limit, and past it; as directories are
-  restricted and moved, grants change, and items, users, and groups are deleted; and each list
-  against SpiceDB's own checks. It prints the depth it measured and how a shallow grant beside a
-  chain too deep answered; [the ontology](docs/ontology.md) records them.
+- The integration suite, [integration](integration), checks the schema, the changes, and the lists.
+  It checks permissions at 32 directory levels and 10 nested groups, at SpiceDB's depth limit, and
+  past it. It checks them again as directories are restricted and moved, grants change, and items,
+  users, and groups are deleted. It compares each list with SpiceDB's own checks. It prints the
+  depth it measured and how a shallow grant beside a chain too deep answered, which
+  [the ontology](docs/ontology.md) records.
 
 The mise task builds and starts a PostgreSQL and SpiceDB for each suite, because writing one suite's
 schema replaces the other's:

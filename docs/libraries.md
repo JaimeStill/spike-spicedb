@@ -7,8 +7,8 @@ provider; and `go-access/postgres`, the reliable writes and the list filter.
 `go-access`, its conformance suite, and the SpiceDB provider are built, and the spike's code runs on
 them. The package documentation of [go-access](../go-access/doc.go),
 [accesstest](../go-access/accesstest/doc.go), and [spicedb](../go-access/spicedb/doc.go) lists what
-each exports. `go-access/postgres` is planned. It belongs to `reliable-writes`, a new task between
-`libraries` and `service`, as does sizing the connection pool through go-database.
+each exports. `go-access/postgres` is planned: the task `reliable-writes`, which comes before
+`service`, builds it and sizes the connection pool through go-database.
 
 Each section states its decisions and the alternatives they reject, and marks its evidence:
 
@@ -31,10 +31,10 @@ Each section states its decisions and the alternatives they reject, and marks it
   provider's per-call maximum of updates or preconditions is refused, never split, so a caller
   never sees half of one applied.
 - A write whose precondition doesn't hold fails with `ErrPreconditionFailed`, which no other failure
-  matches. The gRPC code can't tell them apart. **Observed:** SpiceDB fails an unmet precondition
-  ([Write batches](spicedb-setup.md#write-batches)) and an unknown permission
-  ([Errors and refused checks](spicedb-setup.md#errors-and-refused-checks)) with the same
-  `FailedPrecondition`. The provider matches the reason in the error's details instead.
+  matches. The provider recognizes it by the reason in the error's details, because the gRPC code is
+  not enough. **Observed:** SpiceDB returns `FailedPrecondition` both for an unmet precondition
+  ([Write batches](spicedb-setup.md#write-batches)) and for an unknown permission
+  ([Errors and refused checks](spicedb-setup.md#errors-and-refused-checks)).
 - Typed operations, such as a move or a restrict, and the caps on depth and group nesting are the
   service's, built on the tier.
 - Rejected: SpiceDB's own vocabulary, renamed to be neutral. It would carry one engine's shape
@@ -42,16 +42,16 @@ Each section states its decisions and the alternatives they reject, and marks it
 
 ## The schema
 
-- Writing the schema is a step on the `spicedb` provider that the composition root runs before
-  serving, as it runs a migration. **Documented:** SpiceDB's [best practices][best] say to treat a
+- Writing the schema is a step of its own, [`Client.WriteSchema`](../go-access/spicedb/client.go),
+  which the composition root runs before serving, as it runs a migration. The provider's constructor
+  calls nothing. **Documented:** SpiceDB's [best practices][best] say to treat a
   schema update as a database migration: keep it in the codebase, test it, and write it on deploy.
 - The standard tier has no schema operation, because each engine's schema language is its own.
 - The step always writes the schema and never compares it first. **Observed:** reading the schema
   back sorts its definitions by name and moves its comments, so the stored schema can't be compared
   with the file as text ([Schema and client](spicedb-setup.md#schema-and-client)).
-- The step is [`Client.WriteSchema`](../go-access/spicedb/client.go), apart from the constructor,
-  which calls nothing. Each program and suite runs it before its first read or write. **Observed:**
-  writing the same schema again leaves the relationships and the answers as they were
+- Each program and suite runs the step before its first read or write. **Observed:** writing the
+  same schema again leaves the relationships and the answers as they were
   (`TestWriteSchema_AgainLeavesRelationshipsAndAnswers`).
 
 ## Freshness
@@ -59,8 +59,8 @@ Each section states its decisions and the alternatives they reject, and marks it
 - The tier names three choices: the fastest answer, at least as fresh as a token, and fully
   consistent. The provider maps each to SpiceDB's own
   ([package spicedb](../go-access/spicedb/doc.go)).
-- In the service, opening or changing an item will check fully consistent. Lists take the fastest
-  answer, `minimize_latency`.
+- The service will check with full consistency when a caller opens or changes an item. Lists take
+  the fastest answer, `minimize_latency`.
 - **Observed:** right after a revoke, `minimize_latency` still allowed the check 10 times of 10,
   and the check carrying the revoke's token refused it 10 times of 10
   ([Freshness](spicedb-setup.md#freshness)).
@@ -76,43 +76,55 @@ Each section states its decisions and the alternatives they reject, and marks it
 
 This section is the design `reliable-writes` starts from. Neither the outbox nor the relay is built.
 
-- `parent` and `access_parent` derive from the tree. They are written through go-messaging's
-  outbox, in the same transaction as the tree's change. The request that made the change applies
-  them right after the commit. One relay applies them in sequence order as the backstop for a
-  request that stops before it does.
+- `parent` and `access_parent` derive from the tree. The transaction that changes the tree also
+  inserts their updates into go-messaging's outbox. The request that made the change applies the
+  updates to SpiceDB right after the commit. One relay also applies every outbox row, in sequence
+  order, in case a request stopped before it applied its own.
+- There is one relay, because two relays taking rows with `SKIP LOCKED` could apply one item's
+  updates out of order.
 - The updates converge when the last one applied to an item is its latest, because applying one
   again changes nothing: `TOUCH` writes a relationship whether or not it exists, and **Observed:**
   deleting a relationship that is already gone succeeds ([A missed write can leave a directory
   open](spicedb-setup.md#a-missed-write-can-leave-a-directory-open)). This is the design that
   evidence item 3 tests ([the evidence](../context/README.md#the-evidence)).
-- **Open:** a request that commits, then stalls before it applies its own change, can overwrite a
-  later change for good. Request A commits an unrestrict and stalls. Request B commits a restrict of
-  the same directory and applies it. The relay applies both and marks them done. Then A writes
-  `access_parent`, and nothing corrects it: the directory is recorded as restricted and open to the
-  readers above it. This was found by reading the code, not tested. Today's write order has the same
-  gap: an unrestrict that stalls between its two writes can undo a later restrict. `reliable-writes`
-  settles it.
-- There is one relay, because two relays taking rows with `SKIP LOCKED` could apply one item's
-  updates out of order.
-- `context/auth-strategy.md` §9, in standards-lab/org, already commits grant writes to the same
-  outbox.
-- `reliable-writes` replaces today's write order with this one. The code still follows today's,
-  which [the access model as tested](ontology.md#the-write-order-for-each-change) records.
+- **Open:** the design has four gaps, which `reliable-writes` settles. Each was found by reading the
+  code, this repository's or go-messaging's, and none is tested:
+  - **A stalled request can overwrite a later change for good.** Request A commits an unrestrict and
+    stalls. Request B commits a restrict of the same directory and applies it. The relay applies
+    both and marks them done. Then A writes `access_parent`, and nothing corrects it: PostgreSQL
+    records the directory as restricted, while SpiceDB leaves it open to the readers above it. The
+    write order the code follows today has the same gap: an unrestrict that stalls between its two
+    writes can undo a later restrict.
+  - **The relay can apply two changes in the wrong order.** It takes committed rows in the order
+    they were inserted, so a long transaction can commit a row after the relay has published a later
+    one. A restrict and an unrestrict need a shared lock, blobfs's tree lock or the item's row,
+    taken before the outbox insert.
+  - **The relay can briefly reopen a directory.** Request A unrestricts a directory, then request B
+    restricts it, and each applies its own change. When the relay applies A's change again, the
+    directory is open until the relay applies B's.
+  - **The relay never applies a quarantined change.** go-messaging quarantines a row whose
+    handler returns a permanent error, and never claims it again. So the relay's handler must not
+    mark a SpiceDB error permanent.
+- `context/auth-strategy.md` §9, in standards-lab/org, already plans for grant writes to emit events
+  through go-messaging's outbox.
+- The code still follows the write order that
+  [the access model as tested](ontology.md#the-write-order-for-each-change) records, until
+  `reliable-writes` replaces it with this one.
 - Rejected: the ordered writes plus a repair. Each change needs its own order, and a change stopped
   partway stays wrong, with too much access after a missed delete, until someone runs the repair.
 
 ## The list filter
 
-- The gather lives in `go-access`: [`Authority.Gather`](../go-access/gather.go) follows a Resource
-  Search along its cursor, at one fixed limit, and returns the ids once each, refusing past a cap.
-  [Package lists](../internal/lists/doc.go) gathers through it.
-- `go-access/postgres` was to publish one sqlate pattern that binds an id set as one array
-  parameter.
+- `go-access` collects a caller's whole id set: [`Authority.Gather`](../go-access/gather.go) follows
+  a Resource Search along its cursor, at one fixed limit, and returns each id once. It refuses a set
+  past a cap. [Package lists](../internal/lists/doc.go) calls it for every lookup.
+- The plan is for `go-access/postgres` to publish one sqlate pattern that binds an id set as one
+  array parameter.
 - **Open:** one such pattern can't serve the lists, and `reliable-writes` settles what does.
-  - **Documented:** a pattern's parameters pass through the include and compile as the including
-    statement's own, and a pattern never includes another ([sqlate's concepts][sqlate]). An include
-    has no way to rename a parameter. Registering the patterns under another namespace changes the
-    include's name, not its parameters' names. So including one pattern twice binds one set twice.
+  - **Documented:** a pattern's parameters compile as the including statement's own, and a pattern
+    never includes another ([sqlate's concepts][sqlate]). An include can't rename a parameter, and
+    registering the pattern under another namespace changes only the include's name. So a statement
+    that includes one pattern twice binds the same set twice.
   - Every list's statement binds two or more sets: [a directory page][page] binds `opened` and
     `name_only`, [shared with me][shared] binds `directories` and `files`, and [search][search]
     binds `directories`, `files`, and `owned`.
@@ -139,25 +151,27 @@ This section is the design `reliable-writes` starts from. Neither the outbox nor
 
 ## Connection pools
 
-`reliable-writes` builds this section. Today [package tree](../internal/tree/service.go) opens its
-own pool and hard-codes 32 idle connections.
+`reliable-writes` builds what this section describes. Today
+[package tree](../internal/tree/service.go) opens its own pool and hard-codes 32 idle connections.
 
 - `go-access/postgres` takes a sqlate session and opens no pool. The composition root sizes the pool
   through go-database's `Config`, whose defaults are 25 open and 5 idle.
-- The load will set at least 32 idle and 32 open connections. **Observed:** in the measure program's
-  load of [the lists at 100,000 items](lists.md#the-run), database/sql's default of 2 idle opened
-  a connection for each write and ran out of local ports at about 80,000 files (commit `a8d76cf`).
+- The measure program's load will set at least 32 idle and 32 open connections. **Observed:**
+  with database/sql's default of 2 idle, loading the tree of
+  [the lists at 100,000 items](lists.md#the-run) opened a connection for each write and ran out of
+  local ports at about 80,000 files (commit `a8d76cf`).
 - Rejected: the constant in the library, which no composition root could size.
 
 ## The conformance suite
 
 - `accesstest.Suite` is a struct whose `Run` method runs every case against a provider, through
-  `Authority` and `Relationships`, as a consumer reaches it. It is in the base module, on the
-  standard library alone.
-- A provider's test supplies what the suite can't know: `New`, a constructor of a provider whose
-  engine holds the suite's model; `NewWrongKey`, the same with a key the engine refuses; and `Bulk`,
-  a count of evaluations past what the provider sends in one request. The test writes the model,
-  users, groups, and documents with one permission, in its engine's own schema language
+  `Authority` and `Relationships`, as a consumer does. It is in the base module and imports only the
+  standard library beyond it.
+- A provider's test fills the struct's three fields with what the suite can't know. `New` builds a
+  provider whose engine holds the suite's model. `NewWrongKey` builds one with a key the engine
+  refuses. `Bulk` is a count of evaluations past what the provider sends in one request.
+- The provider's test also writes the suite's model, which has users, groups, and documents with one
+  permission, in its engine's own schema language
   ([package accesstest](../go-access/accesstest/doc.go)).
 - Rejected: `Run(t, ctor)`, the shape of go-storage's `storagetest.Run`. The suite takes two
   constructors of one type, which positional arguments could swap.
@@ -165,9 +179,9 @@ own pool and hard-codes 32 idle connections.
   ([the integration suites](../README.md#run-the-integration-suites)), because writing one schema
   replaces another.
 - **Observed:** every case can fail. Each fails against providers that give one constant answer
-  (`TestRun_FailsEveryCaseOfABrokenProvider`), and each fails against the SpiceDB provider wrapped
-  with a defect of its own (`TestConformance_FailsADefect`).
-- Each case is named for the [API rule](../context/access-model.md#the-api-rules) it proves:
+  (`TestRun_FailsEveryCaseOfABrokenProvider`), and against the SpiceDB provider wrapped to break
+  what that case checks (`TestConformance_FailsADefect`).
+- The table gives the [API rule](../context/access-model.md#the-api-rules) each case proves:
 
 | Case | API rule |
 |---|---|
@@ -179,8 +193,8 @@ own pool and hard-codes 32 idle connections.
 | A mistyped id is refused, not an error | none |
 | A wrong key is an error, not a refusal | none |
 
-- The last two have no rule. **Observed:** SpiceDB refuses a mistyped id and fails a wrong
-  preshared key with `PermissionDenied`
+- The last two cases prove behavior that no rule covers. **Observed:** SpiceDB refuses a mistyped id
+  and fails a wrong preshared key with `PermissionDenied`
   ([Errors and refused checks](spicedb-setup.md#errors-and-refused-checks)).
 - The suite proves rule 3 only in part: neither it nor the tier refuses an action that names a
   relation.

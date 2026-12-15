@@ -40,8 +40,8 @@ open gaps.
 5. The service depends on `go-access` alone; only its composition root imports the SpiceDB provider.
 6. The API rules in [the access model](access-model.md#the-api-rules) hold, in code or by a
    conformance test. The service isn't built, so this is open.
-   [The conformance suite](../docs/libraries.md#the-conformance-suite) proves rules 2, 4, and 6, and
-   part of rule 3, of the SpiceDB provider.
+   [The conformance suite](../docs/libraries.md#the-conformance-suite) proves that the SpiceDB
+   provider holds rules 2, 4, and 6, and part of rule 3.
 7. The cost of running one SpiceDB instance per system of record is known.
 
 ## The answer

@@ -77,10 +77,10 @@ Each operation has a permission of its own, defined from one base permission:
 
 The service keeps its tree in PostgreSQL and its relationships in SpiceDB, and the two share no
 transaction. Each change that spans both stores is ordered so that, if it stops partway, it leaves
-less access, never more. `reliable-writes`, a new task between `libraries` and `service`, replaces
-this order with [writes through an outbox](libraries.md#derived-relationships). Until then the code
-follows it: [package changes](../internal/changes/doc.go) runs the restrict and the unrestrict, and
-`service` builds the create and the move as operations.
+less access, never more. [Package changes](../internal/changes/doc.go) runs the restrict and the
+unrestrict in this order. The task `reliable-writes`, which comes before `service`, replaces the
+order with [writes through an outbox](libraries.md#derived-relationships), and `service` builds the
+create and the move as operations.
 
 - **Create** writes `parent` and, for an inheriting directory, `access_parent`, in one SpiceDB
   write.
