@@ -13,7 +13,7 @@ golangci-lint = "2.16.0"
 jq = "1.8.2"
 
 [env]
-GO_MODULES = "."
+GO_MODULES = ". go-access"
 
 [tasks.check]
 description = "Validate the SpiceDB schema against its assertions, then build, vet, format, fix, tidy, test, and lint every module in GO_MODULES, then run lint-context and lint-references; needs no running service and writes nothing"

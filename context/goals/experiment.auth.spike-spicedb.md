@@ -9,7 +9,7 @@
 1. [x] foundation
 2. [x] access-model
 3. [x] lists
-4. [ ] library-design
+4. [x] library-design
 5. [ ] libraries
 6. [ ] service
 7. [ ] proof
@@ -26,6 +26,5 @@
 - lists: the seeded tree-and-grants generator here replaces spike-access-model's `dataset`, which models units and documents and has no tag; `proof` reuses it.
 - lists: exactness here is checked against SpiceDB's own bulk checks; the independent evaluator and the 1M-item scale are left to `proof`.
 - lists: the stop is exactness or an error or truncation at 10,000 grants, never latency.
-- lists: a directory page's bulk check stays unbatched, failing past 5,000 restricted children (SpiceDB's 10,000-item cap); `library-design` decides batching, and the tree's idle-pool size.
 
 ## Pending edits

@@ -30,15 +30,16 @@ else's pages and totals ([the lists](../docs/lists.md)). Planned beyond them:
 [The lists at 100,000 items](../docs/lists.md) records how each list is computed, how exact it is,
 and how long it takes. Planned beyond it:
 
-- A few seconds' lag in lists is acceptable. Opening or changing an item checks SpiceDB. `proof`
-  measures the lag after a revoke.
+- A few seconds' lag in lists is acceptable, and `proof` measures the lag after a revoke.
+  [The libraries as designed](../docs/libraries.md#freshness) records each read's freshness.
 - Assumes a caller holds at most about 10,000 direct grants, the most SpiceDB advises for one
   lookup. The lists refuse a caller past that count, and a caller at it lists exactly.
 
 ## The API rules
 
 From SpiceDB's [best practices](https://authzed.com/docs/spicedb/best-practices). Each is enforced
-in code or proven by a conformance test:
+in code or proven by a conformance test, as
+[the conformance suite](../docs/libraries.md#the-conformance-suite) records:
 
 1. A create or a move past 32 directory levels is refused, as are an 11th nested group and a group
    inside itself. The limits are configurable; [the ontology](../docs/ontology.md#depth) measures
