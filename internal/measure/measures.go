@@ -5,14 +5,13 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"path"
 	"slices"
 	"strconv"
 	"time"
 
-	v1 "github.com/authzed/authzed-go/proto/authzed/api/v1"
-
-	"github.com/JaimeStill/spike-spicedb/internal/access"
+	access "github.com/JaimeStill/spike-spicedb/go-access"
 	"github.com/JaimeStill/spike-spicedb/internal/dataset"
 	"github.com/JaimeStill/spike-spicedb/internal/lists"
 )
@@ -23,7 +22,7 @@ const Term = "7"
 var kinds = []lists.Kind{lists.KindDirectory, lists.KindFile}
 
 type session struct {
-	authority *access.Service
+	authority *access.Authority
 	lister    *lists.Service
 	data      dataset.Dataset
 	loaded    dataset.Loaded
@@ -136,7 +135,7 @@ func (s *session) lookupMeasure(r reader, permission string) measure {
 		name:    "LookupResources " + permission,
 		subject: "directory and file",
 		take: func(ctx context.Context) (string, error) {
-			found, err := s.lookUp(ctx, nil, r.user, permission)
+			found, err := s.lookUp(ctx, access.Freshness{}, r.user, permission)
 			if err != nil {
 				return "", err
 			}
@@ -158,7 +157,7 @@ func (s *session) directoryPage(ctx context.Context, r reader) (measure, error) 
 	children := s.children()
 	chosen := "/"
 	if !r.root {
-		found, err := s.lookUp(ctx, nil, r.user, "view")
+		found, err := s.lookUp(ctx, access.Freshness{}, r.user, "view")
 		if err != nil {
 			return measure{}, fmt.Errorf("choose a directory: %w", err)
 		}
@@ -202,28 +201,23 @@ func (s *session) paths() map[string]string {
 	return paths
 }
 
-func (s *session) lookUp(ctx context.Context, freshness *v1.ZedToken, caller, permission string) (map[lists.Kind][]string, error) {
+func user(id string) access.Subject {
+	return access.Subject{Type: "user", ID: id}
+}
+
+func (s *session) lookUp(ctx context.Context, freshness access.Freshness, caller, permission string) (map[lists.Kind][]string, error) {
 	found := map[lists.Kind][]string{}
 	for _, kind := range kinds {
-		found[kind] = []string{}
-		seen := map[string]bool{}
-		var after *v1.Cursor
-		for {
-			batch, err := s.authority.Lookup(ctx, freshness, access.User(caller), permission, string(kind), access.LookupPage{After: after})
-			if err != nil {
-				return nil, fmt.Errorf("%s on %s: %w", permission, kind, err)
-			}
-			for _, id := range batch.IDs {
-				if !seen[id] {
-					seen[id] = true
-					found[kind] = append(found[kind], id)
-				}
-			}
-			if batch.Next == nil {
-				break
-			}
-			after = batch.Next
+		ids, err := s.authority.Gather(ctx, freshness, access.Search{
+			Subject:      user(caller),
+			Action:       access.Action{Name: permission},
+			ResourceType: string(kind),
+			Limit:        s.authority.Limits().MaxSearch,
+		}, math.MaxInt)
+		if err != nil {
+			return nil, fmt.Errorf("%s on %s: %w", permission, kind, err)
 		}
+		found[kind] = ids
 	}
 	return found, nil
 }

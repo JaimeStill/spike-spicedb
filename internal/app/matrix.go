@@ -8,9 +8,7 @@ import (
 	"slices"
 	"text/tabwriter"
 
-	v1 "github.com/authzed/authzed-go/proto/authzed/api/v1"
-
-	"github.com/JaimeStill/spike-spicedb/internal/access"
+	access "github.com/JaimeStill/spike-spicedb/go-access"
 )
 
 var permissions = []struct {
@@ -22,33 +20,23 @@ var permissions = []struct {
 	{"manage", "m"},
 }
 
-type question struct {
-	user       string
-	permission string
-	objectID   string
-}
-
-func (r *report) matrix(ctx context.Context, freshness *v1.ZedToken) error {
+func (r *report) matrix(ctx context.Context, freshness access.Freshness) error {
 	users, paths := namedUsers(), slices.Sorted(maps.Keys(r.objects))
-	var items []*v1.CheckBulkPermissionsRequestItem
+	var evaluations []access.Evaluation
 	for _, path := range paths {
 		for _, u := range users {
 			for _, p := range permissions {
-				items = append(items, &v1.CheckBulkPermissionsRequestItem{
-					Resource:   r.objects[path],
-					Permission: p.name,
-					Subject:    access.User(u),
-				})
+				evaluations = append(evaluations, r.question(u, p.name, path))
 			}
 		}
 	}
-	answers, err := r.access.AllowedAmong(ctx, freshness, items)
+	answers, err := r.authority.Evaluations(ctx, freshness, evaluations)
 	if err != nil {
 		return fmt.Errorf("check every user's permissions: %w", err)
 	}
-	granted := make(map[question]bool, len(items))
-	for i, item := range items {
-		granted[question{item.Subject.Object.ObjectId, item.Permission, item.Resource.ObjectId}] = answers[i]
+	granted := make(map[access.Evaluation]bool, len(evaluations))
+	for i, e := range evaluations {
+		granted[e] = answers[i]
 	}
 
 	if _, err := fmt.Fprintln(r.out, "Each user's permissions, as SpiceDB answers them: v view, e edit, m manage"); err != nil {
@@ -60,7 +48,7 @@ func (r *report) matrix(ctx context.Context, freshness *v1.ZedToken) error {
 		cells := make([]string, len(users))
 		for i, u := range users {
 			for _, p := range permissions {
-				if granted[question{u, p.name, r.objects[path].ObjectId}] {
+				if granted[r.question(u, p.name, path)] {
 					cells[i] += p.letter
 				} else {
 					cells[i] += "-"
@@ -79,7 +67,7 @@ func namedUsers() []string {
 			named = append(named, c.user)
 		}
 	}
-	var subjects []*v1.SubjectReference
+	var subjects []access.Subject
 	for _, m := range memberships {
 		subjects = append(subjects, m.subject)
 	}
@@ -87,8 +75,8 @@ func namedUsers() []string {
 		subjects = append(subjects, g.subject)
 	}
 	for _, s := range subjects {
-		if s.Object.ObjectType == "user" {
-			named = append(named, s.Object.ObjectId)
+		if s.Type == "user" {
+			named = append(named, s.ID)
 		}
 	}
 	var users []string

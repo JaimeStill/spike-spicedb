@@ -4,7 +4,8 @@
 // to take an action on a resource, and the answer is a decision. It depends
 // on the standard library alone. A provider implements [Reader] and [Writer]
 // over its access engine in a sub-module that a consumer imports once, at
-// the composition root.
+// the composition root, and proves it with the conformance suite in package
+// accesstest.
 //
 // # Reads
 //
@@ -45,6 +46,6 @@
 //
 //   - [ErrNoEvaluations], [ErrLimit], [ErrTokenMismatch], [ErrInvalidToken],
 //     and [ErrOverCap] refuse a read.
-//   - [ErrNoUpdates], [ErrDuplicateRelationship], [ErrTooManyUpdates], and
-//     [ErrTooManyPreconditions] refuse a write.
+//   - [ErrNoUpdates], [ErrDuplicateRelationship], [ErrTooManyUpdates],
+//     [ErrTooManyPreconditions], and [ErrPreconditionFailed] refuse a write.
 package access

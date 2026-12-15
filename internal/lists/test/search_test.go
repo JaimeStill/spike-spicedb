@@ -9,9 +9,7 @@ import (
 	"slices"
 	"testing"
 
-	v1 "github.com/authzed/authzed-go/proto/authzed/api/v1"
-
-	"github.com/JaimeStill/spike-spicedb/internal/access"
+	access "github.com/JaimeStill/spike-spicedb/go-access"
 	"github.com/JaimeStill/spike-spicedb/internal/lists"
 )
 
@@ -67,30 +65,30 @@ type lookedUp struct {
 func asked(a *authority) []lookedUp {
 	got := make([]lookedUp, len(a.lookups))
 	for i, l := range a.lookups {
-		got[i] = lookedUp{l.permission, l.resourceType, l.page.Limit}
+		got[i] = lookedUp{l.search.Action.Name, l.search.ResourceType, l.search.Limit}
 	}
 	return got
 }
 
 func TestSearchLooksUpGrantedThenOwned(t *testing.T) {
-	token := &v1.ZedToken{Token: "written"}
+	written := access.AtLeast("written")
 	a := &authority{granted: map[string][]string{"directory": {"d1"}, "file": {"f1"}}, owned: []string{"d1"}}
 	s, _ := newService(t, a)
-	_, _ = s.Search(t.Context(), callerID, "x", lists.Page{}, lists.ListOptions{Freshness: token})
+	_, _ = s.Search(t.Context(), callerID, "x", lists.Page{}, lists.ListOptions{Freshness: written})
 	want := []lookedUp{
-		{"granted", "directory", access.LookupBatch},
-		{"granted", "file", access.LookupBatch},
-		{"owned", "directory", access.LookupBatch},
+		{"granted", "directory", searchLimit},
+		{"granted", "file", searchLimit},
+		{"owned", "directory", searchLimit},
 	}
 	if got := asked(a); !slices.Equal(got, want) {
 		t.Errorf("lookups %v, want %v", got, want)
 	}
 	for _, l := range a.lookups {
-		if l.freshness != token {
-			t.Errorf("the %s lookup carried %v, want %v", l.permission, l.freshness, token)
+		if l.freshness != written {
+			t.Errorf("the %s lookup carried %v, want %v", l.search.Action.Name, l.freshness, written)
 		}
-		if l.subject.Object.ObjectType != "user" || l.subject.Object.ObjectId != callerID || l.subject.OptionalRelation != "" {
-			t.Errorf("looked up for %v, want the user %s", l.subject, callerID)
+		if l.search.Subject != (access.Subject{Type: "user", ID: callerID}) {
+			t.Errorf("looked up for %v, want the user %s", l.search.Subject, callerID)
 		}
 	}
 }
@@ -106,6 +104,10 @@ func TestSearchCountsOwnedApartAgainstTheSameCap(t *testing.T) {
 		{"grants at the cap and owned one past it", 3, 2, 6, true, 3},
 		{"grants one past the cap", 3, 3, 0, true, 2},
 		{"no grants and owned one past the cap", 0, 0, 6, true, 3},
+		{"directories alone at the cap and owned at the cap", 5, 0, 5, false, 3},
+		{"directories at the cap with one file", 5, 1, 0, true, 2},
+		{"directories alone one below the cap and owned one below it", 4, 0, 4, false, 3},
+		{"directories alone one past the cap", 6, 0, 0, true, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := &authority{
@@ -127,12 +129,12 @@ func TestSearchCountsOwnedApartAgainstTheSameCap(t *testing.T) {
 			if len(a.lookups) != tc.lookups {
 				t.Fatalf("lookups %v, want %d", asked(a), tc.lookups)
 			}
-			if tc.lookups == 3 && a.lookups[2].permission != "owned" {
-				t.Errorf("the third lookup is %s, want owned", a.lookups[2].permission)
+			if tc.lookups == 3 && a.lookups[2].search.Action.Name != "owned" {
+				t.Errorf("the third lookup is %s, want owned", a.lookups[2].search.Action.Name)
 			}
 			for i, l := range a.lookups {
-				if l.page.Limit != access.LookupBatch {
-					t.Errorf("lookup %d: a limit of %d, want %d, whatever the count", i+1, l.page.Limit, access.LookupBatch)
+				if l.search.Limit != searchLimit {
+					t.Errorf("lookup %d: a limit of %d, want %d, whatever the count", i+1, l.search.Limit, searchLimit)
 				}
 			}
 		})
@@ -215,7 +217,7 @@ func TestASearchCursorContinuesOnlyItsCallerAndTerm(t *testing.T) {
 	db := sql.OpenDB(pages)
 	t.Cleanup(func() { _ = db.Close() })
 	a := &authority{granted: map[string][]string{}}
-	s, err := lists.New(db, a)
+	s, err := lists.New(db, access.New(a))
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}

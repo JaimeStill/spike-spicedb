@@ -7,10 +7,9 @@ import (
 	"strings"
 	"sync"
 
-	v1 "github.com/authzed/authzed-go/proto/authzed/api/v1"
 	"github.com/standards-lab/blobfs"
 
-	"github.com/JaimeStill/spike-spicedb/internal/access"
+	access "github.com/JaimeStill/spike-spicedb/go-access"
 	"github.com/JaimeStill/spike-spicedb/internal/tree"
 )
 
@@ -21,23 +20,40 @@ type LoadOptions struct {
 	Workers int
 }
 
+// Importer is the access engine's bulk import, which go-access's Writer
+// leaves out: it writes any number of relationships, each named once, and
+// repeating it converges. A composition root adapts its provider's native
+// import to it.
+type Importer interface {
+	Import(ctx context.Context, relationships []access.Relationship) (Imported, error)
+}
+
+// Imported is the outcome of an Importer's import: a token at least as fresh
+// as every relationship it wrote, which access.AtLeast takes, and whether
+// they were touched, because the engine already held one of them, rather
+// than imported.
+type Imported struct {
+	Token   string
+	Touched bool
+}
+
 // Loaded is what a Load wrote: the id of every directory by path, the root
-// included, and how SpiceDB took the relationships.
+// included, and how the access engine took the relationships.
 type Loaded struct {
 	Directories map[string]string
-	access.Imported
+	Imported
 }
 
 // Load writes the Dataset: the directories, level by level, then the
 // restrictions and the files to records, then every relationship to
-// authority in one import. A restricted directory gets parent alone, every
+// relationships in one import. A restricted directory gets parent alone, every
 // other directory and every file its parent's links.
-func (d Dataset) Load(ctx context.Context, records *tree.Service, authority *access.Service, opts LoadOptions) (Loaded, error) {
+func (d Dataset) Load(ctx context.Context, records *tree.Service, relationships Importer, opts LoadOptions) (Loaded, error) {
 	if records == nil {
 		panic("dataset: Dataset.Load requires a tree.Service")
 	}
-	if authority == nil {
-		panic("dataset: Dataset.Load requires an access.Service")
+	if relationships == nil {
+		panic("dataset: Dataset.Load requires an Importer")
 	}
 	workers := opts.Workers
 	if workers < 1 {
@@ -66,7 +82,7 @@ func (d Dataset) Load(ctx context.Context, records *tree.Service, authority *acc
 	if err != nil {
 		return Loaded{}, fmt.Errorf("dataset: %w", err)
 	}
-	imported, err := authority.Import(ctx, d.relationships(ids))
+	imported, err := relationships.Import(ctx, d.relationships(ids))
 	if err != nil {
 		return Loaded{}, fmt.Errorf("dataset: %w", err)
 	}
@@ -106,44 +122,51 @@ func (d Dataset) loadDirectories(ctx context.Context, records *tree.Service, wor
 	return ids, nil
 }
 
-func (d Dataset) relationships(ids map[string]string) []*v1.Relationship {
-	objects := make(map[string]*v1.ObjectReference, len(ids)+len(d.Files))
+func (d Dataset) relationships(ids map[string]string) []access.Relationship {
+	items := make(map[string]access.Resource, len(ids)+len(d.Files))
 	for p, id := range ids {
-		objects[p] = access.Object("directory", id)
+		items[p] = access.Resource{Type: "directory", ID: id}
 	}
-	var rs []*v1.Relationship
+	var rs []access.Relationship
+	relate := func(resource access.Resource, relation string, subject access.Subject) {
+		rs = append(rs, access.Relationship{Resource: resource, Relation: relation, Subject: subject})
+	}
 	for _, dir := range d.Directories {
-		directory, parent := objects[dir.Path], access.Itself(objects[path.Dir(dir.Path)])
-		rs = append(rs, access.Relate(directory, "parent", parent))
+		directory, parent := items[dir.Path], itself(items[path.Dir(dir.Path)])
+		relate(directory, "parent", parent)
 		if !dir.Restricted {
-			rs = append(rs, access.Relate(directory, "access_parent", parent))
+			relate(directory, "access_parent", parent)
 		}
 	}
 	for _, f := range d.Files {
-		file := access.Object("file", f.ID)
-		objects[f.Path] = file
-		rs = append(rs, access.Relate(file, "parent", access.Itself(objects[path.Dir(f.Path)])))
+		file := access.Resource{Type: "file", ID: f.ID}
+		items[f.Path] = file
+		relate(file, "parent", itself(items[path.Dir(f.Path)]))
 	}
 	for _, g := range d.Groups {
-		group := access.Object("group", g.ID)
+		group := access.Resource{Type: "group", ID: g.ID}
 		for _, u := range g.Users {
-			rs = append(rs, access.Relate(group, "member", access.User(u)))
+			relate(group, "member", Subject{User: u}.reference())
 		}
 		for _, inner := range g.Groups {
-			rs = append(rs, access.Relate(group, "member", access.Members(inner)))
+			relate(group, "member", Subject{Group: inner}.reference())
 		}
 	}
 	for _, grant := range d.Grants {
-		rs = append(rs, access.Relate(objects[grant.Path], grant.Relation, grant.Subject.reference()))
+		relate(items[grant.Path], grant.Relation, grant.Subject.reference())
 	}
 	return rs
 }
 
-func (s Subject) reference() *v1.SubjectReference {
+func itself(r access.Resource) access.Subject {
+	return access.Subject{Type: r.Type, ID: r.ID}
+}
+
+func (s Subject) reference() access.Subject {
 	if s.Group != "" {
-		return access.Members(s.Group)
+		return access.Subject{Type: "group", ID: s.Group, Relation: "member"}
 	}
-	return access.User(s.User)
+	return access.Subject{Type: "user", ID: s.User}
 }
 
 func each(ctx context.Context, workers, n int, do func(context.Context, int) error) error {

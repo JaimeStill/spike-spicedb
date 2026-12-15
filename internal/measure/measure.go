@@ -12,10 +12,12 @@ import (
 
 	"github.com/standards-lab/blobfs"
 
-	"github.com/JaimeStill/spike-spicedb/internal/access"
+	access "github.com/JaimeStill/spike-spicedb/go-access"
+	"github.com/JaimeStill/spike-spicedb/go-access/spicedb"
 	"github.com/JaimeStill/spike-spicedb/internal/dataset"
 	"github.com/JaimeStill/spike-spicedb/internal/lists"
 	"github.com/JaimeStill/spike-spicedb/internal/tree"
+	"github.com/JaimeStill/spike-spicedb/schema"
 )
 
 // Seed is the seed of the measured dataset, generated with dataset's
@@ -51,11 +53,15 @@ func run(ctx context.Context, stdout, progress io.Writer) (passed bool, err erro
 		return false, fmt.Errorf("open the tree: %w", err)
 	}
 	defer func() { err = errors.Join(err, records.Close()) }()
-	authority, err := access.New(ctx, cfg.spicedbEndpoint, cfg.spicedbKey)
+	provider, err := spicedb.New(cfg.spicedbEndpoint, cfg.spicedbKey)
 	if err != nil {
 		return false, fmt.Errorf("open the access authority: %w", err)
 	}
-	defer func() { err = errors.Join(err, authority.Close()) }()
+	defer func() { err = errors.Join(err, provider.Close()) }()
+	if err := provider.WriteSchema(ctx, schema.Text); err != nil {
+		return false, err
+	}
+	authority := access.New(provider)
 	lister, err := lists.New(records.DB(), authority)
 	if err != nil {
 		return false, err
@@ -72,7 +78,7 @@ func run(ctx context.Context, stdout, progress io.Writer) (passed bool, err erro
 		return false, err
 	}
 	started := time.Now()
-	loaded, err := d.Load(ctx, records, authority, dataset.LoadOptions{})
+	loaded, err := d.Load(ctx, records, importer{provider}, dataset.LoadOptions{})
 	if err != nil {
 		return false, fmt.Errorf("load the dataset: %w", err)
 	}
@@ -114,19 +120,32 @@ func run(ctx context.Context, stdout, progress io.Writer) (passed bool, err erro
 	return v.holds(), nil
 }
 
+type importer struct {
+	client *spicedb.Client
+}
+
+func (i importer) Import(ctx context.Context, relationships []access.Relationship) (dataset.Imported, error) {
+	imported, err := i.client.Import(ctx, relationships)
+	return dataset.Imported(imported), err
+}
+
 func environment(out io.Writer) error {
 	_, err := fmt.Fprintf(out, "Environment: %d CPUs, %s\n", runtime.NumCPU(), time.Now().Format(time.DateOnly))
 	return err
 }
 
-func current(ctx context.Context, authority *access.Service, rootReader string) error {
+func current(ctx context.Context, authority *access.Authority, rootReader string) error {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	poll := time.NewTicker(100 * time.Millisecond)
 	defer poll.Stop()
-	root := access.Object("directory", blobfs.RootID)
+	view := access.Evaluation{
+		Subject:  user(rootReader),
+		Action:   access.Action{Name: "view"},
+		Resource: access.Resource{Type: "directory", ID: blobfs.RootID},
+	}
 	for {
-		seen, err := authority.Allowed(ctx, nil, access.User(rootReader), "view", root)
+		seen, err := authority.Evaluate(ctx, access.Freshness{}, view)
 		if err != nil {
 			return fmt.Errorf("wait for minimize_latency to see the load: %w", err)
 		}

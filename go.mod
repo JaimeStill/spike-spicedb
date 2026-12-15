@@ -3,6 +3,8 @@ module github.com/JaimeStill/spike-spicedb
 go 1.27
 
 require (
+	github.com/JaimeStill/spike-spicedb/go-access v0.0.0
+	github.com/JaimeStill/spike-spicedb/go-access/spicedb v0.0.0
 	github.com/authzed/authzed-go v1.11.0
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/standards-lab/blobfs v0.9.0
@@ -30,3 +32,7 @@ require (
 	google.golang.org/genproto/googleapis/api v0.0.0-20260921155816-b14227669459 // indirect
 	google.golang.org/protobuf v1.36.12 // indirect
 )
+
+replace github.com/JaimeStill/spike-spicedb/go-access => ./go-access
+
+replace github.com/JaimeStill/spike-spicedb/go-access/spicedb => ./go-access/spicedb

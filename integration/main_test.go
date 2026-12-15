@@ -18,15 +18,17 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 
-	"github.com/JaimeStill/spike-spicedb/internal/access"
+	access "github.com/JaimeStill/spike-spicedb/go-access"
+	"github.com/JaimeStill/spike-spicedb/go-access/spicedb"
+	"github.com/JaimeStill/spike-spicedb/internal/dataset"
 	"github.com/JaimeStill/spike-spicedb/internal/tree"
 	"github.com/JaimeStill/spike-spicedb/schema"
 )
 
 var (
-	client    *authzed.Client
-	authority *access.Service
-	records   *tree.Service
+	client   *authzed.Client
+	provider *spicedb.Client
+	records  *tree.Service
 )
 
 func TestMain(m *testing.M) {
@@ -47,13 +49,19 @@ func open(ctx context.Context) error {
 	if dsn == "" {
 		return errors.New("DATABASE_DSN is unset; run the suite with `mise run test:integration`")
 	}
-	c, err := connect(ctx)
-	if err != nil {
+	endpoint, key := os.Getenv("SPICEDB_ENDPOINT"), os.Getenv("SPICEDB_KEY")
+	if endpoint == "" || key == "" {
+		return errors.New("SPICEDB_ENDPOINT and SPICEDB_KEY are unset; run the suite with `mise run test:integration`")
+	}
+	var err error
+	if provider, err = spicedb.New(endpoint, key); err != nil {
 		return err
 	}
-	client = c
-	if authority, err = access.New(ctx, os.Getenv("SPICEDB_ENDPOINT"), os.Getenv("SPICEDB_KEY")); err != nil {
-		return errors.Join(fmt.Errorf("open the access authority: %w", err), closeAll())
+	if err := provider.WriteSchema(ctx, schema.Text); err != nil {
+		return errors.Join(err, closeAll())
+	}
+	if client, err = connect(endpoint, key); err != nil {
+		return errors.Join(fmt.Errorf("open the direct client: %w", err), closeAll())
 	}
 	if records, err = tree.New(ctx, dsn); err != nil {
 		return errors.Join(fmt.Errorf("open the tree: %w", err), closeAll())
@@ -66,31 +74,20 @@ func closeAll() error {
 	if records != nil {
 		errs = append(errs, records.Close())
 	}
-	if authority != nil {
-		errs = append(errs, authority.Close())
-	}
 	if client != nil {
 		errs = append(errs, client.Close())
+	}
+	if provider != nil {
+		errs = append(errs, provider.Close())
 	}
 	return errors.Join(errs...)
 }
 
-func connect(ctx context.Context) (*authzed.Client, error) {
-	endpoint, key := os.Getenv("SPICEDB_ENDPOINT"), os.Getenv("SPICEDB_KEY")
-	if endpoint == "" || key == "" {
-		return nil, errors.New("SPICEDB_ENDPOINT and SPICEDB_KEY are unset; run the suite with `mise run test:integration`")
-	}
-	c, err := authzed.NewClient(endpoint,
+func connect(endpoint, key string) (*authzed.Client, error) {
+	return authzed.NewClient(endpoint,
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
 		grpc.WithPerRPCCredentials(presharedKey(key)),
 	)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := c.WriteSchema(ctx, &v1.WriteSchemaRequest{Schema: schema.Text}); err != nil {
-		return nil, errors.Join(fmt.Errorf("write the schema: %w", err), c.Close())
-	}
-	return c, nil
 }
 
 type presharedKey string
@@ -100,6 +97,23 @@ func (k presharedKey) GetRequestMetadata(context.Context, ...string) (map[string
 }
 
 func (presharedKey) RequireTransportSecurity() bool { return false }
+
+type importer struct {
+	client *spicedb.Client
+}
+
+func (i importer) Import(ctx context.Context, relationships []access.Relationship) (dataset.Imported, error) {
+	imported, err := i.client.Import(ctx, relationships)
+	return dataset.Imported(imported), err
+}
+
+func zedToken(token string) *v1.ZedToken {
+	return &v1.ZedToken{Token: token}
+}
+
+func atLeast(token *v1.ZedToken) access.Freshness {
+	return access.AtLeast(token.Token)
+}
 
 func newID() string {
 	return uuid.New().String()

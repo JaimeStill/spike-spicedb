@@ -28,7 +28,8 @@ development-only header names the caller, and the spike writes its own users and
 Each item's result gets its own page under `docs/`, linked here when it lands.
 [SpiceDB: limits and setup findings](../docs/spicedb-setup.md) is background for them and answers
 none: it covers missed writes (item 3) and the delay after a revoke (item 4).
-[The libraries as designed](../docs/libraries.md) records the design that items 3 to 6 test.
+[The libraries as designed](../docs/libraries.md) records the design that items 3 to 6 test, and its
+open gaps.
 
 1. The schema answers every scenario correctly, nested groups and restricted directories included:
    [the access model as tested](../docs/ontology.md).
@@ -38,7 +39,9 @@ none: it covers missed writes (item 3) and the delay after a revoke (item 4).
 4. A revoke applies the next time an item is opened, and the delay in lists is measured.
 5. The service depends on `go-access` alone; only its composition root imports the SpiceDB provider.
 6. The API rules in [the access model](access-model.md#the-api-rules) hold, in code or by a
-   conformance test.
+   conformance test. The service isn't built, so this is open.
+   [The conformance suite](../docs/libraries.md#the-conformance-suite) proves that the SpiceDB
+   provider holds rules 2, 4, and 6, and part of rule 3.
 7. The cost of running one SpiceDB instance per system of record is known.
 
 ## The answer
@@ -53,9 +56,12 @@ none: it covers missed writes (item 3) and the delay after a revoke (item 4).
   operation, and [the access model as tested](../docs/ontology.md)
 - **lists** (built): exact pages and totals from the caller's grants and the tree in SQL, in
   [package lists](../internal/lists/doc.go), and [the lists at 100,000 items](../docs/lists.md)
-- **go-access** (planned): the interface, its conformance suite, and the `spicedb` and `postgres`
-  sub-modules, each a nested module, as [the libraries as designed](../docs/libraries.md) records;
-  the base module's [interfaces](../go-access/doc.go) are built
+- **go-access** (built): the [interface](../go-access/doc.go) and its
+  [conformance suite](../go-access/accesstest/doc.go)
+- **go-access/spicedb** (built): the [SpiceDB provider](../go-access/spicedb/doc.go), which passes
+  the suite and which the spike's code runs on
+- **go-access/postgres** (planned): the reliable writes and the list filter, as
+  [the libraries as designed](../docs/libraries.md) records
 - **service** (planned): the small service over directories and files, built on those libraries
 - **proof** (planned): the independent evaluator, the 1M-item run, failures, delay, and operating
   cost

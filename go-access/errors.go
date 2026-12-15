@@ -3,9 +3,10 @@ package access
 import "errors"
 
 // Each sentinel names one read an [Authority], or one write a
-// [Relationships], refuses before any provider call, except [ErrOverCap],
-// which [Authority.Gather] returns once its pages pass its cap. A refusal is
-// its sentinel or wraps it with the detail, so errors.Is matches it.
+// [Relationships], refuses before any provider call, except two:
+// [ErrOverCap], which [Authority.Gather] returns once its pages pass its cap,
+// and [ErrPreconditionFailed], which a [Writer] returns. A refusal is its
+// sentinel or wraps it with the detail, so errors.Is matches it.
 var (
 	// ErrNoEvaluations refuses an Evaluations call with no evaluations.
 	ErrNoEvaluations = errors.New("access: no evaluations")
@@ -40,4 +41,8 @@ var (
 	// ErrTooManyPreconditions refuses a write with more preconditions than
 	// the provider's Limits.MaxPreconditions.
 	ErrTooManyPreconditions = errors.New("access: too many preconditions")
+
+	// ErrPreconditionFailed refuses a write one of whose preconditions does
+	// not hold; nothing of the write applied. No other failure matches it.
+	ErrPreconditionFailed = errors.New("access: precondition failed")
 )

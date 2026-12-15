@@ -4,10 +4,9 @@ import (
 	"context"
 	"fmt"
 
-	v1 "github.com/authzed/authzed-go/proto/authzed/api/v1"
 	"github.com/standards-lab/blobfs"
 
-	"github.com/JaimeStill/spike-spicedb/internal/access"
+	access "github.com/JaimeStill/spike-spicedb/go-access"
 )
 
 // Tree is the record of the tree in PostgreSQL that a change reads and
@@ -18,72 +17,76 @@ type Tree interface {
 	Unrestrict(ctx context.Context, directoryID string) error
 }
 
-// Authority is the access authority a change writes.
-type Authority interface {
-	Touch(ctx context.Context, relationships []*v1.Relationship) (*v1.ZedToken, error)
-	Delete(ctx context.Context, relationships []*v1.Relationship) (*v1.ZedToken, error)
-}
-
-// Service runs the changes over a Tree and an Authority.
+// Service runs the changes over a Tree and the access authority's
+// relationships.
 type Service struct {
-	tree      Tree
-	authority Authority
+	tree          Tree
+	relationships *access.Relationships
 }
 
-// New returns the Service over tree and authority, and panics when either is
-// nil.
-func New(tree Tree, authority Authority) *Service {
+// New returns the Service over tree and relationships, and panics when
+// either is nil.
+func New(tree Tree, relationships *access.Relationships) *Service {
 	if tree == nil {
 		panic("changes: New requires a Tree")
 	}
-	if authority == nil {
-		panic("changes: New requires an Authority")
+	if relationships == nil {
+		panic("changes: New requires a Relationships")
 	}
-	return &Service{tree: tree, authority: authority}
+	return &Service{tree: tree, relationships: relationships}
 }
 
 // Restrict restricts the directory with id, so it uses its own grants alone,
-// and returns the token of its SpiceDB write.
-func (s *Service) Restrict(ctx context.Context, id string) (*v1.ZedToken, error) {
+// and returns the token of its relationship write, which access.AtLeast takes.
+func (s *Service) Restrict(ctx context.Context, id string) (string, error) {
 	link, err := s.accessParent(ctx, id)
 	if err != nil {
-		return nil, fmt.Errorf("changes: restrict %s: %w", id, err)
+		return "", fmt.Errorf("changes: restrict %s: %w", id, err)
 	}
-	token, err := s.authority.Delete(ctx, []*v1.Relationship{link})
+	token, err := s.write(ctx, access.Delete, link)
 	if err != nil {
-		return nil, fmt.Errorf("changes: restrict %s: remove access_parent: %w", id, err)
+		return "", fmt.Errorf("changes: restrict %s: remove access_parent: %w", id, err)
 	}
 	if err := s.tree.Restrict(ctx, id); err != nil {
-		return nil, fmt.Errorf("changes: restrict %s: %w", id, err)
+		return "", fmt.Errorf("changes: restrict %s: %w", id, err)
 	}
 	return token, nil
 }
 
 // Unrestrict lets the directory with id inherit again, and returns the token
-// of its SpiceDB write.
-func (s *Service) Unrestrict(ctx context.Context, id string) (*v1.ZedToken, error) {
+// of its relationship write, which access.AtLeast takes.
+func (s *Service) Unrestrict(ctx context.Context, id string) (string, error) {
 	link, err := s.accessParent(ctx, id)
 	if err != nil {
-		return nil, fmt.Errorf("changes: unrestrict %s: %w", id, err)
+		return "", fmt.Errorf("changes: unrestrict %s: %w", id, err)
 	}
 	if err := s.tree.Unrestrict(ctx, id); err != nil {
-		return nil, fmt.Errorf("changes: unrestrict %s: %w", id, err)
+		return "", fmt.Errorf("changes: unrestrict %s: %w", id, err)
 	}
-	token, err := s.authority.Touch(ctx, []*v1.Relationship{link})
+	token, err := s.write(ctx, access.Touch, link)
 	if err != nil {
-		return nil, fmt.Errorf("changes: unrestrict %s: add access_parent: %w", id, err)
+		return "", fmt.Errorf("changes: unrestrict %s: add access_parent: %w", id, err)
 	}
 	return token, nil
 }
 
-func (s *Service) accessParent(ctx context.Context, id string) (*v1.Relationship, error) {
+func (s *Service) write(ctx context.Context, operation access.Operation, relationship access.Relationship) (string, error) {
+	return s.relationships.Write(ctx, access.Write{
+		Updates: []access.Update{{Operation: operation, Relationship: relationship}},
+	})
+}
+
+func (s *Service) accessParent(ctx context.Context, id string) (access.Relationship, error) {
 	directory, err := s.tree.Directory(ctx, id)
 	if err != nil {
-		return nil, err
+		return access.Relationship{}, err
 	}
 	if directory.ParentID == nil {
-		return nil, ErrRoot
+		return access.Relationship{}, ErrRoot
 	}
-	return access.Relate(access.Object("directory", id), "access_parent",
-		access.Itself(access.Object("directory", *directory.ParentID))), nil
+	return access.Relationship{
+		Resource: access.Resource{Type: "directory", ID: id},
+		Relation: "access_parent",
+		Subject:  access.Subject{Type: "directory", ID: *directory.ParentID},
+	}, nil
 }

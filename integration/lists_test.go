@@ -16,31 +16,31 @@ import (
 	v1 "github.com/authzed/authzed-go/proto/authzed/api/v1"
 	"github.com/standards-lab/blobfs"
 
-	"github.com/JaimeStill/spike-spicedb/internal/access"
+	access "github.com/JaimeStill/spike-spicedb/go-access"
 	"github.com/JaimeStill/spike-spicedb/internal/dataset"
 	"github.com/JaimeStill/spike-spicedb/internal/lists"
 )
 
 const listPageSize = 3
 
-type countedAuthority struct {
-	*access.Service
+type countedReader struct {
+	access.Reader
 	checks, bulks, lookups atomic.Int64
 }
 
-func (a *countedAuthority) Allowed(ctx context.Context, freshness *v1.ZedToken, subject *v1.SubjectReference, permission string, resource *v1.ObjectReference) (bool, error) {
-	a.checks.Add(1)
-	return a.Service.Allowed(ctx, freshness, subject, permission, resource)
+func (r *countedReader) Evaluate(ctx context.Context, freshness access.Freshness, evaluation access.Evaluation) (bool, error) {
+	r.checks.Add(1)
+	return r.Reader.Evaluate(ctx, freshness, evaluation)
 }
 
-func (a *countedAuthority) AllowedAmong(ctx context.Context, freshness *v1.ZedToken, items []*v1.CheckBulkPermissionsRequestItem) ([]bool, error) {
-	a.bulks.Add(1)
-	return a.Service.AllowedAmong(ctx, freshness, items)
+func (r *countedReader) Evaluations(ctx context.Context, freshness access.Freshness, evaluations []access.Evaluation) ([]bool, error) {
+	r.bulks.Add(1)
+	return r.Reader.Evaluations(ctx, freshness, evaluations)
 }
 
-func (a *countedAuthority) Lookup(ctx context.Context, freshness *v1.ZedToken, subject *v1.SubjectReference, permission, resourceType string, page access.LookupPage) (access.Found, error) {
-	a.lookups.Add(1)
-	return a.Service.Lookup(ctx, freshness, subject, permission, resourceType, page)
+func (r *countedReader) Search(ctx context.Context, freshness access.Freshness, search access.Search) (access.Page, error) {
+	r.lookups.Add(1)
+	return r.Reader.Search(ctx, freshness, search)
 }
 
 type child struct {
@@ -143,7 +143,7 @@ type walked struct {
 	next    lists.Cursor
 }
 
-func walk(t *testing.T, lister *lists.Service, counted *countedAuthority, tr listedTree, caller, directoryID string, opts lists.ListOptions, want int) walked {
+func walk(t *testing.T, lister *lists.Service, counted *countedReader, tr listedTree, caller, directoryID string, opts lists.ListOptions, want int) walked {
 	t.Helper()
 	var w walked
 	page := lists.Page{Size: listPageSize}
@@ -197,8 +197,8 @@ func restrictedBelowTheRoot(t *testing.T, d dataset.Dataset) string {
 
 func TestDirectoryPagesAreExact(t *testing.T) {
 	d, loaded := loadSuite(t)
-	counted := &countedAuthority{Service: authority}
-	service, err := lists.New(records.DB(), counted)
+	counted := &countedReader{Reader: provider}
+	service, err := lists.New(records.DB(), access.New(counted))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,7 +213,7 @@ func TestDirectoryPagesAreExact(t *testing.T) {
 	token := write(t,
 		relate(directory(blobfs.RootID), "owner", user(rootOwner.user)),
 		relate(directory(loaded.Directories[above]), "owner", user(owner.user)))
-	opts := lists.ListOptions{Freshness: token}
+	opts := lists.ListOptions{Freshness: atLeast(token)}
 
 	listers := []lister{{d.RootReader.Name, d.RootReader.User}, rootOwner, owner}
 	for _, r := range d.Readers {

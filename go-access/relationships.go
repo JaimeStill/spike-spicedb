@@ -32,7 +32,9 @@ func (r *Relationships) Limits() Limits {
 // [ErrNoUpdates]; more than Limits.MaxUpdates updates with
 // [ErrTooManyUpdates]; more than Limits.MaxPreconditions preconditions with
 // [ErrTooManyPreconditions]; and a relationship named by more than one
-// update, whatever their operations, with [ErrDuplicateRelationship].
+// update, whatever their operations, with [ErrDuplicateRelationship]. A
+// write whose precondition does not hold applies nothing and is refused with
+// [ErrPreconditionFailed].
 func (r *Relationships) Write(ctx context.Context, write Write) (string, error) {
 	if len(write.Updates) == 0 {
 		return "", ErrNoUpdates

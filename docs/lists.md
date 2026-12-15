@@ -6,7 +6,8 @@ one 100,000-item tree. Each entry is marked:
 - **Documented**: SpiceDB's documentation or source says so, at the link.
 - **Observed**: a named test of the [integration suite](../integration), which
   `mise run test:integration` runs, or the [measure program](../cmd/measure), which
-  `mise run measure` runs. Both run against SpiceDB v1.58.0 on PostgreSQL 19.0.
+  `mise run measure` runs. Both run against SpiceDB v1.58.0 on PostgreSQL 19.0. An entry
+  says so when its test runs against a stub instead, under `mise run check`.
 
 ## The verdict
 
@@ -51,18 +52,29 @@ never stops it.
 
 ## How the lists are computed
 
-Each list asks SpiceDB about the caller, then reads the tree in PostgreSQL with the answers bound as
-arguments; nothing copies a relationship ([package lists](../internal/lists/doc.go)).
+Each list asks SpiceDB about the caller through `go-access`, then reads the tree in PostgreSQL with
+the answers bound as arguments; nothing copies a relationship
+([package lists](../internal/lists/doc.go)).
 
 - **A directory page:** one check of `open` on the directory and one bulk check of `open` and
   `manage` on its restricted children ([`DirectoryPage`](../internal/lists/service.go)).
   **Documented:** SpiceDB v1.58.0 refuses a bulk check of more than 10,000 items
   ([`maxBulkCheckCount`](https://github.com/authzed/spicedb/blob/v1.58.0/internal/services/v1/bulkcheck.go#L46)),
-  so a directory with more than 5,000 restricted children can't be listed until the check is split.
+  so past 5,000 restricted children the SpiceDB provider splits the check into batches that read at
+  one revision ([Bulk checks](libraries.md#bulk-checks)). **Observed:** a directory with 5,100
+  restricted children lists whole for an owner above it, who sees some by name only, and for a
+  viewer above it, from whom those are hidden (`TestADirectoryPastOneBulkCheckListsWhole`).
 - **Shared with me:** the `granted` lookup on directories and files
   ([`SharedWithMe`](../internal/lists/service.go)).
 - **Search:** the `granted` and `owned` lookups, expanded down the tree in SQL
   ([`Search`](../internal/lists/service.go)).
+
+[`Authority.Gather`](../go-access/gather.go) follows each lookup to its end, in pages of the most
+one lookup returns, 1,000 for SpiceDB. A list refuses a caller past its cap of grants, 10,000 by
+default. Granted directories and files count together against it, and search counts owned
+directories apart. A caller at the cap lists whole, even when directories alone fill it.
+**Observed:** `TestSharedWithMeRefusesPastTheCap` and `TestSearchCountsOwnedApartAgainstTheSameCap`
+check each side of the cap against a stub.
 
 ## The run
 

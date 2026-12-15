@@ -11,15 +11,14 @@ import (
 	"strings"
 	"testing"
 
-	v1 "github.com/authzed/authzed-go/proto/authzed/api/v1"
-
-	"github.com/JaimeStill/spike-spicedb/internal/access"
+	access "github.com/JaimeStill/spike-spicedb/go-access"
 	"github.com/JaimeStill/spike-spicedb/internal/lists"
 )
 
 const (
 	callerID    = "01a2b3c4-0000-4000-8000-000000000001"
 	directoryID = "01a2b3c4-0000-4000-8000-0000000000d1"
+	searchLimit = 1_000
 )
 
 var errUnreachable = errors.New("the database is unreachable")
@@ -46,18 +45,13 @@ func (s *session) PrepareContext(context.Context, string) (*sql.Stmt, error) {
 }
 
 type check struct {
-	freshness  *v1.ZedToken
-	subject    *v1.SubjectReference
-	permission string
-	resource   *v1.ObjectReference
+	freshness  access.Freshness
+	evaluation access.Evaluation
 }
 
 type lookup struct {
-	freshness    *v1.ZedToken
-	subject      *v1.SubjectReference
-	permission   string
-	resourceType string
-	page         access.LookupPage
+	freshness access.Freshness
+	search    access.Search
 }
 
 type authority struct {
@@ -70,45 +64,49 @@ type authority struct {
 	lookups []lookup
 }
 
-func (a *authority) Allowed(_ context.Context, freshness *v1.ZedToken, subject *v1.SubjectReference, permission string, resource *v1.ObjectReference) (bool, error) {
-	a.checks = append(a.checks, check{freshness, subject, permission, resource})
+func (a *authority) Limits() access.Limits {
+	return access.Limits{MaxSearch: searchLimit}
+}
+
+func (a *authority) Evaluate(_ context.Context, freshness access.Freshness, evaluation access.Evaluation) (bool, error) {
+	a.checks = append(a.checks, check{freshness, evaluation})
 	return a.open, a.err
 }
 
-func (a *authority) AllowedAmong(_ context.Context, _ *v1.ZedToken, items []*v1.CheckBulkPermissionsRequestItem) ([]bool, error) {
+func (a *authority) Evaluations(_ context.Context, _ access.Freshness, evaluations []access.Evaluation) ([]bool, error) {
 	a.bulk++
-	return make([]bool, len(items)), nil
+	return make([]bool, len(evaluations)), nil
 }
 
-func (a *authority) Lookup(_ context.Context, freshness *v1.ZedToken, subject *v1.SubjectReference, permission, resourceType string, page access.LookupPage) (access.Found, error) {
-	a.lookups = append(a.lookups, lookup{freshness, subject, permission, resourceType, page})
+func (a *authority) Search(_ context.Context, freshness access.Freshness, search access.Search) (access.Page, error) {
+	a.lookups = append(a.lookups, lookup{freshness, search})
 	if a.err != nil {
-		return access.Found{}, a.err
+		return access.Page{}, a.err
 	}
 	start := 0
-	if page.After != nil {
-		at, limit, _ := strings.Cut(page.After.Token, "@")
-		if limit != strconv.Itoa(page.Limit) {
-			return access.Found{}, fmt.Errorf("a cursor issued at a limit of %s, continued at %d", limit, page.Limit)
+	if search.Token != "" {
+		at, limit, _ := strings.Cut(search.Token, "@")
+		if limit != strconv.Itoa(search.Limit) {
+			return access.Page{}, fmt.Errorf("a cursor issued at a limit of %s, continued at %d", limit, search.Limit)
 		}
 		start, _ = strconv.Atoi(at)
 	}
-	all := a.granted[resourceType]
-	if permission == "owned" {
+	all := a.granted[search.ResourceType]
+	if search.Action.Name == "owned" {
 		all = a.owned
 	}
-	end := min(start+page.Limit, len(all))
-	found := access.Found{IDs: all[start:end]}
-	if end-start == page.Limit {
-		found.Next = &v1.Cursor{Token: fmt.Sprintf("%d@%d", end, page.Limit)}
+	end := min(start+search.Limit, len(all))
+	page := access.Page{IDs: all[start:end]}
+	if end-start == search.Limit {
+		page.Token = fmt.Sprintf("%d@%d", end, search.Limit)
 	}
-	return found, nil
+	return page, nil
 }
 
 func newService(t *testing.T, a *authority) (*lists.Service, *session) {
 	t.Helper()
 	db := &session{}
-	s, err := lists.New(db, a)
+	s, err := lists.New(db, access.New(a))
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -125,12 +123,12 @@ func TestARefusedDirectoryIsNotFound(t *testing.T) {
 	if len(a.checks) != 1 || a.bulk != 0 {
 		t.Fatalf("%d checks and %d bulk checks, want 1 and 0", len(a.checks), a.bulk)
 	}
-	c := a.checks[0]
-	if c.permission != "open" || c.resource.ObjectType != "directory" || c.resource.ObjectId != directoryID {
-		t.Errorf("checked %s on %s:%s, want open on directory:%s", c.permission, c.resource.ObjectType, c.resource.ObjectId, directoryID)
+	e := a.checks[0].evaluation
+	if e.Action.Name != "open" || e.Resource.Type != "directory" || e.Resource.ID != directoryID {
+		t.Errorf("checked %s on %s:%s, want open on directory:%s", e.Action.Name, e.Resource.Type, e.Resource.ID, directoryID)
 	}
-	if c.subject.Object.ObjectType != "user" || c.subject.Object.ObjectId != callerID || c.subject.OptionalRelation != "" {
-		t.Errorf("checked for %v, want the user %s", c.subject, callerID)
+	if e.Subject != (access.Subject{Type: "user", ID: callerID}) {
+		t.Errorf("checked for %v, want the user %s", e.Subject, callerID)
 	}
 	if db.calls != 0 {
 		t.Errorf("a refused page ran %d statements, want none", db.calls)
@@ -149,18 +147,18 @@ func TestAFailedCheckIsNoRefusal(t *testing.T) {
 func TestTheZeroOptionsMinimizeLatency(t *testing.T) {
 	a := &authority{}
 	s, _ := newService(t, a)
-	token := &v1.ZedToken{Token: "written"}
-	for _, opts := range []lists.ListOptions{{}, {Freshness: token}} {
+	written := access.AtLeast("written")
+	for _, opts := range []lists.ListOptions{{}, {Freshness: written}} {
 		_, _ = s.DirectoryPage(t.Context(), callerID, directoryID, lists.Page{}, opts)
 	}
 	if len(a.checks) != 2 {
 		t.Fatalf("%d checks, want 2", len(a.checks))
 	}
-	if a.checks[0].freshness != nil {
-		t.Errorf("the zero options carried the token %v, want none", a.checks[0].freshness)
+	if a.checks[0].freshness != (access.Freshness{}) {
+		t.Errorf("the zero options carried %v, want access.Fastest", a.checks[0].freshness)
 	}
-	if a.checks[1].freshness != token {
-		t.Errorf("the options' token arrived as %v, want %v", a.checks[1].freshness, token)
+	if a.checks[1].freshness != written {
+		t.Errorf("the options' freshness arrived as %v, want %v", a.checks[1].freshness, written)
 	}
 }
 
@@ -213,7 +211,7 @@ func TestAnAllowedPageReadsTheTree(t *testing.T) {
 
 func TestNewRequiresItsInputs(t *testing.T) {
 	for name, build := range map[string]func(){
-		"lists: New requires a DB":         func() { _, _ = lists.New(nil, &authority{}) },
+		"lists: New requires a DB":         func() { _, _ = lists.New(nil, access.New(&authority{})) },
 		"lists: New requires an Authority": func() { _, _ = lists.New(&session{}, nil) },
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -249,7 +247,7 @@ func boundIDs(t *testing.T, db *session) (directories, files []string) {
 }
 
 func TestSharedWithMeFollowsEachLookupsCursor(t *testing.T) {
-	directories, files := ids("d", 2*access.LookupBatch+500), ids("f", 10)
+	directories, files := ids("d", 2*searchLimit+500), ids("f", 10)
 	a := &authority{granted: map[string][]string{"directory": directories, "file": files}}
 	s, db := newService(t, a)
 	_, err := s.SharedWithMe(t.Context(), callerID, lists.Page{}, lists.ListOptions{})
@@ -263,23 +261,19 @@ func TestSharedWithMeFollowsEachLookupsCursor(t *testing.T) {
 	}
 	var got []asked
 	for _, l := range a.lookups {
-		if l.permission != "granted" {
-			t.Errorf("looked up %s, want granted", l.permission)
+		if l.search.Action.Name != "granted" {
+			t.Errorf("looked up %s, want granted", l.search.Action.Name)
 		}
-		if l.subject.Object.ObjectType != "user" || l.subject.Object.ObjectId != callerID || l.subject.OptionalRelation != "" {
-			t.Errorf("looked up for %v, want the user %s", l.subject, callerID)
+		if l.search.Subject != (access.Subject{Type: "user", ID: callerID}) {
+			t.Errorf("looked up for %v, want the user %s", l.search.Subject, callerID)
 		}
-		after := ""
-		if l.page.After != nil {
-			after = l.page.After.Token
-		}
-		got = append(got, asked{l.resourceType, l.page.Limit, after})
+		got = append(got, asked{l.search.ResourceType, l.search.Limit, l.search.Token})
 	}
 	want := []asked{
-		{"directory", access.LookupBatch, ""},
-		{"directory", access.LookupBatch, "1000@1000"},
-		{"directory", access.LookupBatch, "2000@1000"},
-		{"file", access.LookupBatch, ""},
+		{"directory", searchLimit, ""},
+		{"directory", searchLimit, "1000@1000"},
+		{"directory", searchLimit, "2000@1000"},
+		{"file", searchLimit, ""},
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("lookups %v, want %v", got, want)
@@ -303,6 +297,12 @@ func TestSharedWithMeRefusesPastTheCap(t *testing.T) {
 		{"at the cap", 3, 2, 5, false, 2},
 		{"one past the cap", 3, 3, 5, true, 2},
 		{"past the cap in directories alone", 7, 0, 5, true, 1},
+		{"one below the cap in directories alone", 4, 0, 5, false, 2},
+		{"one below the cap in directories, filled by one file", 4, 1, 5, false, 2},
+		{"at the cap in directories alone", 5, 0, 5, false, 2},
+		{"at the cap in directories, with one file", 5, 1, 5, true, 2},
+		{"at the cap in directories, with files past one batch", 5, 1_500, 5, true, 2},
+		{"one past the cap in directories alone", 6, 0, 5, true, 1},
 		{"at the cap, over three batches", 2_400, 100, 2_500, false, 4},
 		{"past the cap within a batch's cursor", 2_400, 0, 1_500, true, 2},
 	} {
@@ -324,8 +324,8 @@ func TestSharedWithMeRefusesPastTheCap(t *testing.T) {
 				t.Errorf("%d lookups, want %d", len(a.lookups), tc.lookups)
 			}
 			for i, l := range a.lookups {
-				if l.page.Limit != access.LookupBatch {
-					t.Errorf("lookup %d: a limit of %d, want %d, whatever the count", i+1, l.page.Limit, access.LookupBatch)
+				if l.search.Limit != searchLimit {
+					t.Errorf("lookup %d: a limit of %d, want %d, whatever the count", i+1, l.search.Limit, searchLimit)
 				}
 			}
 		})
@@ -375,8 +375,8 @@ func TestSharedWithMeBindsEmptyArraysForNoGrants(t *testing.T) {
 }
 
 func TestSharedWithMePassesItsFreshness(t *testing.T) {
-	token := &v1.ZedToken{Token: "written"}
-	for _, opts := range []lists.ListOptions{{}, {Freshness: token}} {
+	written := access.AtLeast("written")
+	for _, opts := range []lists.ListOptions{{}, {Freshness: written}} {
 		a := &authority{granted: map[string][]string{}}
 		s, _ := newService(t, a)
 		_, _ = s.SharedWithMe(t.Context(), callerID, lists.Page{}, opts)

@@ -7,33 +7,25 @@ import (
 	"strconv"
 	"strings"
 
-	v1 "github.com/authzed/authzed-go/proto/authzed/api/v1"
 	"github.com/standards-lab/sqlate"
 	"github.com/standards-lab/sqlate/query"
 
-	"github.com/JaimeStill/spike-spicedb/internal/access"
+	access "github.com/JaimeStill/spike-spicedb/go-access"
 )
 
-// Authority is the access authority a list asks about the caller.
-type Authority interface {
-	Allowed(ctx context.Context, freshness *v1.ZedToken, subject *v1.SubjectReference, permission string, resource *v1.ObjectReference) (bool, error)
-	AllowedAmong(ctx context.Context, freshness *v1.ZedToken, items []*v1.CheckBulkPermissionsRequestItem) ([]bool, error)
-	Lookup(ctx context.Context, freshness *v1.ZedToken, subject *v1.SubjectReference, permission, resourceType string, page access.LookupPage) (access.Found, error)
-}
-
-// Service builds the lists from the caller's answers from an Authority and
-// the tree it reads through a session. Its methods are safe for concurrent
-// use.
+// Service builds the lists from the caller's answers from go-access's
+// Authority and the tree it reads through a session. Its methods are safe
+// for concurrent use.
 type Service struct {
 	db        sqlate.Session
-	authority Authority
+	authority *access.Authority
 	store     *store
 }
 
 // New returns the Service that reads the tree through db and asks
 // authority, and panics when either is nil. It compiles the statements and
 // reaches neither store; Verify checks the statements against the schema.
-func New(db sqlate.Session, authority Authority) (*Service, error) {
+func New(db sqlate.Session, authority *access.Authority) (*Service, error) {
 	if db == nil {
 		panic("lists: New requires a DB")
 	}
@@ -68,8 +60,7 @@ func (s *Service) DirectoryPage(ctx context.Context, caller, directoryID string,
 	if err != nil {
 		return Listing{}, err
 	}
-	user := access.User(caller)
-	open, err := s.authority.Allowed(ctx, opts.Freshness, user, "open", access.Object("directory", directoryID))
+	open, err := s.authority.Evaluate(ctx, opts.Freshness, question(caller, "open", directoryID))
 	if err != nil {
 		return Listing{}, fmt.Errorf("lists: directory page %s: open: %w", directoryID, err)
 	}
@@ -80,7 +71,7 @@ func (s *Service) DirectoryPage(ctx context.Context, caller, directoryID string,
 	if err != nil {
 		return Listing{}, fmt.Errorf("lists: directory page %s: %w", directoryID, err)
 	}
-	opened, nameOnly, err := s.sortRestricted(ctx, opts.Freshness, user, restricted)
+	opened, nameOnly, err := s.sortRestricted(ctx, opts.Freshness, caller, restricted)
 	if err != nil {
 		return Listing{}, fmt.Errorf("lists: directory page %s: %w", directoryID, err)
 	}
@@ -94,19 +85,16 @@ func (s *Service) DirectoryPage(ctx context.Context, caller, directoryID string,
 	return Listing{Entries: c.Items, Next: encodeCursor(directoryList, directoryID, c.Next), Total: c.Total}, nil
 }
 
-func (s *Service) sortRestricted(ctx context.Context, freshness *v1.ZedToken, user *v1.SubjectReference, ids []string) (opened, nameOnly []string, err error) {
+func (s *Service) sortRestricted(ctx context.Context, freshness access.Freshness, caller string, ids []string) (opened, nameOnly []string, err error) {
 	opened, nameOnly = []string{}, []string{}
 	if len(ids) == 0 {
 		return opened, nameOnly, nil
 	}
-	items := make([]*v1.CheckBulkPermissionsRequestItem, 0, 2*len(ids))
+	evaluations := make([]access.Evaluation, 0, 2*len(ids))
 	for _, id := range ids {
-		directory := access.Object("directory", id)
-		items = append(items,
-			&v1.CheckBulkPermissionsRequestItem{Resource: directory, Permission: "open", Subject: user},
-			&v1.CheckBulkPermissionsRequestItem{Resource: directory, Permission: "manage", Subject: user})
+		evaluations = append(evaluations, question(caller, "open", id), question(caller, "manage", id))
 	}
-	allowed, err := s.authority.AllowedAmong(ctx, freshness, items)
+	allowed, err := s.authority.Evaluations(ctx, freshness, evaluations)
 	if err != nil {
 		return nil, nil, fmt.Errorf("open and manage on %d restricted subdirectories: %w", len(ids), err)
 	}
@@ -121,26 +109,38 @@ func (s *Service) sortRestricted(ctx context.Context, freshness *v1.ZedToken, us
 	return opened, nameOnly, nil
 }
 
+func user(id string) access.Subject {
+	return access.Subject{Type: "user", ID: id}
+}
+
+func question(caller, permission, directoryID string) access.Evaluation {
+	return access.Evaluation{
+		Subject:  user(caller),
+		Action:   access.Action{Name: permission},
+		Resource: access.Resource{Type: string(KindDirectory), ID: directoryID},
+	}
+}
+
 const sharedList = "shared"
 
 // SharedWithMe returns one page of the items the user caller holds a grant
 // on, directly or through nested groups, each once, ordered by name, then
 // kind, then id: every active directory and available file on which
 // SpiceDB answers granted. SpiceDB answers one lookup of granted on each of
-// directory and file, followed in batches of access.LookupBatch, a limit
-// that stays the same along each cursor, as SpiceDB requires. It is
-// ErrTooManyGrants, once a batch takes the count past it, when the caller
-// holds more grants than opts.MaxGrants.
+// directory and file, followed in pages of the authority's
+// Limits.MaxSearch. A caller who holds exactly opts.MaxGrants grants, in
+// directories alone or in both, lists whole; one who holds more is
+// ErrTooManyGrants, once a page takes the count past the cap.
 func (s *Service) SharedWithMe(ctx context.Context, caller string, page Page, opts ListOptions) (Listing, error) {
 	size, after, err := page.resolve(sharedList, caller)
 	if err != nil {
 		return Listing{}, err
 	}
-	granted, err := s.lookUp(ctx, caller, "granted", []Kind{KindDirectory, KindFile}, opts)
+	directories, files, err := s.granted(ctx, caller, opts)
 	if err != nil {
 		return Listing{}, refusedOr(err, "shared with "+caller)
 	}
-	c, err := s.store.sharedWithMe(ctx, s.db, granted[KindDirectory], granted[KindFile], size, after)
+	c, err := s.store.sharedWithMe(ctx, s.db, directories, files, size, after)
 	if errors.As(err, new(*query.CursorError)) {
 		return Listing{}, ErrCursor
 	}
@@ -164,26 +164,25 @@ var likeEscape = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 // restricted directory beneath one SpiceDB answers owned on that the
 // caller may not open. SpiceDB answers one lookup of granted on each of
 // directory and file and one of owned on directory, each followed in
-// batches of access.LookupBatch, a limit that stays the same along each
-// cursor. It is ErrTooManyGrants, once a batch takes the count past it,
-// when either the granted items or the owned directories number more than
-// opts.MaxGrants.
+// pages of the authority's Limits.MaxSearch. It is ErrTooManyGrants, once a
+// page takes the count past the cap, when either the granted items or the
+// owned directories number more than opts.MaxGrants.
 func (s *Service) Search(ctx context.Context, caller, term string, page Page, opts ListOptions) (Listing, error) {
 	of := searchOf(caller, term)
 	size, after, err := page.resolve(searchList, of)
 	if err != nil {
 		return Listing{}, err
 	}
-	granted, err := s.lookUp(ctx, caller, "granted", []Kind{KindDirectory, KindFile}, opts)
+	directories, files, err := s.granted(ctx, caller, opts)
 	if err != nil {
 		return Listing{}, refusedOr(err, "search for "+caller)
 	}
-	owned, err := s.lookUp(ctx, caller, "owned", []Kind{KindDirectory}, opts)
+	owned, err := s.gather(ctx, caller, "owned", KindDirectory, opts, opts.maxGrants())
 	if err != nil {
 		return Listing{}, refusedOr(err, "search for "+caller)
 	}
 	pattern := "%" + likeEscape.Replace(term) + "%"
-	c, err := s.store.search(ctx, s.db, pattern, granted[KindDirectory], granted[KindFile], owned[KindDirectory], size, after)
+	c, err := s.store.search(ctx, s.db, pattern, directories, files, owned, size, after)
 	if errors.As(err, new(*query.CursorError)) {
 		return Listing{}, ErrCursor
 	}
@@ -204,37 +203,35 @@ func refusedOr(err error, list string) error {
 	return fmt.Errorf("lists: %s: %w", list, err)
 }
 
-func (s *Service) lookUp(ctx context.Context, caller, permission string, kinds []Kind, opts ListOptions) (map[Kind][]string, error) {
-	user, limit := access.User(caller), opts.maxGrants()
-	found := map[Kind][]string{}
-	count := 0
-	for _, kind := range kinds {
-		found[kind] = []string{}
-		seen := map[string]bool{}
-		var after *v1.Cursor
-		for {
-			batch, err := s.authority.Lookup(ctx, opts.Freshness, user, permission, string(kind),
-				access.LookupPage{Limit: access.LookupBatch, After: after})
-			if err != nil {
-				return nil, fmt.Errorf("%s on %s: %w", permission, kind, err)
-			}
-			for _, id := range batch.IDs {
-				if !seen[id] {
-					seen[id] = true
-					found[kind] = append(found[kind], id)
-					count++
-				}
-			}
-			if count > limit {
-				return nil, ErrTooManyGrants
-			}
-			if batch.Next == nil {
-				break
-			}
-			after = batch.Next
-		}
+func (s *Service) granted(ctx context.Context, caller string, opts ListOptions) (directories, files []string, err error) {
+	most := opts.maxGrants()
+	if directories, err = s.gather(ctx, caller, "granted", KindDirectory, opts, most); err != nil {
+		return nil, nil, err
 	}
-	return found, nil
+	if files, err = s.gather(ctx, caller, "granted", KindFile, opts, most-len(directories)); err != nil {
+		return nil, nil, err
+	}
+	return directories, files, nil
+}
+
+func (s *Service) gather(ctx context.Context, caller, permission string, kind Kind, opts ListOptions, most int) ([]string, error) {
+	search := access.Search{
+		Subject:      user(caller),
+		Action:       access.Action{Name: permission},
+		ResourceType: string(kind),
+		Limit:        s.authority.Limits().MaxSearch,
+	}
+	ids, err := s.authority.Gather(ctx, opts.Freshness, search, max(most, 1))
+	if errors.Is(err, access.ErrOverCap) {
+		return nil, ErrTooManyGrants
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%s on %s: %w", permission, kind, err)
+	}
+	if len(ids) > most {
+		return nil, ErrTooManyGrants
+	}
+	return ids, nil
 }
 
 func (p Page) resolve(list, of string) (int, query.Cursor, error) {

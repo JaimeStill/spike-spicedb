@@ -1,0 +1,106 @@
+package spicedb
+
+import (
+	"context"
+	"fmt"
+	"slices"
+
+	v1 "github.com/authzed/authzed-go/proto/authzed/api/v1"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
+	"google.golang.org/grpc/status"
+
+	access "github.com/JaimeStill/spike-spicedb/go-access"
+)
+
+// Write applies the write in one WriteRelationships and returns its
+// ZedToken. A write SpiceDB refuses for its precondition matches
+// access.ErrPreconditionFailed; every other failure is SpiceDB's own. A
+// precondition on a relationship with an empty type, id, or relation is an
+// error before any call, because SpiceDB would match any value there; the
+// subject's relation may be empty and then matches only the subject itself.
+func (c *Client) Write(ctx context.Context, write access.Write) (string, error) {
+	request := &v1.WriteRelationshipsRequest{
+		Updates:               make([]*v1.RelationshipUpdate, len(write.Updates)),
+		OptionalPreconditions: make([]*v1.Precondition, len(write.Preconditions)),
+	}
+	for i, u := range write.Updates {
+		operation, err := operationOf(u.Operation)
+		if err != nil {
+			return "", err
+		}
+		request.Updates[i] = &v1.RelationshipUpdate{Operation: operation, Relationship: relationship(u.Relationship)}
+	}
+	for i, p := range write.Preconditions {
+		precondition, err := preconditionOf(p)
+		if err != nil {
+			return "", err
+		}
+		request.OptionalPreconditions[i] = precondition
+	}
+	response, err := c.api.WriteRelationships(ctx, request)
+	if preconditionFailed(err) {
+		return "", fmt.Errorf("spicedb: write relationships: %w: %w", access.ErrPreconditionFailed, err)
+	}
+	if err != nil {
+		return "", fmt.Errorf("spicedb: write relationships: %w", err)
+	}
+	return response.GetWrittenAt().GetToken(), nil
+}
+
+func preconditionFailed(err error) bool {
+	for _, detail := range status.Convert(err).Details() {
+		info, ok := detail.(*errdetails.ErrorInfo)
+		if ok && info.GetReason() == v1.ErrorReason_ERROR_REASON_WRITE_OR_DELETE_PRECONDITION_FAILURE.String() {
+			return true
+		}
+	}
+	return false
+}
+
+func relationship(r access.Relationship) *v1.Relationship {
+	return &v1.Relationship{
+		Resource: object(r.Resource.Type, r.Resource.ID),
+		Relation: r.Relation,
+		Subject:  subject(r.Subject),
+	}
+}
+
+func operationOf(operation access.Operation) (v1.RelationshipUpdate_Operation, error) {
+	switch operation {
+	case access.Touch:
+		return v1.RelationshipUpdate_OPERATION_TOUCH, nil
+	case access.Delete:
+		return v1.RelationshipUpdate_OPERATION_DELETE, nil
+	default:
+		return 0, fmt.Errorf("spicedb: unknown operation %d", operation)
+	}
+}
+
+func preconditionOf(precondition access.Precondition) (*v1.Precondition, error) {
+	var operation v1.Precondition_Operation
+	switch precondition.Requirement {
+	case access.MustExist:
+		operation = v1.Precondition_OPERATION_MUST_MATCH
+	case access.MustNotExist:
+		operation = v1.Precondition_OPERATION_MUST_NOT_MATCH
+	default:
+		return nil, fmt.Errorf("spicedb: unknown requirement %d", precondition.Requirement)
+	}
+	r := precondition.Relationship
+	if slices.Contains([]string{r.Resource.Type, r.Resource.ID, r.Relation, r.Subject.Type, r.Subject.ID}, "") {
+		return nil, fmt.Errorf("spicedb: incomplete precondition relationship %+v", r)
+	}
+	return &v1.Precondition{
+		Operation: operation,
+		Filter: &v1.RelationshipFilter{
+			ResourceType:       r.Resource.Type,
+			OptionalResourceId: r.Resource.ID,
+			OptionalRelation:   r.Relation,
+			OptionalSubjectFilter: &v1.SubjectFilter{
+				SubjectType:       r.Subject.Type,
+				OptionalSubjectId: r.Subject.ID,
+				OptionalRelation:  &v1.SubjectFilter_RelationFilter{Relation: r.Subject.Relation},
+			},
+		},
+	}, nil
+}

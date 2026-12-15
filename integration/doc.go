@@ -1,6 +1,8 @@
 // Package integration holds the integration suite, which runs behind the
-// integration build tag against a running SpiceDB, through authzed-go, and
-// the PostgreSQL that holds the tree:
+// integration build tag against a running SpiceDB and the PostgreSQL that
+// holds the tree. Its own writes, checks, and reads of relationships go
+// through authzed-go, apart from the code under test, which reaches SpiceDB
+// only through go-access's SpiceDB provider:
 //
 //   - the depth tests check every operation's permission at 32 directory
 //     levels and 10 nested groups, measure where a check exceeds SpiceDB's
@@ -26,13 +28,32 @@
 //     directory's cursor on another, and polls a page without a token until
 //     it agrees. It runs before the parallel tests, so the root holds the
 //     dataset's directories alone.
+//   - the shared with me test walks every page of what is shared with each
+//     named reader, the root's viewer, and a caller with no grants, and
+//     compares the entries and totals with SpiceDB's own bulk checks of
+//     granted on every item. It counts SpiceDB's lookups on each page, lists
+//     or refuses a reader at and below the cap on its grants, follows a
+//     lookup along its cursor, refuses a cursor from another list or caller,
+//     and polls a list without a token until it agrees.
+//   - the search test walks every page of several terms' matches for the same
+//     callers, the root's owner, and an owner above a restricted directory,
+//     and compares them with SpiceDB's own bulk checks of open and manage on
+//     every item whose name holds the term. It counts SpiceDB's calls on each
+//     page, matches a term's wildcards literally, refuses a cap below the
+//     grants and a cursor from another search, and polls a search without a
+//     token until it agrees.
+//   - the large directory test lists a directory with more restricted
+//     children than one bulk check takes, two checks each, for an owner above
+//     them, who sees those it may not open by name alone, and for a viewer
+//     above them, from whom those are hidden.
 //   - the restriction test restricts, then unrestricts, a directory through
 //     the changes package, and observes both stores before each write.
 //
-// The suite writes the schema once, then each test writes relationships of
-// its own, under UUIDs no other test uses, and checks at least as fresh as
-// its write. The tests that write the tree add directories under the root
-// with names no other test uses. DATABASE_DSN names the PostgreSQL, and
-// SPICEDB_ENDPOINT and SPICEDB_KEY the SpiceDB; `mise run test:integration`
-// starts a stack of the suite's own and sets them.
+// The suite writes the schema before any test, then each test writes
+// relationships of its own, under UUIDs no other test uses, and checks at
+// least as fresh as its write. The tests that write the tree add
+// directories under the root with names no other test uses. DATABASE_DSN
+// names the PostgreSQL, and SPICEDB_ENDPOINT and SPICEDB_KEY the SpiceDB;
+// `mise run test:integration` starts a stack of the suite's own and sets
+// them.
 package integration

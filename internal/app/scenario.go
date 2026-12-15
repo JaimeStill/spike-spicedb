@@ -6,10 +6,9 @@ import (
 	"io"
 	"path"
 
-	v1 "github.com/authzed/authzed-go/proto/authzed/api/v1"
 	"github.com/standards-lab/blobfs"
 
-	"github.com/JaimeStill/spike-spicedb/internal/access"
+	access "github.com/JaimeStill/spike-spicedb/go-access"
 	"github.com/JaimeStill/spike-spicedb/internal/tree"
 )
 
@@ -34,26 +33,38 @@ var files = []struct {
 
 var memberships = []struct {
 	group   string
-	subject *v1.SubjectReference
+	subject access.Subject
 }{
-	{"engineering", access.User("nora")},
-	{"staff", access.Members("engineering")},
+	{"engineering", user("nora")},
+	{"staff", members("engineering")},
+}
+
+func user(id string) access.Subject {
+	return access.Subject{Type: "user", ID: id}
+}
+
+func members(group string) access.Subject {
+	return access.Subject{Type: "group", ID: group, Relation: "member"}
+}
+
+func itself(r access.Resource) access.Subject {
+	return access.Subject{Type: r.Type, ID: r.ID}
 }
 
 type grant struct {
 	path     string
 	relation string
-	subject  *v1.SubjectReference
+	subject  access.Subject
 }
 
 var grants = []grant{
-	{"/", "owner", access.User("olivia")},
-	{"/", "editor", access.User("eli")},
-	{"/", "viewer", access.User("vera")},
-	{"/projects", "viewer", access.Members("staff")},
-	{"/projects/roadmap.md", "editor", access.User("finn")},
-	{"/payroll", "owner", access.User("paula")},
-	{"/payroll", "viewer", access.User("priya")},
+	{"/", "owner", user("olivia")},
+	{"/", "editor", user("eli")},
+	{"/", "viewer", user("vera")},
+	{"/projects", "viewer", members("staff")},
+	{"/projects/roadmap.md", "editor", user("finn")},
+	{"/payroll", "owner", user("paula")},
+	{"/payroll", "viewer", user("priya")},
 }
 
 type check struct {
@@ -138,7 +149,7 @@ var revocation = struct {
 	before expectation
 	after  expectation
 }{
-	grant: grant{"/projects/roadmap.md", "editor", access.User("finn")},
+	grant: grant{"/projects/roadmap.md", "editor", user("finn")},
 	before: expectation{"Before a file's grant is revoked, its holder is allowed", []check{
 		{"finn", "edit", "/projects/roadmap.md", allowed},
 	}},
@@ -148,9 +159,10 @@ var revocation = struct {
 }
 
 type scenario struct {
-	tree   *tree.Service
-	access *access.Service
-	out    io.Writer
+	tree          *tree.Service
+	authority     *access.Authority
+	relationships *access.Relationships
+	out           io.Writer
 }
 
 func (s *scenario) run(ctx context.Context) error {
@@ -158,66 +170,74 @@ func (s *scenario) run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("build the tree: %w", err)
 	}
-	written, err := s.access.Touch(ctx, append(structure, assignments(objects)...))
+	written, err := s.write(ctx, access.Touch, append(structure, assignments(objects)...)...)
 	if err != nil {
 		return fmt.Errorf("write the relationships: %w", err)
 	}
-	r := report{access: s.access, objects: objects, out: s.out}
-	if err := r.matrix(ctx, written); err != nil {
+	r := report{authority: s.authority, objects: objects, out: s.out}
+	if err := r.matrix(ctx, access.AtLeast(written)); err != nil {
 		return err
 	}
 	for _, e := range append(expectations, revocation.before) {
-		if err := r.check(ctx, written, e); err != nil {
+		if err := r.check(ctx, access.AtLeast(written), e); err != nil {
 			return err
 		}
 	}
-	revoked, err := s.access.Delete(ctx, []*v1.Relationship{revocation.grant.relationship(objects)})
+	revoked, err := s.write(ctx, access.Delete, revocation.grant.relationship(objects))
 	if err != nil {
 		return fmt.Errorf("revoke the grant: %w", err)
 	}
-	if err := r.check(ctx, revoked, revocation.after); err != nil {
+	if err := r.check(ctx, access.AtLeast(revoked), revocation.after); err != nil {
 		return err
 	}
 	return r.summarize()
 }
 
-func (s *scenario) buildTree(ctx context.Context) (map[string]*v1.ObjectReference, []*v1.Relationship, error) {
-	objects := map[string]*v1.ObjectReference{"/": access.Object("directory", blobfs.RootID)}
-	var structure []*v1.Relationship
+func (s *scenario) write(ctx context.Context, operation access.Operation, relationships ...access.Relationship) (string, error) {
+	updates := make([]access.Update, len(relationships))
+	for i, r := range relationships {
+		updates[i] = access.Update{Operation: operation, Relationship: r}
+	}
+	return s.relationships.Write(ctx, access.Write{Updates: updates})
+}
+
+func (s *scenario) buildTree(ctx context.Context) (map[string]access.Resource, []access.Relationship, error) {
+	objects := map[string]access.Resource{"/": {Type: "directory", ID: blobfs.RootID}}
+	var structure []access.Relationship
 	for _, d := range directories {
 		parent := objects[path.Dir(d.path)]
-		row, err := s.tree.EnsureDirectory(ctx, parent.ObjectId, path.Base(d.path))
+		row, err := s.tree.EnsureDirectory(ctx, parent.ID, path.Base(d.path))
 		if err != nil {
 			return nil, nil, fmt.Errorf("directory %s: %w", d.path, err)
 		}
-		directory := access.Object("directory", row.ID)
+		directory := access.Resource{Type: "directory", ID: row.ID}
 		objects[d.path] = directory
-		structure = append(structure, access.Relate(directory, "parent", access.Itself(parent)))
+		structure = append(structure, access.Relationship{Resource: directory, Relation: "parent", Subject: itself(parent)})
 		if d.restricted {
 			if err := s.tree.Restrict(ctx, row.ID); err != nil {
 				return nil, nil, fmt.Errorf("directory %s: %w", d.path, err)
 			}
 		} else {
-			structure = append(structure, access.Relate(directory, "access_parent", access.Itself(parent)))
+			structure = append(structure, access.Relationship{Resource: directory, Relation: "access_parent", Subject: itself(parent)})
 		}
 	}
 	for _, f := range files {
 		parent := objects[path.Dir(f.path)]
-		row, err := s.tree.EnsureFile(ctx, f.id, parent.ObjectId, path.Base(f.path))
+		row, err := s.tree.EnsureFile(ctx, f.id, parent.ID, path.Base(f.path))
 		if err != nil {
 			return nil, nil, fmt.Errorf("file %s: %w", f.path, err)
 		}
-		file := access.Object("file", row.ID)
+		file := access.Resource{Type: "file", ID: row.ID}
 		objects[f.path] = file
-		structure = append(structure, access.Relate(file, "parent", access.Itself(parent)))
+		structure = append(structure, access.Relationship{Resource: file, Relation: "parent", Subject: itself(parent)})
 	}
 	return objects, structure, nil
 }
 
-func assignments(objects map[string]*v1.ObjectReference) []*v1.Relationship {
-	var assigned []*v1.Relationship
+func assignments(objects map[string]access.Resource) []access.Relationship {
+	var assigned []access.Relationship
 	for _, m := range memberships {
-		assigned = append(assigned, access.Relate(access.Object("group", m.group), "member", m.subject))
+		assigned = append(assigned, access.Relationship{Resource: access.Resource{Type: "group", ID: m.group}, Relation: "member", Subject: m.subject})
 	}
 	for _, g := range grants {
 		assigned = append(assigned, g.relationship(objects))
@@ -225,24 +245,32 @@ func assignments(objects map[string]*v1.ObjectReference) []*v1.Relationship {
 	return assigned
 }
 
-func (g grant) relationship(objects map[string]*v1.ObjectReference) *v1.Relationship {
-	return access.Relate(objects[g.path], g.relation, g.subject)
+func (g grant) relationship(objects map[string]access.Resource) access.Relationship {
+	return access.Relationship{Resource: objects[g.path], Relation: g.relation, Subject: g.subject}
 }
 
 type report struct {
-	access     *access.Service
-	objects    map[string]*v1.ObjectReference
+	authority  *access.Authority
+	objects    map[string]access.Resource
 	out        io.Writer
 	checked    int
 	mismatched int
 }
 
-func (r *report) check(ctx context.Context, freshness *v1.ZedToken, e expectation) error {
+func (r *report) question(caller, permission, path string) access.Evaluation {
+	return access.Evaluation{
+		Subject:  user(caller),
+		Action:   access.Action{Name: permission},
+		Resource: r.objects[path],
+	}
+}
+
+func (r *report) check(ctx context.Context, freshness access.Freshness, e expectation) error {
 	if _, err := fmt.Fprintln(r.out, e.rule); err != nil {
 		return err
 	}
 	for _, c := range e.checks {
-		got, err := r.access.Allowed(ctx, freshness, access.User(c.user), c.permission, r.objects[c.path])
+		got, err := r.authority.Evaluate(ctx, freshness, r.question(c.user, c.permission, c.path))
 		if err != nil {
 			return fmt.Errorf("check %s %s %s: %w", c.user, c.permission, c.path, err)
 		}

@@ -77,7 +77,10 @@ Each operation has a permission of its own, defined from one base permission:
 
 The service keeps its tree in PostgreSQL and its relationships in SpiceDB, and the two share no
 transaction. Each change that spans both stores is ordered so that, if it stops partway, it leaves
-less access, never more:
+less access, never more. [Package changes](../internal/changes/doc.go) runs the restrict and the
+unrestrict in this order. The task `reliable-writes`, which comes before `service`, replaces the
+order with [writes through an outbox](libraries.md#derived-relationships), and `service` builds the
+create and the move as operations.
 
 - **Create** writes `parent` and, for an inheriting directory, `access_parent`, in one SpiceDB
   write.
@@ -88,6 +91,9 @@ less access, never more:
 - **A grant or a revoke** is one SpiceDB write.
 - **Deleting a group** removes its members first, then its grants.
 
+- **Observed:** `TestRestrictThenUnrestrictInTheDocumentedOrder` runs a restrict, then an
+  unrestrict, through package changes, and reads both stores before each write. Each writes in the
+  order above.
 - **Observed:** `TestRestrictAndUnrestrict` removes a directory's `access_parent` alone. The root's
   viewer, and the root's owner's view, are refused on the directory, its subdirectory, and the file
   there, while the directory's own viewer reads and the root's owner manages. Writing the same link
@@ -112,8 +118,9 @@ less access, never more:
   nested ones included, and once its grants are removed, a user added under its ID gets nothing.
 
 When the stores disagree, PostgreSQL decides where an item is and whether a directory is
-restricted. `parent` and `access_parent` are derived data that a repair can rebuild from it; the
-later task `libraries` builds that repair. Grants and memberships live in SpiceDB alone.
+restricted. `parent` and `access_parent` are derived from it. Nothing rebuilds them today, so a
+change stopped partway is finished by running it again. Grants and memberships live in SpiceDB
+alone.
 
 One leftover `access_parent` leaks access. **Observed:** `TestMoveLeavingTheOldAccessParentLeaks`
 moves a directory by replacing its `parent` and adding the new `access_parent`, and leaves the old

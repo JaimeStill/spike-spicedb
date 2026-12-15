@@ -102,11 +102,12 @@ around a write, and what running SpiceDB on PostgreSQL 19.0 showed. Each entry i
   comment moved to `definition user`, the one it preceded. The stored schema can't be compared with
   the file as text.
 - **Documented:** authzed-go v1.11.0 dials `grpc.authzed.com:443` when its endpoint is empty
-  ([client.go][client]). The scenario refuses to start without one.
+  ([client.go][client]). The [SpiceDB provider](../go-access/spicedb/client.go) refuses an empty
+  one.
 - **Observed:** adding authzed's `grpcutil` module at its latest,
   `v0.0.0-20261112214214-9968d92209a5`, raised this repository's `go` directive to 1.27.4, and
   `go mod tidy` failed on an ambiguous import of `cloud.google.com/go/compute/metadata`. The
-  scenario supplies the preshared key itself.
+  provider supplies the preshared key itself.
 
 ## blobfs beside SpiceDB
 

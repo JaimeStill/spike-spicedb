@@ -37,9 +37,9 @@ and how long it takes. Planned beyond it:
 
 ## The API rules
 
-From SpiceDB's [best practices](https://authzed.com/docs/spicedb/best-practices). Each is enforced
-in code or proven by a conformance test, as
-[the conformance suite](../docs/libraries.md#the-conformance-suite) records:
+From SpiceDB's [best practices](https://authzed.com/docs/spicedb/best-practices). Each is to be
+enforced in code or proven by a conformance test. `service` will enforce rule 1, and
+[the conformance suite](../docs/libraries.md#the-conformance-suite) records what holds the others:
 
 1. A create or a move past 32 directory levels is refused, as are an 11th nested group and a group
    inside itself. The limits are configurable; [the ontology](../docs/ontology.md#depth) measures
