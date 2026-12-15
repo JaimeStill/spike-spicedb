@@ -96,8 +96,71 @@ type Page struct {
 	Token string
 }
 
-// Limits states the bounds a provider sets on its reads.
+// Limits states the bounds a provider sets on its reads and writes.
 type Limits struct {
 	// MaxSearch is the largest Search.Limit the provider accepts.
 	MaxSearch int
+
+	// MaxUpdates is the most updates one write carries.
+	MaxUpdates int
+
+	// MaxPreconditions is the most preconditions one write carries.
+	MaxPreconditions int
+}
+
+// Relationship relates a subject to a resource through a relation, such as
+// a user who is a document's viewer.
+type Relationship struct {
+	Resource Resource
+
+	// Relation is the relation's name on the resource, such as "viewer".
+	Relation string
+
+	Subject Subject
+}
+
+// Operation is what an update does to its relationship.
+type Operation int
+
+const (
+	// Touch writes the relationship, whether or not it exists.
+	Touch Operation = iota + 1
+
+	// Delete removes the relationship, whether or not it exists.
+	Delete
+)
+
+// Update is one change a write makes to one relationship.
+type Update struct {
+	Operation    Operation
+	Relationship Relationship
+}
+
+// Requirement is what a precondition requires of its relationship.
+type Requirement int
+
+const (
+	// MustExist requires the relationship to exist.
+	MustExist Requirement = iota + 1
+
+	// MustNotExist requires the relationship not to exist.
+	MustNotExist
+)
+
+// Precondition is a requirement a write's relationships must meet for the
+// write to apply.
+type Precondition struct {
+	Requirement  Requirement
+	Relationship Relationship
+}
+
+// Write is one atomic write: every update applies, or none does, and only
+// when every precondition holds.
+type Write struct {
+	// Updates are the changes, applied in their order.
+	Updates []Update
+
+	// Preconditions are the requirements the write applies under; none
+	// applies it unconditionally.
+	Preconditions []Precondition
 }

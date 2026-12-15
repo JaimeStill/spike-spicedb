@@ -2,8 +2,8 @@ package access
 
 import "errors"
 
-// Each sentinel names one read an [Authority] refuses before any provider
-// call. A refusal wraps its sentinel with the detail, so errors.Is matches
+// Each sentinel names one read an [Authority], or one write a
+// [Relationships], refuses before any provider call. A refusal wraps its sentinel with the detail, so errors.Is matches
 // it.
 var (
 	// ErrNoEvaluations refuses an Evaluations call with no evaluations.
@@ -20,4 +20,19 @@ var (
 	// ErrInvalidToken refuses a search continued with a token no
 	// [Authority] issued.
 	ErrInvalidToken = errors.New("access: invalid search token")
+
+	// ErrNoUpdates refuses a write with no updates.
+	ErrNoUpdates = errors.New("access: no updates")
+
+	// ErrDuplicateRelationship refuses a write that names one relationship
+	// in more than one update, whatever their operations.
+	ErrDuplicateRelationship = errors.New("access: relationship named twice")
+
+	// ErrTooManyUpdates refuses a write with more updates than the
+	// provider's Limits.MaxUpdates.
+	ErrTooManyUpdates = errors.New("access: too many updates")
+
+	// ErrTooManyPreconditions refuses a write with more preconditions than
+	// the provider's Limits.MaxPreconditions.
+	ErrTooManyPreconditions = errors.New("access: too many preconditions")
 )
