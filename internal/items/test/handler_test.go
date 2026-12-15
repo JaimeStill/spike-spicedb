@@ -91,7 +91,7 @@ func send(t *testing.T, e *engine, st *store, method, target string, responses .
 	return sendRequest(t, e, st, httptest.NewRequestWithContext(t.Context(), method, target, nil), responses...)
 }
 
-func sendRequest(t *testing.T, e *engine, st *store, r *http.Request, responses ...sqltest.Response) (*httptest.ResponseRecorder, *sqltest.Recorder) {
+func newService(t *testing.T, e *engine, st *store, responses ...sqltest.Response) (*items.Service, *sqltest.Recorder) {
 	t.Helper()
 	pool, recorder := sqltest.Open(t, responses...)
 	recorder.FailCommit = st.commitErr
@@ -105,6 +105,12 @@ func sendRequest(t *testing.T, e *engine, st *store, r *http.Request, responses 
 	if err != nil {
 		t.Fatal(err)
 	}
+	return service, recorder
+}
+
+func sendRequest(t *testing.T, e *engine, st *store, r *http.Request, responses ...sqltest.Response) (*httptest.ResponseRecorder, *sqltest.Recorder) {
+	t.Helper()
+	service, recorder := newService(t, e, st, responses...)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	api := web.NewGroup("/api")
 	api.Use(identity.NewDevelopment(logger).Middleware)
@@ -408,22 +414,30 @@ func TestACallerPastTheGrantCapIsAConflict(t *testing.T) {
 	}
 }
 
-func TestVerifyPreparesEveryStatement(t *testing.T) {
-	pool, recorder := sqltest.Open(t)
-	db := sqlate.Wrap(pool, sqltest.Dialect{})
-	authority := access.New(&engine{})
-	lister, err := lists.New(db, authority)
-	if err != nil {
-		t.Fatal(err)
-	}
-	service, err := items.New(db, authority, lister, (&store{}).changes(db))
-	if err != nil {
-		t.Fatal(err)
-	}
+func TestVerifyPreparesWhatOpeningAnItemRuns(t *testing.T) {
+	service, recorder := newService(t, &engine{}, &store{})
 	if err := service.Verify(t.Context()); err != nil {
 		t.Fatalf("Verify: %v", err)
 	}
-	if got := len(recorder.SQL(sqltest.OpPrepare)); got != 2 || len(recorder.Calls()) != 2 {
-		t.Errorf("%d prepares of %d calls, want two prepares alone", got, len(recorder.Calls()))
+	prepared := recorder.SQL(sqltest.OpPrepare)
+	if len(prepared) != len(recorder.Calls()) {
+		t.Errorf("Verify did %+v, want prepares alone", recorder.Calls())
+	}
+	for _, name := range []string{"a directory", "a file"} {
+		route := itemRoutes[name]
+		_, recorder := serve(t, &engine{allowed: opened}, route.target, route.row)
+		ran := recorder.SQL(sqltest.OpQuery)
+		if len(ran) != 1 || !slices.Contains(prepared, ran[0]) {
+			t.Errorf("opening %s ran %q, want one statement of those prepared: %q", name, ran, prepared)
+		}
+	}
+}
+
+func TestVerifyReportsAStatementTheDatabaseRefuses(t *testing.T) {
+	service, recorder := newService(t, &engine{}, &store{})
+	refusal := errors.New("no such column")
+	recorder.FailPrepare = func(string) error { return refusal }
+	if err := service.Verify(t.Context()); !errors.Is(err, refusal) || !strings.Contains(err.Error(), "open_directory") || !strings.Contains(err.Error(), "open_file") {
+		t.Errorf("Verify: %v, want %v for open_directory and open_file", err, refusal)
 	}
 }

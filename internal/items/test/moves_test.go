@@ -51,26 +51,26 @@ const (
 	moveBody   = `{"parent_id":"` + destinationID + `"}`
 )
 
-func sendAt(t *testing.T, e *engine, st *store, ifMatch, target, body string, responses ...sqltest.Response) (*httptest.ResponseRecorder, *sqltest.Recorder) {
+func postAt(t *testing.T, ifMatch, target, body string) *http.Request {
 	t.Helper()
 	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, target, strings.NewReader(body))
 	if ifMatch != "" {
 		r.Header.Set("If-Match", ifMatch)
 	}
-	return sendRequest(t, e, st, r, responses...)
+	return r
 }
 
 func tag(version int64) string { return fmt.Sprintf(`"%d"`, version) }
 
 func (r relocatable) rename(t *testing.T, e *engine, st *store, version int64) *httptest.ResponseRecorder {
 	t.Helper()
-	w, _ := sendAt(t, e, st, tag(version), r.target+"/rename", renameBody, r.row)
+	w, _ := sendRequest(t, e, st, postAt(t, tag(version), r.target+"/rename", renameBody), r.row)
 	return w
 }
 
 func (r relocatable) move(t *testing.T, e *engine, st *store, version int64) *httptest.ResponseRecorder {
 	t.Helper()
-	w, _ := sendAt(t, e, st, tag(version), r.target+"/move", moveBody, r.row, destinationRow())
+	w, _ := sendRequest(t, e, st, postAt(t, tag(version), r.target+"/move", moveBody), r.row, destinationRow())
 	return w
 }
 
@@ -136,7 +136,7 @@ func TestARefusalToRenameOrMoveComesBeforeItsVersion(t *testing.T) {
 			t.Run(operation+" "+name+" that is missing", func(t *testing.T) {
 				e, st := &engine{allowed: map[string]bool{operation: true}}, &store{}
 				body := map[string]string{"rename": renameBody, "move": moveBody}[operation]
-				w, _ := sendAt(t, e, st, tag(r.version), r.target+"/"+operation, body, noRow(r.row))
+				w, _ := sendRequest(t, e, st, postAt(t, tag(r.version), r.target+"/"+operation, body), noRow(r.row))
 				expectProblem(t, w, http.StatusNotFound)
 				expectReads(t, e)
 				st.expect(t)
@@ -172,7 +172,7 @@ func TestAMoveRefusedByItsDestinationMovesNothing(t *testing.T) {
 		} {
 			t.Run(name+" into a directory the caller "+c.name, func(t *testing.T) {
 				e, st := &engine{allowed: c.allowed}, &store{}
-				w, _ := sendAt(t, e, st, tag(r.version), r.target+"/move", moveBody, r.row, c.row)
+				w, _ := sendRequest(t, e, st, postAt(t, tag(r.version), r.target+"/move", moveBody), r.row, c.row)
 				expectProblem(t, w, c.status)
 				expectReads(t, e, c.reads...)
 				st.expect(t)
@@ -236,7 +236,7 @@ func TestAMalformedRenameOrMoveAsksNothing(t *testing.T) {
 		} {
 			t.Run(name+", "+c.name, func(t *testing.T) {
 				e, st := &engine{allowed: map[string]bool{"rename": true, "move": true, "create": true}}, &store{}
-				w, recorder := sendAt(t, e, st, c.ifMatch, c.target, c.body)
+				w, recorder := sendRequest(t, e, st, postAt(t, c.ifMatch, c.target, c.body))
 				expectProblem(t, w, c.status)
 				if !strings.Contains(w.Body.String(), c.detail) || strings.Contains(w.Body.String(), "items:") {
 					t.Errorf("the body lacks %q, or names the package: %s", c.detail, w.Body)
@@ -290,7 +290,8 @@ func TestARenameOrMoveThatStopsPartwaySaysWhatWasRecorded(t *testing.T) {
 			there := destinationRow()
 			there.Rows = [][]driver.Value{{parent, nil, "above", destinationVersion, false}}
 			st := &store{}
-			w, _ := sendAt(t, &engine{allowed: all}, st, tag(r.version), r.target+"/move", `{"parent_id":"`+strings.ToUpper(parent)+`"}`, r.row, there)
+			body := `{"parent_id":"` + strings.ToUpper(parent) + `"}`
+			w, _ := sendRequest(t, &engine{allowed: all}, st, postAt(t, tag(r.version), r.target+"/move", body), r.row, there)
 			expectProblem(t, w, http.StatusBadRequest)
 			if !strings.Contains(w.Body.String(), "already in that directory") {
 				t.Errorf("the body doesn't say the item is there: %s", w.Body)

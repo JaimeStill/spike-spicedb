@@ -3,8 +3,8 @@ package service_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -16,6 +16,7 @@ import (
 	"github.com/standards-lab/go-core/graph"
 	"github.com/standards-lab/go-core/graph/graphtest"
 	"github.com/standards-lab/go-core/lifecycle"
+	"github.com/standards-lab/go-core/process/processtest"
 	"github.com/standards-lab/go-database"
 	"github.com/standards-lab/go-web-sdk"
 	"github.com/standards-lab/sqlate/sqltest"
@@ -26,23 +27,10 @@ import (
 	"github.com/JaimeStill/spike-spicedb/internal/settings"
 )
 
-func closedPort(t *testing.T) int {
-	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	port := listener.Addr().(*net.TCPAddr).Port
-	if err := listener.Close(); err != nil {
-		t.Fatal(err)
-	}
-	return port
-}
-
 func config(t *testing.T) *settings.Service {
 	t.Helper()
 	cfg := &settings.Service{
-		Database:        database.Config{Host: "127.0.0.1", Port: new(closedPort(t)), Name: "app", User: "app", Password: "app"},
+		Database:        database.Config{Host: "127.0.0.1", Port: new(processtest.FreePort(t)), Name: "app", User: "app", Password: "app"},
 		SpiceDBEndpoint: "127.0.0.1:1",
 		SpiceDBKey:      "key",
 		Lifecycle:       lifecycle.Config{ShutdownTimeout: coreconfig.Duration(20 * time.Second)},
@@ -103,18 +91,23 @@ func TestStartupVerifiesTheApplierTheListsAndTheItems(t *testing.T) {
 	a.Graph().Replace(a.Nodes().Database, func(s *graph.Scope) (*database.DB, error) {
 		return database.New(pool, s.Use(a.Nodes().Config).Database), nil
 	})
-	sys := build(t, a)
-	if err := sys.Get(a.Nodes().Statements).Start(t.Context()); err != nil {
+	statements := build(t, a).Get(a.Nodes().Statements)
+	if err := statements.Start(t.Context()); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	prepared := strings.Join(recorder.SQL(sqltest.OpPrepare), "\n")
-	for name, text := range map[string]string{
-		"the applier's lock":     "pg_advisory_xact_lock",
-		"the lists' search":      "WITH RECURSIVE viewed",
-		"the items' open a file": "f.content_type, f.size",
+	refusal := errors.New("refused")
+	recorder.FailPrepare = func(string) error { return refusal }
+	err := statements.Start(t.Context())
+	if !errors.Is(err, refusal) {
+		t.Fatalf("Start: %v, want %v", err, refusal)
+	}
+	for name, statement := range map[string]string{
+		"the applier's lock":   "lock_item",
+		"the lists' search":    "search",
+		"the items' open file": "open_file",
 	} {
-		if !strings.Contains(prepared, text) {
-			t.Errorf("%s was never prepared; %q isn't in\n%s", name, text, prepared)
+		if !strings.Contains(err.Error(), statement+": refused") {
+			t.Errorf("a database that refuses every statement doesn't refuse %s, %s:\n%v", name, statement, err)
 		}
 	}
 }

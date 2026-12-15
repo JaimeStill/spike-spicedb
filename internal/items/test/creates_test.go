@@ -49,7 +49,7 @@ var creator = map[string]bool{"create": true}
 
 func create(t *testing.T, e *engine, st *store, target, body string, responses ...sqltest.Response) (*httptest.ResponseRecorder, *sqltest.Recorder) {
 	t.Helper()
-	return sendRequest(t, e, st, httptest.NewRequestWithContext(t.Context(), http.MethodPost, target, strings.NewReader(body)), responses...)
+	return sendRequest(t, e, st, postAt(t, "", target, body), responses...)
 }
 
 func TestACreateChecksCreateOnTheParentThenRunsAtTheVersionRead(t *testing.T) {
