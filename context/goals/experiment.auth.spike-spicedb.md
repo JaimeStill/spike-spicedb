@@ -116,7 +116,7 @@ Two-way. Nothing is released, and the new tables live in databases the spike's t
 
 ## Progress
 
-slices 3/4 committed · standards — · spec — · editor —
+slices 4/4 committed · standards — · spec — · editor —
 
 ## Decisions
 
