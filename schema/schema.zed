@@ -1,5 +1,5 @@
-// The access model for a tree of directories and files.
-// See context/access-model.md
+// The access model for a tree of directories and files, with one permission for each operation.
+// See docs/ontology.md
 
 definition user {}
 
@@ -18,6 +18,16 @@ definition directory {
   permission view = granted + access_parent->view
   permission edit = editor + owner + access_parent->edit
   permission manage = owner + parent->manage
+
+  permission open = view
+  permission create = edit
+  permission rename = edit
+  permission change = edit
+  permission share = manage
+  permission restrict = manage
+  permission unrestrict = manage
+  permission move = manage
+  permission delete = manage
 }
 
 definition file {
@@ -30,4 +40,11 @@ definition file {
   permission view = granted + parent->view
   permission edit = editor + owner + parent->edit
   permission manage = owner + parent->manage
+
+  permission open = view
+  permission rename = edit
+  permission change = edit
+  permission share = manage
+  permission move = manage
+  permission delete = manage
 }

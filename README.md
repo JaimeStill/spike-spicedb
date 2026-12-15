@@ -57,6 +57,24 @@ mise run check
 ```
 
 [schema/schema.zed](schema/schema.zed) defines who may read, edit, and manage each directory and
-file, as [the access model](context/access-model.md) plans.
+file, as [the access model as tested](docs/ontology.md) records.
 [schema/assertions.yaml](schema/assertions.yaml) holds an example tree and the answers the schema
 must give for it, allowed and refused.
+
+## Run the integration suite
+
+The suite in [integration](integration) checks the schema against a running SpiceDB: at 32 directory
+levels and 10 nested groups, at SpiceDB's depth limit, and past it, and as directories are
+restricted and moved, grants change, and items, users, and groups are deleted. It runs on a
+developer's machine with Docker; there is no CI. It needs no running stack:
+
+```sh
+mise run test:integration
+```
+
+The mise task builds and starts a second PostgreSQL and SpiceDB, as the compose project
+`spike-spicedb-test` on ports 5447 and 50052 (`INTEGRATION_POSTGRES_PORT` and
+`INTEGRATION_SPICEDB_PORT` change them), runs the suite, and removes that stack and its data
+whatever the result. It never touches the development stack. The suite prints the depth it measured
+and how a shallow grant beside a chain too deep answered; [the ontology](docs/ontology.md) records
+them.

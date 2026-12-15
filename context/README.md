@@ -29,7 +29,8 @@ Each item's result gets its own page under `docs/`, linked here when it lands.
 [SpiceDB: limits and setup findings](../docs/spicedb-setup.md) is background for them and answers
 none: it covers missed writes (item 3) and the delay after a revoke (item 4).
 
-1. The schema answers every scenario correctly, nested groups and restricted directories included.
+1. The schema answers every scenario correctly, nested groups and restricted directories included:
+   [the access model as tested](../docs/ontology.md).
 2. Lists match an independent evaluator exactly, with no copy of SpiceDB's relationships.
 3. A failure in either store never leaves access wrong for good.
 4. A revoke applies the next time an item is opened, and the delay in lists is measured.
@@ -46,8 +47,8 @@ none: it covers missed writes (item 3) and the delay after a revoke (item 4).
   [a scenario](../README.md#run-the-scenario) over `blobfs`'s tree
 - **first schema** (built): the [SpiceDB schema](../schema/schema.zed) for users, nested groups,
   directories, and files, and its [assertions](../schema/assertions.yaml)
-- **full schema** (planned): the schema that answers every scenario, and the
-  [access model](access-model.md) it expresses
+- **full schema** (built): the schema that answers every scenario, with one permission for each
+  operation, and [the access model as tested](../docs/ontology.md)
 - **lists** (planned): exact pages and totals from the caller's grants and the tree in SQL
 - **go-access** (planned): the interface, its conformance suite, and the `spicedb` and `postgres`
   sub-modules, each a nested module

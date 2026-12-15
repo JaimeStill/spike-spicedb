@@ -1,12 +1,14 @@
-# The answers the schema must give. Under directory:root, projects inherits its access and payroll
-# is restricted: payroll has no access_parent.
-# See context/access-model.md
+# The answers the schema must give. Under directory:root, projects inherits its access, and payroll
+# and legal are restricted. Under payroll, payslips inherits and audits is restricted again. Groups
+# nest company > staff > engineering.
+# See docs/ontology.md
 schemaFile: "schema.zed"
 
 relationships: |-
   group:engineering#member@user:nora
   group:staff#member@group:engineering#member
   group:staff#member@user:sam
+  group:company#member@group:staff#member
   group:writers#member@user:wes
   group:leads#member@user:lena
 
@@ -19,6 +21,8 @@ relationships: |-
   file:notes#owner@group:leads#member
   file:notes#editor@group:writers#member
   file:notes#viewer@group:staff#member
+  file:policy#parent@directory:root
+  file:policy#viewer@group:company#member
 
   directory:projects#parent@directory:root
   directory:projects#access_parent@directory:root
@@ -38,6 +42,14 @@ relationships: |-
   directory:payslips#parent@directory:payroll
   directory:payslips#access_parent@directory:payroll
   file:december#parent@directory:payslips
+  directory:audits#parent@directory:payroll
+  directory:audits#viewer@user:aria
+  file:findings#parent@directory:audits
+  file:findings#viewer@user:fay
+
+  directory:legal#parent@directory:root
+  directory:legal#viewer@user:olivia
+  file:contract#parent@directory:legal
 
 assertions:
   assertTrue:
@@ -51,6 +63,19 @@ assertions:
     - "directory:projects#manage@user:olivia"
     - "file:roadmap#manage@user:olivia"
 
+    - "directory:root#view@user:olivia"
+    - "directory:root#edit@user:olivia"
+    - "directory:root#manage@user:olivia"
+    - "file:handbook#view@user:olivia"
+    - "file:handbook#edit@user:olivia"
+    - "file:handbook#manage@user:olivia"
+    - "file:notes#view@user:olivia"
+    - "file:notes#manage@user:olivia"
+    - "file:policy#view@user:olivia"
+    - "file:budget#view@user:olivia"
+    - "file:budget#edit@user:olivia"
+    - "file:budget#manage@user:olivia"
+
     - "directory:projects#granted@user:nora"
     - "directory:projects#view@user:nora"
     - "file:roadmap#view@user:nora"
@@ -60,6 +85,10 @@ assertions:
     - "file:notes#view@user:nora"
     - "file:notes#edit@user:wes"
     - "file:notes#manage@user:lena"
+
+    - "file:policy#granted@user:nora"
+    - "file:policy#view@user:nora"
+    - "file:policy#view@user:sam"
 
     - "file:roadmap#granted@user:finn"
     - "file:roadmap#view@user:finn"
@@ -82,6 +111,60 @@ assertions:
     - "file:salaries#manage@user:olivia"
     - "directory:payslips#manage@user:olivia"
     - "file:december#manage@user:olivia"
+
+    - "directory:audits#view@user:aria"
+    - "file:findings#view@user:aria"
+    - "directory:audits#manage@user:paula"
+    - "file:findings#manage@user:paula"
+    - "directory:audits#manage@user:olivia"
+    - "file:findings#manage@user:olivia"
+    - "file:findings#granted@user:fay"
+    - "file:findings#view@user:fay"
+
+    - "directory:legal#view@user:olivia"
+    - "file:contract#view@user:olivia"
+    - "directory:legal#manage@user:olivia"
+    - "file:contract#manage@user:olivia"
+
+    - "directory:projects#open@user:nora"
+    - "directory:projects#create@user:wes"
+    - "directory:projects#rename@user:wes"
+    - "directory:projects#change@user:wes"
+    - "directory:projects#share@user:lena"
+    - "directory:projects#restrict@user:lena"
+    - "directory:projects#unrestrict@user:lena"
+    - "directory:projects#move@user:lena"
+    - "directory:projects#delete@user:lena"
+    - "file:roadmap#open@user:finn"
+    - "file:roadmap#rename@user:eli"
+    - "file:roadmap#change@user:eli"
+    - "file:roadmap#share@user:olivia"
+    - "file:roadmap#move@user:olivia"
+    - "file:roadmap#delete@user:olivia"
+
+    - "directory:payroll#share@user:olivia"
+    - "directory:payroll#restrict@user:olivia"
+    - "directory:payroll#unrestrict@user:olivia"
+    - "directory:payroll#move@user:olivia"
+    - "directory:payroll#delete@user:olivia"
+    - "file:salaries#share@user:olivia"
+    - "file:salaries#move@user:olivia"
+    - "file:salaries#delete@user:olivia"
+    - "directory:payroll#open@user:priya"
+    - "directory:payroll#create@user:pete"
+    - "directory:payroll#rename@user:pete"
+    - "directory:payroll#change@user:pete"
+    - "directory:payroll#share@user:paula"
+    - "directory:payroll#restrict@user:paula"
+    - "directory:payroll#unrestrict@user:paula"
+    - "directory:payroll#move@user:paula"
+    - "directory:payroll#delete@user:paula"
+    - "file:salaries#open@user:priya"
+    - "file:salaries#rename@user:pete"
+    - "file:salaries#change@user:pete"
+    - "file:salaries#share@user:paula"
+    - "file:salaries#move@user:paula"
+    - "file:salaries#delete@user:paula"
   assertFalse:
     - "directory:projects#granted@user:vera"
     - "file:roadmap#granted@user:vera"
@@ -98,6 +181,11 @@ assertions:
     - "file:notes#manage@user:nora"
     - "file:notes#manage@user:wes"
 
+    - "file:policy#view@user:wes"
+    - "file:policy#view@user:lena"
+    - "file:policy#edit@user:nora"
+    - "file:policy#manage@user:nora"
+
     - "directory:projects#view@user:finn"
     - "file:roadmap#edit@user:finn"
     - "file:handbook#manage@user:finn"
@@ -109,6 +197,10 @@ assertions:
     - "directory:payroll#view@user:nora"
     - "directory:payroll#edit@user:eli"
     - "file:salaries#edit@user:eli"
+    - "file:december#view@user:eli"
+    - "directory:legal#view@user:vera"
+    - "directory:legal#view@user:eli"
+    - "file:contract#edit@user:eli"
 
     - "directory:payroll#view@user:olivia"
     - "directory:payroll#edit@user:olivia"
@@ -119,3 +211,78 @@ assertions:
     - "directory:root#view@user:priya"
     - "directory:root#manage@user:paula"
     - "directory:payroll#edit@user:priya"
+
+    - "directory:audits#view@user:priya"
+    - "directory:audits#view@user:pete"
+    - "directory:audits#edit@user:pete"
+    - "directory:audits#view@user:paula"
+    - "file:findings#view@user:priya"
+    - "file:findings#view@user:paula"
+    - "directory:audits#view@user:olivia"
+    - "file:findings#view@user:olivia"
+    - "directory:payroll#view@user:aria"
+    - "file:salaries#view@user:aria"
+    - "directory:audits#manage@user:aria"
+    - "directory:audits#view@user:fay"
+    - "directory:payroll#view@user:fay"
+    - "file:findings#edit@user:fay"
+    - "file:findings#manage@user:fay"
+
+    - "directory:legal#edit@user:olivia"
+    - "file:contract#edit@user:olivia"
+
+    - "directory:projects#open@user:finn"
+    - "directory:projects#create@user:nora"
+    - "directory:projects#rename@user:nora"
+    - "directory:projects#change@user:nora"
+    - "directory:projects#share@user:wes"
+    - "directory:projects#restrict@user:wes"
+    - "directory:projects#unrestrict@user:wes"
+    - "directory:projects#move@user:wes"
+    - "directory:projects#delete@user:wes"
+    - "file:roadmap#open@user:priya"
+    - "file:roadmap#rename@user:finn"
+    - "file:roadmap#change@user:finn"
+    - "file:roadmap#share@user:eli"
+    - "file:roadmap#move@user:eli"
+    - "file:roadmap#delete@user:eli"
+
+    - "directory:payroll#open@user:olivia"
+    - "directory:payroll#create@user:olivia"
+    - "directory:payroll#rename@user:olivia"
+    - "directory:payroll#change@user:olivia"
+    - "file:salaries#open@user:olivia"
+    - "file:salaries#rename@user:olivia"
+    - "file:salaries#change@user:olivia"
+    - "directory:payroll#create@user:priya"
+    - "directory:payroll#rename@user:priya"
+    - "directory:payroll#change@user:priya"
+    - "directory:payroll#share@user:pete"
+    - "directory:payroll#restrict@user:pete"
+    - "directory:payroll#unrestrict@user:pete"
+    - "directory:payroll#move@user:pete"
+    - "directory:payroll#delete@user:pete"
+    - "file:salaries#rename@user:priya"
+    - "file:salaries#change@user:priya"
+    - "file:salaries#share@user:pete"
+    - "file:salaries#move@user:pete"
+    - "file:salaries#delete@user:pete"
+
+    - "file:contract#view@user:vera"
+    - "directory:payroll#view@user:eli"
+    - "file:salaries#view@user:eli"
+    - "file:contract#view@user:eli"
+    - "directory:legal#edit@user:eli"
+    - "directory:payslips#view@user:eli"
+    - "directory:audits#view@user:vera"
+    - "file:findings#view@user:vera"
+    - "directory:audits#view@user:eli"
+    - "file:findings#view@user:eli"
+    - "directory:payroll#open@user:vera"
+    - "file:salaries#open@user:vera"
+    - "directory:legal#open@user:vera"
+    - "file:contract#open@user:vera"
+    - "directory:payroll#open@user:eli"
+    - "file:salaries#open@user:eli"
+    - "directory:legal#open@user:eli"
+    - "file:contract#open@user:eli"
