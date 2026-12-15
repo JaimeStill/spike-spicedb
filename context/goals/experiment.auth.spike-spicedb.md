@@ -1,8 +1,8 @@
 # goal · experiment.auth.spike-spicedb
 
-- **State:** brief ready
-- **Task:** reliable-writes
-- **Branch:** reliable-writes
+- **State:** idle
+- **Task:** none
+- **Branch:** none
 
 ## Tasks
 
@@ -11,7 +11,7 @@
 3. [x] lists
 4. [x] library-design
 5. [x] libraries
-6. [ ] reliable-writes
+6. [x] reliable-writes
 7. [ ] service
 8. [ ] proof
 9. [ ] answer
@@ -113,10 +113,6 @@ Documentation corrected with the slices:
 **Door**
 
 Two-way. Nothing is released, and the new tables live in databases the spike's tasks can rebuild.
-
-## Progress
-
-slices 4/4 committed · standards done · spec done · editor done
 
 ## Decisions
 
