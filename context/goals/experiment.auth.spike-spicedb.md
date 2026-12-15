@@ -113,7 +113,7 @@ Two-way: the spike releases nothing, and every piece stays inside this repositor
 
 ## Progress
 
-slices 4/6 committed · standards — · spec — · editor —
+slices 5/6 committed · standards — · spec — · editor —
 - slice 1: left the setup page's `minimize_latency` freshness observation as is; a re-probe missed writes on v1.57.2 and v1.58.0 alike. For `proof`, which measures the delay after a revoke.
 
 ## Decisions
