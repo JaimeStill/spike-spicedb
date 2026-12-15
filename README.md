@@ -59,11 +59,17 @@ schema, the tree's relationships, and the grants to SpiceDB, then asks SpiceDB w
 starts with a matrix of each user's permissions on each path, then prints each check's expected and
 actual answer. Last, it revokes one grant, which the matrix still shows, and repeats that grant's
 check. It exits nonzero if any answer differs from the expected one. The tree and the expected
-answers are in [internal/app/scenario.go](internal/app/scenario.go). You can run it again at any
-time: it gives the same result, and finishes a run that was interrupted.
+answers are in [internal/app/scenario.go](internal/app/scenario.go). While only
+this program has changed its tree, you can run it again at any time: it gives the same result, and
+finishes a run that was interrupted.
 
-If you remove a grant or change the tree in that file, run `mise run db:reset` and `mise run db:up`
-first, because the program deletes the one grant it revokes and nothing else.
+Start from an empty stack, with `mise run db:reset` and then `mise run db:up`, in two cases:
+
+- You removed a grant or changed the tree in that file. The program deletes the one grant it revokes
+  and nothing else.
+- You renamed, moved, or restricted part of its tree through [the service](#run-the-service). The
+  program writes the links of its own tree without reading what the service recorded, so it would let
+  the readers above back into a directory that the service restricted.
 
 ## Run the service
 

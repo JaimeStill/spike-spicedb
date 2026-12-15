@@ -92,9 +92,10 @@ item being renamed or moved, the answer is 412, as for any other version but its
 recorded either way. [What that leaves open](libraries.md#the-version-guard) is in the libraries as
 designed.
 
-A change commits to PostgreSQL first, then is applied to SpiceDB. If either fails, the answer is a
-503, whose `type` says whether the change was recorded. A rename has nothing to apply, so its 503
-always means that nothing was recorded.
+A change commits to PostgreSQL first, then is applied to SpiceDB. A change that fails before the
+commit, or after it, is usually a 503, whose `type` says whether the change was recorded. A rename
+has nothing to apply, so its 503 always means that nothing was recorded. When the commit itself
+fails, the answer is a 500 that says the change may be recorded, because the service can't tell.
 
 ### Recorded, not yet applied
 
@@ -135,8 +136,8 @@ Errors are [problem documents](https://www.rfc-editor.org/rfc/rfc9457):
 | 412 | the item to rename or move isn't at the version in `If-Match` |
 | 413 | the body is over 16 KiB |
 | 428 | a rename or a move has no `If-Match` |
-| 500 | the service failed; if the body says that the change may be recorded, its commit failed partway, and making it again is safe: a create that was recorded is then refused, because its name is taken, and so is a rename or a move with the same `If-Match`, because the version has changed |
-| 503 | a store didn't answer, or the request ran out of time; [a change's 503](#changes) says whether it was recorded |
+| 500 | the service failed, or PostgreSQL closed the request's connection as it stopped; if the body says that the change may be recorded, its commit failed partway, and making it again is safe: a create that was recorded is then refused, because its name is taken, and so is a rename or a move with the same `If-Match`, because the version has changed |
+| 503 | a store couldn't be reached or didn't answer, or the request ran out of time; [a change's 503](#changes) says whether it was recorded |
 
 ## Limits and shutdown
 
