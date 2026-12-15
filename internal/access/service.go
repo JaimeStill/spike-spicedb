@@ -22,6 +22,10 @@ import (
 // carries.
 const ImportBatch = 1_000
 
+// LookupBatch is the most resources one Lookup returns, SpiceDB's default
+// cap on a LookupResources limit.
+const LookupBatch = 1_000
+
 // Service is a client of SpiceDB. Its methods are safe for concurrent use.
 type Service struct {
 	client *authzed.Client
@@ -190,6 +194,54 @@ func (s *Service) AllowedAmong(ctx context.Context, freshness *v1.ZedToken, item
 		allowed[i] = answer
 	}
 	return allowed, nil
+}
+
+// Lookup returns the ids of the resources of resourceType on which subject
+// has permission, at most page.Limit of them, after page.After, at least as
+// fresh as freshness, or with minimize_latency when freshness is nil. It
+// refuses a limit above LookupBatch.
+func (s *Service) Lookup(ctx context.Context, freshness *v1.ZedToken, subject *v1.SubjectReference, permission, resourceType string, page LookupPage) (Found, error) {
+	limit := page.Limit
+	switch {
+	case limit == 0:
+		limit = LookupBatch
+	case limit < 0 || limit > LookupBatch:
+		return Found{}, fmt.Errorf("the lookup limit %d is outside 1 to %d", limit, LookupBatch)
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stream, err := s.client.LookupResources(ctx, &v1.LookupResourcesRequest{
+		Consistency:        consistency(freshness),
+		ResourceObjectType: resourceType,
+		Permission:         permission,
+		Subject:            subject,
+		OptionalLimit:      uint32(limit),
+		OptionalCursor:     page.After,
+	})
+	if err != nil {
+		return Found{}, err
+	}
+	var found Found
+	var last *v1.Cursor
+	returned := 0
+	for {
+		response, err := stream.Recv()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return Found{}, err
+		}
+		returned++
+		last = response.AfterResultCursor
+		if response.Permissionship == v1.LookupPermissionship_LOOKUP_PERMISSIONSHIP_HAS_PERMISSION {
+			found.IDs = append(found.IDs, response.ResourceObjectId)
+		}
+	}
+	if returned == limit {
+		found.Next = last
+	}
+	return found, nil
 }
 
 func asked(item *v1.CheckBulkPermissionsRequestItem) string {

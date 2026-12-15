@@ -19,6 +19,7 @@ type store struct {
 	stmts                  *query.Statements
 	directoryPageStmt      query.Projection[Entry]
 	restrictedChildrenStmt query.Rows[string]
+	sharedWithMeStmt       query.Projection[Entry]
 }
 
 func newStore() (*store, error) {
@@ -34,6 +35,7 @@ func newStore() (*store, error) {
 		stmts:                  stmts,
 		directoryPageStmt:      stmts.Statement("directory_page").Project(scanEntry),
 		restrictedChildrenStmt: stmts.Statement("restricted_children").Scan(query.Scalar[string]),
+		sharedWithMeStmt:       stmts.Statement("shared_with_me").Project(scanEntry),
 	}, nil
 }
 
@@ -46,7 +48,7 @@ func scanEntry(row query.Row) (Entry, error) {
 }
 
 func (st *store) verify(ctx context.Context, sess sqlate.Session) error {
-	return query.Verify(ctx, sess, st.stmts, st.directoryPageStmt)
+	return query.Verify(ctx, sess, st.stmts, st.directoryPageStmt, st.sharedWithMeStmt)
 }
 
 func (st *store) restrictedChildren(ctx context.Context, sess sqlate.Session, directoryID string) ([]string, error) {
@@ -59,4 +61,12 @@ func (st *store) directoryPage(ctx context.Context, sess sqlate.Session, directo
 		return st.directoryPageStmt.List(ctx, sess, byName, query.Page{Number: 1, Size: size}, args)
 	}
 	return st.directoryPageStmt.Continue(ctx, sess, byName, after, size, args)
+}
+
+func (st *store) sharedWithMe(ctx context.Context, sess sqlate.Session, directories, files []string, size int, after query.Cursor) (query.Collection[Entry], error) {
+	args := query.Args{"directories": directories, "files": files}
+	if after == "" {
+		return st.sharedWithMeStmt.List(ctx, sess, byName, query.Page{Number: 1, Size: size}, args)
+	}
+	return st.sharedWithMeStmt.Continue(ctx, sess, byName, after, size, args)
 }

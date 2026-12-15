@@ -5,10 +5,14 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"errors"
+	"fmt"
+	"slices"
+	"strconv"
 	"testing"
 
 	v1 "github.com/authzed/authzed-go/proto/authzed/api/v1"
 
+	"github.com/JaimeStill/spike-spicedb/internal/access"
 	"github.com/JaimeStill/spike-spicedb/internal/lists"
 )
 
@@ -19,15 +23,19 @@ const (
 
 var errUnreachable = errors.New("the database is unreachable")
 
-type session struct{ calls int }
+type session struct {
+	calls int
+	args  [][]any
+}
 
 func (s *session) ExecContext(context.Context, string, ...any) (sql.Result, error) {
 	s.calls++
 	return nil, errUnreachable
 }
 
-func (s *session) QueryContext(context.Context, string, ...any) (*sql.Rows, error) {
+func (s *session) QueryContext(_ context.Context, _ string, args ...any) (*sql.Rows, error) {
 	s.calls++
+	s.args = append(s.args, args)
 	return nil, errUnreachable
 }
 
@@ -43,11 +51,21 @@ type check struct {
 	resource   *v1.ObjectReference
 }
 
+type lookup struct {
+	freshness    *v1.ZedToken
+	subject      *v1.SubjectReference
+	permission   string
+	resourceType string
+	page         access.LookupPage
+}
+
 type authority struct {
-	open   bool
-	err    error
-	checks []check
-	bulk   int
+	open    bool
+	err     error
+	checks  []check
+	bulk    int
+	granted map[string][]string
+	lookups []lookup
 }
 
 func (a *authority) Allowed(_ context.Context, freshness *v1.ZedToken, subject *v1.SubjectReference, permission string, resource *v1.ObjectReference) (bool, error) {
@@ -58,6 +76,24 @@ func (a *authority) Allowed(_ context.Context, freshness *v1.ZedToken, subject *
 func (a *authority) AllowedAmong(_ context.Context, _ *v1.ZedToken, items []*v1.CheckBulkPermissionsRequestItem) ([]bool, error) {
 	a.bulk++
 	return make([]bool, len(items)), nil
+}
+
+func (a *authority) Lookup(_ context.Context, freshness *v1.ZedToken, subject *v1.SubjectReference, permission, resourceType string, page access.LookupPage) (access.Found, error) {
+	a.lookups = append(a.lookups, lookup{freshness, subject, permission, resourceType, page})
+	if a.err != nil {
+		return access.Found{}, a.err
+	}
+	start := 0
+	if page.After != nil {
+		start, _ = strconv.Atoi(page.After.Token)
+	}
+	all := a.granted[resourceType]
+	end := min(start+page.Limit, len(all))
+	found := access.Found{IDs: all[start:end]}
+	if end-start == page.Limit {
+		found.Next = &v1.Cursor{Token: strconv.Itoa(end)}
+	}
+	return found, nil
 }
 
 func newService(t *testing.T, a *authority) (*lists.Service, *session) {
@@ -178,6 +214,195 @@ func TestNewRequiresItsInputs(t *testing.T) {
 				}
 			}()
 			build()
+		})
+	}
+}
+
+func ids(prefix string, n int) []string {
+	out := make([]string, n)
+	for i := range out {
+		out[i] = fmt.Sprintf("%s-%05d", prefix, i)
+	}
+	return out
+}
+
+func boundIDs(t *testing.T, db *session) (directories, files []string) {
+	t.Helper()
+	if len(db.args) != 1 || len(db.args[0]) < 2 {
+		t.Fatalf("%d statements with arguments %v, want one bound to the two id arrays", len(db.args), db.args)
+	}
+	directories, okD := db.args[0][0].([]string)
+	files, okF := db.args[0][1].([]string)
+	if !okD || !okF {
+		t.Fatalf("the statement's first arguments are %T and %T, want two []string", db.args[0][0], db.args[0][1])
+	}
+	return directories, files
+}
+
+func TestSharedWithMeFollowsEachLookupsCursor(t *testing.T) {
+	directories, files := ids("d", 2*access.LookupBatch+500), ids("f", 10)
+	a := &authority{granted: map[string][]string{"directory": directories, "file": files}}
+	s, db := newService(t, a)
+	_, err := s.SharedWithMe(t.Context(), callerID, lists.Page{}, lists.ListOptions{})
+	if !errors.Is(err, errUnreachable) {
+		t.Fatalf("SharedWithMe: %v, want the database's error", err)
+	}
+	type asked struct {
+		resourceType string
+		limit        int
+		after        string
+	}
+	var got []asked
+	for _, l := range a.lookups {
+		if l.permission != "granted" {
+			t.Errorf("looked up %s, want granted", l.permission)
+		}
+		if l.subject.Object.ObjectType != "user" || l.subject.Object.ObjectId != callerID || l.subject.OptionalRelation != "" {
+			t.Errorf("looked up for %v, want the user %s", l.subject, callerID)
+		}
+		after := ""
+		if l.page.After != nil {
+			after = l.page.After.Token
+		}
+		got = append(got, asked{l.resourceType, l.page.Limit, after})
+	}
+	want := []asked{
+		{"directory", access.LookupBatch, ""},
+		{"directory", access.LookupBatch, "1000"},
+		{"directory", access.LookupBatch, "2000"},
+		{"file", access.LookupBatch, ""},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("lookups %v, want %v", got, want)
+	}
+	boundD, boundF := boundIDs(t, db)
+	if !slices.Equal(boundD, directories) || !slices.Equal(boundF, files) {
+		t.Errorf("bound %d directories and %d files, want %d and %d", len(boundD), len(boundF), len(directories), len(files))
+	}
+}
+
+func TestSharedWithMeAsksOnePastTheCap(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		directories int
+		files       int
+		max         int
+		refused     bool
+		lastLimit   int
+	}{
+		{"one below the cap", 3, 1, 5, false, 3},
+		{"at the cap", 3, 2, 5, false, 3},
+		{"one past the cap", 3, 3, 5, true, 3},
+		{"past the cap in directories alone", 7, 0, 5, true, 6},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := &authority{granted: map[string][]string{"directory": ids("d", tc.directories), "file": ids("f", tc.files)}}
+			s, db := newService(t, a)
+			_, err := s.SharedWithMe(t.Context(), callerID, lists.Page{}, lists.ListOptions{MaxGrants: tc.max})
+			if tc.refused {
+				if !errors.Is(err, lists.ErrTooManyGrants) {
+					t.Errorf("SharedWithMe: %v, want ErrTooManyGrants", err)
+				}
+				if db.calls != 0 {
+					t.Errorf("a refused list ran %d statements, want none", db.calls)
+				}
+			} else if !errors.Is(err, errUnreachable) {
+				t.Errorf("SharedWithMe: %v, want the database's error", err)
+			}
+			if first := a.lookups[0].page.Limit; first != tc.max+1 {
+				t.Errorf("the first lookup's limit is %d, want %d, one past the cap", first, tc.max+1)
+			}
+			if last := a.lookups[len(a.lookups)-1].page.Limit; last != tc.lastLimit {
+				t.Errorf("the last lookup's limit is %d, want %d", last, tc.lastLimit)
+			}
+		})
+	}
+}
+
+func TestSharedWithMeDefaultsItsCap(t *testing.T) {
+	for _, maxGrants := range []int{0, -1} {
+		a := &authority{granted: map[string][]string{}}
+		s, _ := newService(t, a)
+		_, _ = s.SharedWithMe(t.Context(), callerID, lists.Page{}, lists.ListOptions{MaxGrants: maxGrants})
+		if len(a.lookups) != 2 {
+			t.Fatalf("MaxGrants %d: %d lookups, want 2", maxGrants, len(a.lookups))
+		}
+		for _, l := range a.lookups {
+			if l.page.Limit != access.LookupBatch {
+				t.Errorf("MaxGrants %d: a limit of %d, want %d", maxGrants, l.page.Limit, access.LookupBatch)
+			}
+		}
+	}
+}
+
+func TestSharedWithMeCountsEachItemOnce(t *testing.T) {
+	directories := []string{"d1", "d2", "d1", "d3", "d2"}
+	a := &authority{granted: map[string][]string{"directory": directories, "file": {"f1", "f1"}}}
+	s, db := newService(t, a)
+	_, err := s.SharedWithMe(t.Context(), callerID, lists.Page{}, lists.ListOptions{MaxGrants: 4})
+	if !errors.Is(err, errUnreachable) {
+		t.Fatalf("SharedWithMe: %v, want the database's error, four items within the cap of 4", err)
+	}
+	boundD, boundF := boundIDs(t, db)
+	if !slices.Equal(boundD, []string{"d1", "d2", "d3"}) || !slices.Equal(boundF, []string{"f1"}) {
+		t.Errorf("bound directories %v and files %v, want [d1 d2 d3] and [f1]", boundD, boundF)
+	}
+}
+
+func TestSharedWithMeBindsEmptyArraysForNoGrants(t *testing.T) {
+	s, db := newService(t, &authority{granted: map[string][]string{}})
+	_, _ = s.SharedWithMe(t.Context(), callerID, lists.Page{}, lists.ListOptions{})
+	boundD, boundF := boundIDs(t, db)
+	if boundD == nil || boundF == nil || len(boundD)+len(boundF) != 0 {
+		t.Errorf("bound %#v and %#v, want two empty arrays", boundD, boundF)
+	}
+}
+
+func TestSharedWithMePassesItsFreshness(t *testing.T) {
+	token := &v1.ZedToken{Token: "written"}
+	for _, opts := range []lists.ListOptions{{}, {Freshness: token}} {
+		a := &authority{granted: map[string][]string{}}
+		s, _ := newService(t, a)
+		_, _ = s.SharedWithMe(t.Context(), callerID, lists.Page{}, opts)
+		for _, l := range a.lookups {
+			if l.freshness != opts.Freshness {
+				t.Errorf("a lookup carried %v, want %v", l.freshness, opts.Freshness)
+			}
+		}
+	}
+}
+
+func TestSharedWithMeFailsWithItsLookup(t *testing.T) {
+	failure := errors.New("SpiceDB is unavailable")
+	s, db := newService(t, &authority{err: failure})
+	_, err := s.SharedWithMe(t.Context(), callerID, lists.Page{}, lists.ListOptions{})
+	if !errors.Is(err, failure) {
+		t.Errorf("SharedWithMe: %v, want the lookup's error", err)
+	}
+	if db.calls != 0 {
+		t.Errorf("a failed lookup ran %d statements, want none", db.calls)
+	}
+}
+
+func TestSharedWithMeRefusesBadPagesBeforeLookingUp(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		page lists.Page
+		want error
+	}{
+		{"a cursor not issued", lists.Page{After: "!!!"}, lists.ErrCursor},
+		{"a negative size", lists.Page{Size: -1}, lists.ErrPageSize},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := &authority{}
+			s, _ := newService(t, a)
+			_, err := s.SharedWithMe(t.Context(), callerID, tc.page, lists.ListOptions{})
+			if !errors.Is(err, tc.want) {
+				t.Errorf("SharedWithMe: %v, want %v", err, tc.want)
+			}
+			if len(a.lookups) != 0 {
+				t.Errorf("%d lookups, want none", len(a.lookups))
+			}
 		})
 	}
 }

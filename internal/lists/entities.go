@@ -13,6 +13,9 @@ const (
 	DefaultPageSize = 50
 	// MaxPageSize is the most entries a page holds.
 	MaxPageSize = 1_000
+	// DefaultMaxGrants is the most grants SharedWithMe lists when
+	// ListOptions.MaxGrants is 0.
+	DefaultMaxGrants = 10_000
 )
 
 // Kind is what an entry is: a directory or a file.
@@ -58,6 +61,16 @@ type ListOptions struct {
 	// Freshness is the token SpiceDB's answers must be at least as fresh
 	// as. The default, nil, answers with minimize_latency.
 	Freshness *v1.ZedToken
+	// MaxGrants is the most grants SharedWithMe lists; a caller with more
+	// is ErrTooManyGrants. The default, 0 or below, is DefaultMaxGrants.
+	MaxGrants int
+}
+
+func (o ListOptions) maxGrants() int {
+	if o.MaxGrants < 1 {
+		return DefaultMaxGrants
+	}
+	return o.MaxGrants
 }
 
 // Cursor is an opaque position in one list, issued as Listing.Next and

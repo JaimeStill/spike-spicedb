@@ -25,7 +25,7 @@ const listPageSize = 3
 
 type countedAuthority struct {
 	*access.Service
-	checks, bulks atomic.Int64
+	checks, bulks, lookups atomic.Int64
 }
 
 func (a *countedAuthority) Allowed(ctx context.Context, freshness *v1.ZedToken, subject *v1.SubjectReference, permission string, resource *v1.ObjectReference) (bool, error) {
@@ -36,6 +36,11 @@ func (a *countedAuthority) Allowed(ctx context.Context, freshness *v1.ZedToken, 
 func (a *countedAuthority) AllowedAmong(ctx context.Context, freshness *v1.ZedToken, items []*v1.CheckBulkPermissionsRequestItem) ([]bool, error) {
 	a.bulks.Add(1)
 	return a.Service.AllowedAmong(ctx, freshness, items)
+}
+
+func (a *countedAuthority) Lookup(ctx context.Context, freshness *v1.ZedToken, subject *v1.SubjectReference, permission, resourceType string, page access.LookupPage) (access.Found, error) {
+	a.lookups.Add(1)
+	return a.Service.Lookup(ctx, freshness, subject, permission, resourceType, page)
 }
 
 type child struct {

@@ -36,3 +36,18 @@ func User(id string) *v1.SubjectReference {
 func Members(group string) *v1.SubjectReference {
 	return &v1.SubjectReference{Object: Object("group", group), OptionalRelation: "member"}
 }
+
+// LookupPage asks Service.Lookup for one batch of a lookup: at most Limit
+// resources, or LookupBatch when Limit is 0, after the cursor After, or from
+// the first when After is nil.
+type LookupPage struct {
+	Limit int
+	After *v1.Cursor
+}
+
+// Found is one batch of a lookup: the ids of the resources found, and the
+// cursor that continues past them, nil once no more remain.
+type Found struct {
+	IDs  []string
+	Next *v1.Cursor
+}

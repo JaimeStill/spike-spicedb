@@ -16,6 +16,7 @@ import (
 type Authority interface {
 	Allowed(ctx context.Context, freshness *v1.ZedToken, subject *v1.SubjectReference, permission string, resource *v1.ObjectReference) (bool, error)
 	AllowedAmong(ctx context.Context, freshness *v1.ZedToken, items []*v1.CheckBulkPermissionsRequestItem) ([]bool, error)
+	Lookup(ctx context.Context, freshness *v1.ZedToken, subject *v1.SubjectReference, permission, resourceType string, page access.LookupPage) (access.Found, error)
 }
 
 // Service builds the lists from the caller's answers from an Authority and
@@ -116,6 +117,66 @@ func (s *Service) sortRestricted(ctx context.Context, freshness *v1.ZedToken, us
 		}
 	}
 	return opened, nameOnly, nil
+}
+
+const sharedList = "shared"
+
+// SharedWithMe returns one page of the items the user caller holds a grant
+// on, directly or through nested groups, each once, ordered by name, then
+// kind, then id: every active directory and available file on which
+// SpiceDB answers granted. SpiceDB answers one lookup of granted on each of
+// directory and file, followed in batches of at most access.LookupBatch. It
+// is ErrTooManyGrants when the caller holds more grants than
+// opts.MaxGrants.
+func (s *Service) SharedWithMe(ctx context.Context, caller string, page Page, opts ListOptions) (Listing, error) {
+	size, after, err := page.resolve(sharedList, caller)
+	if err != nil {
+		return Listing{}, err
+	}
+	granted, err := s.granted(ctx, caller, opts)
+	if err != nil {
+		return Listing{}, err
+	}
+	c, err := s.store.sharedWithMe(ctx, s.db, granted[KindDirectory], granted[KindFile], size, after)
+	if errors.As(err, new(*query.CursorError)) {
+		return Listing{}, ErrCursor
+	}
+	if err != nil {
+		return Listing{}, fmt.Errorf("lists: shared with %s: %w", caller, err)
+	}
+	return Listing{Entries: c.Items, Next: encodeCursor(sharedList, caller, c.Next), Total: c.Total}, nil
+}
+
+func (s *Service) granted(ctx context.Context, caller string, opts ListOptions) (map[Kind][]string, error) {
+	user, limit := access.User(caller), opts.maxGrants()
+	granted := map[Kind][]string{KindDirectory: {}, KindFile: {}}
+	count := 0
+	for _, kind := range []Kind{KindDirectory, KindFile} {
+		seen := map[string]bool{}
+		var after *v1.Cursor
+		for {
+			found, err := s.authority.Lookup(ctx, opts.Freshness, user, "granted", string(kind),
+				access.LookupPage{Limit: min(access.LookupBatch, limit+1-count), After: after})
+			if err != nil {
+				return nil, fmt.Errorf("lists: shared with %s: granted on %s: %w", caller, kind, err)
+			}
+			for _, id := range found.IDs {
+				if !seen[id] {
+					seen[id] = true
+					granted[kind] = append(granted[kind], id)
+					count++
+				}
+			}
+			if count > limit {
+				return nil, ErrTooManyGrants
+			}
+			if found.Next == nil {
+				break
+			}
+			after = found.Next
+		}
+	}
+	return granted, nil
 }
 
 func (p Page) resolve(list, of string) (int, query.Cursor, error) {
