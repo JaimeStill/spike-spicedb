@@ -5,10 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
+
+	"github.com/standards-lab/go-database"
+	"github.com/standards-lab/go-database/postgres"
 
 	access "github.com/JaimeStill/spike-spicedb/go-access"
 	"github.com/JaimeStill/spike-spicedb/go-access/spicedb"
+	"github.com/JaimeStill/spike-spicedb/internal/settings"
 	"github.com/JaimeStill/spike-spicedb/internal/tree"
 	"github.com/JaimeStill/spike-spicedb/schema"
 )
@@ -25,16 +28,23 @@ func Run(ctx context.Context, stdout, stderr io.Writer) int {
 }
 
 func run(ctx context.Context, stdout io.Writer) (err error) {
-	cfg, err := loadConfig()
+	cfg, err := settings.Load("scenario", database.Config{})
 	if err != nil {
 		return err
 	}
-	t, err := tree.New(ctx, cfg.databaseDSN)
+	db, err := postgres.New(cfg.Database)
+	if err != nil {
+		return fmt.Errorf("open PostgreSQL: %w", err)
+	}
+	defer func() { err = errors.Join(err, db.Shutdown(context.WithoutCancel(ctx))) }()
+	if err := db.Start(ctx); err != nil {
+		return fmt.Errorf("open PostgreSQL: %w", err)
+	}
+	t, err := tree.New(ctx, db.Conn())
 	if err != nil {
 		return fmt.Errorf("open the tree: %w", err)
 	}
-	defer func() { err = errors.Join(err, t.Close()) }()
-	provider, err := spicedb.New(cfg.spicedbEndpoint, cfg.spicedbKey)
+	provider, err := spicedb.New(cfg.SpiceDBEndpoint, cfg.SpiceDBKey)
 	if err != nil {
 		return fmt.Errorf("open the access authority: %w", err)
 	}
@@ -50,29 +60,4 @@ func run(ctx context.Context, stdout io.Writer) (err error) {
 		out:           stdout,
 	}
 	return s.run(ctx)
-}
-
-type config struct {
-	databaseDSN     string
-	spicedbEndpoint string
-	spicedbKey      string
-}
-
-func loadConfig() (config, error) {
-	var cfg config
-	var errs []error
-	for _, v := range []struct {
-		name  string
-		value *string
-	}{
-		{"DATABASE_DSN", &cfg.databaseDSN},
-		{"SPICEDB_ENDPOINT", &cfg.spicedbEndpoint},
-		{"SPICEDB_KEY", &cfg.spicedbKey},
-	} {
-		*v.value = os.Getenv(v.name)
-		if *v.value == "" {
-			errs = append(errs, fmt.Errorf("%s is not set; run through `mise run scenario`", v.name))
-		}
-	}
-	return cfg, errors.Join(errs...)
 }

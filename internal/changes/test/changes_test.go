@@ -2,171 +2,345 @@ package changes_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"reflect"
 	"slices"
 	"testing"
 
 	"github.com/standards-lab/blobfs"
+	"github.com/standards-lab/go-core/event"
+	"github.com/standards-lab/sqlate"
+	"github.com/standards-lab/sqlate/sqltest"
 
 	access "github.com/JaimeStill/spike-spicedb/go-access"
+	accesspg "github.com/JaimeStill/spike-spicedb/go-access/postgres"
 	"github.com/JaimeStill/spike-spicedb/internal/changes"
+	"github.com/JaimeStill/spike-spicedb/internal/tree"
 )
 
 const (
-	parentID = "01a275db-9cde-7661-b15d-b6ccfb021ce9"
-	childID  = "01a275db-9cfb-7288-862b-2ce676c4a720"
+	parentID     = "01a275db-9cde-7661-b15d-b6ccfb021ce9"
+	childID      = "01a275db-9cfb-7288-862b-2ce676c4a720"
+	childIDUpper = "01A275DB-9CFB-7288-862B-2CE676C4A720"
+
+	recordRestriction = "record the restriction"
+	removeRestriction = "remove the restriction"
+	recordEvent       = "record the event"
+	apply             = "apply"
 )
 
+var (
+	child    = access.Resource{Type: "directory", ID: childID}
+	errApply = errors.New("the engine is unreachable")
+)
+
+func link(relation string) access.Relationship {
+	return access.Relationship{
+		Resource: child,
+		Relation: relation,
+		Subject:  access.Subject{Type: "directory", ID: parentID},
+	}
+}
+
 type journal struct {
-	steps   []string
+	t       *testing.T
+	db      *sqlate.DB
+	log     *sqltest.Recorder
 	failing string
 }
 
-func (j *journal) step(name string) error {
-	j.steps = append(j.steps, name)
+func (j *journal) step(ctx context.Context, session sqlate.Session, name string) error {
+	response := sqltest.Response{}
 	if name == j.failing {
-		return errors.New(name + " failed")
+		response.Err = errors.New(name + " failed")
 	}
-	return nil
+	j.log.Queue(response)
+	_, err := session.ExecContext(ctx, name)
+	return err
 }
 
-type tree struct{ *journal }
+func (j *journal) inTransaction(session sqlate.Session, name string) {
+	j.t.Helper()
+	if _, ok := session.(*sqlate.Tx); !ok {
+		j.t.Errorf("%s ran on a %T, want the change's transaction", name, session)
+	}
+}
 
-func (t tree) Directory(_ context.Context, id string) (blobfs.Directory, error) {
+func (j *journal) steps() []string {
+	var steps []string
+	for _, c := range j.log.Calls() {
+		if c.SQL != "" {
+			steps = append(steps, c.SQL)
+		} else {
+			steps = append(steps, string(c.Op))
+		}
+	}
+	return steps
+}
+
+type records struct {
+	*journal
+	restricted bool
+	err        error
+}
+
+func (r *records) Placement(_ context.Context, _ sqlate.Session, id string) (tree.Placement, error) {
+	if r.err != nil {
+		return tree.Placement{}, r.err
+	}
 	switch id {
 	case blobfs.RootID:
-		return blobfs.Directory{ID: id, Name: "/"}, nil
-	case childID:
+		return tree.Placement{ID: id}, nil
+	case childID, childIDUpper:
 		parent := parentID
-		return blobfs.Directory{ID: id, ParentID: &parent, Name: "child"}, nil
+		return tree.Placement{ID: childID, ParentID: &parent, Restricted: r.restricted}, nil
 	}
-	return blobfs.Directory{}, blobfs.ErrNotFound
+	return tree.Placement{}, blobfs.ErrNotFound
 }
 
-func (t tree) Restrict(context.Context, string) error { return t.step("record the restriction") }
+func (r *records) Restrict(ctx context.Context, session sqlate.Session, _ string) error {
+	r.inTransaction(session, recordRestriction)
+	return r.step(ctx, session, recordRestriction)
+}
 
-func (t tree) Unrestrict(context.Context, string) error { return t.step("remove the restriction") }
+func (r *records) Unrestrict(ctx context.Context, session sqlate.Session, _ string) error {
+	r.inTransaction(session, removeRestriction)
+	return r.step(ctx, session, removeRestriction)
+}
 
-type writer struct {
+type sink struct {
 	*journal
-	writes []access.Write
+	events []event.Event
 }
 
-func (w *writer) Write(_ context.Context, write access.Write) (string, error) {
-	w.writes = append(w.writes, write)
-	if write.Updates[0].Operation == access.Delete {
-		return "deleted", w.step("delete access_parent")
-	}
-	return "touched", w.step("touch access_parent")
+func (s *sink) Write(ctx context.Context, tx *sqlate.Tx, events ...event.Event) error {
+	s.events = append(s.events, events...)
+	return s.step(ctx, tx, recordEvent)
 }
 
-func (*writer) Limits() access.Limits { return access.Limits{MaxUpdates: 10, MaxPreconditions: 10} }
-
-func newService(failing string) (*changes.Service, *journal, *writer) {
-	j := &journal{failing: failing}
-	w := &writer{journal: j}
-	return changes.New(tree{j}, access.NewRelationships(w)), j, w
+type applier struct {
+	*journal
+	token   string
+	err     error
+	changes []accesspg.Change
 }
 
-func TestRestrictRemovesTheLinkBeforeRecording(t *testing.T) {
-	s, j, w := newService("")
-	token, err := s.Restrict(t.Context(), childID)
-	if err != nil {
-		t.Fatalf("Restrict: %v", err)
+func (a *applier) Apply(ctx context.Context, change accesspg.Change) (string, error) {
+	a.changes = append(a.changes, change)
+	if err := a.step(ctx, a.db, apply); err != nil {
+		return "", err
 	}
-	if want := []string{"delete access_parent", "record the restriction"}; !slices.Equal(j.steps, want) {
-		t.Errorf("steps %q, want %q", j.steps, want)
-	}
-	if token != "deleted" {
-		t.Errorf("token %q, want the delete's", token)
-	}
-	assertLink(t, w.writes, access.Delete)
+	return a.token, a.err
 }
 
-func TestUnrestrictRemovesTheRecordBeforeLinking(t *testing.T) {
-	s, j, w := newService("")
-	token, err := s.Unrestrict(t.Context(), childID)
-	if err != nil {
-		t.Fatalf("Unrestrict: %v", err)
-	}
-	if want := []string{"remove the restriction", "touch access_parent"}; !slices.Equal(j.steps, want) {
-		t.Errorf("steps %q, want %q", j.steps, want)
-	}
-	if token != "touched" {
-		t.Errorf("token %q, want the touch's", token)
-	}
-	assertLink(t, w.writes, access.Touch)
+type fixture struct {
+	*journal
+	sink    *sink
+	applier *applier
+	service *changes.Service
 }
 
-func assertLink(t *testing.T, writes []access.Write, operation access.Operation) {
-	t.Helper()
-	want := []access.Write{{Updates: []access.Update{{
-		Operation: operation,
-		Relationship: access.Relationship{
-			Resource: access.Resource{Type: "directory", ID: childID},
-			Relation: "access_parent",
-			Subject:  access.Subject{Type: "directory", ID: parentID},
-		},
-	}}}}
-	if !reflect.DeepEqual(writes, want) {
-		t.Errorf("wrote %+v, want %+v", writes, want)
+func newFixture(t *testing.T) *fixture {
+	pool, log := sqltest.Open(t)
+	j := &journal{t: t, db: sqlate.Wrap(pool, sqltest.Dialect{}), log: log}
+	f := &fixture{journal: j, sink: &sink{journal: j}, applier: &applier{journal: j, token: "written"}}
+	f.service = changes.New(j.db, &records{journal: j}, newRecorder(f.sink), f.applier)
+	return f
+}
+
+func newRecorder(s event.Sink[*sqlate.Tx]) *event.Recorder[*sqlate.Tx] {
+	return event.NewRecorder(s, "test", event.Options{})
+}
+
+var operations = []struct {
+	name string
+	run  func(*changes.Service, context.Context, string) (string, error)
+	step string
+	want accesspg.Change
+}{
+	{"restrict", (*changes.Service).Restrict, recordRestriction,
+		accesspg.Change{Item: child, Left: []access.Relationship{link("access_parent")}}},
+	{"unrestrict", (*changes.Service).Unrestrict, removeRestriction, accesspg.Change{Item: child}},
+}
+
+func TestAChangeCommitsWithItsEventThenIsApplied(t *testing.T) {
+	for _, op := range operations {
+		t.Run(op.name, func(t *testing.T) {
+			f := newFixture(t)
+			token, err := op.run(f.service, t.Context(), childID)
+			if err != nil || token != "written" {
+				t.Fatalf("%q, %v, want the apply's token", token, err)
+			}
+			if want := []string{"begin", op.step, recordEvent, "commit", apply}; !slices.Equal(f.steps(), want) {
+				t.Errorf("steps %q, want %q", f.steps(), want)
+			}
+			if want := []accesspg.Change{op.want}; !reflect.DeepEqual(f.applier.changes, want) {
+				t.Errorf("applied %+v, want %+v", f.applier.changes, want)
+			}
+			if len(f.sink.events) != 1 {
+				t.Fatalf("%d events, want 1", len(f.sink.events))
+			}
+			e := f.sink.events[0]
+			if e.Type != "spike.directory.changed" || e.Subject != childID {
+				t.Errorf("event %s about %s, want spike.directory.changed about %s", e.Type, e.Subject, childID)
+			}
+			var recorded accesspg.Change
+			if err := json.Unmarshal(e.Data, &recorded); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(recorded, op.want) {
+				t.Errorf("the event holds %+v, want %+v", recorded, op.want)
+			}
+		})
 	}
 }
 
-func TestAChangeStoppedAtItsFirstStepTakesNoSecond(t *testing.T) {
+func TestAChangeNamesTheDirectoryAsPostgreSQLWritesItsID(t *testing.T) {
+	for _, op := range operations {
+		t.Run(op.name, func(t *testing.T) {
+			f := newFixture(t)
+			if _, err := op.run(f.service, t.Context(), childIDUpper); err != nil {
+				t.Fatal(err)
+			}
+			if want := []accesspg.Change{op.want}; !reflect.DeepEqual(f.applier.changes, want) {
+				t.Errorf("applied %+v, want %+v", f.applier.changes, want)
+			}
+		})
+	}
+}
+
+func TestAChangeThatDoesNotCommitIsNotApplied(t *testing.T) {
+	for _, op := range operations {
+		for _, c := range []struct {
+			failing string
+			want    []string
+		}{
+			{op.step, []string{"begin", op.step, "rollback"}},
+			{recordEvent, []string{"begin", op.step, recordEvent, "rollback"}},
+			{"commit", []string{"begin", op.step, recordEvent, "commit"}},
+		} {
+			t.Run(op.name+" fails to "+c.failing, func(t *testing.T) {
+				f := newFixture(t)
+				f.failing = c.failing
+				if c.failing == "commit" {
+					f.log.FailCommit = errors.New("commit failed")
+				}
+				token, err := op.run(f.service, t.Context(), childID)
+				if err == nil || errors.Is(err, changes.ErrNotApplied) || token != "" {
+					t.Errorf("%q, %v, want no token and an error other than ErrNotApplied", token, err)
+				}
+				if !slices.Equal(f.steps(), c.want) {
+					t.Errorf("steps %q, want %q", f.steps(), c.want)
+				}
+			})
+		}
+	}
+}
+
+func TestAFailedApplyIsRecordedNotYetApplied(t *testing.T) {
+	for _, op := range operations {
+		t.Run(op.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.applier.err = errApply
+			token, err := op.run(f.service, t.Context(), childID)
+			if !errors.Is(err, changes.ErrNotApplied) || !errors.Is(err, errApply) {
+				t.Errorf("error %v, want ErrNotApplied wrapping %v", err, errApply)
+			}
+			if token != "" {
+				t.Errorf("token %q, want none", token)
+			}
+		})
+	}
+}
+
+func TestAnApplyWithNothingToWriteIsNotFound(t *testing.T) {
+	for _, op := range operations {
+		t.Run(op.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.applier.token = ""
+			token, err := op.run(f.service, t.Context(), childID)
+			if !errors.Is(err, blobfs.ErrNotFound) || errors.Is(err, changes.ErrNotApplied) || token != "" {
+				t.Errorf("%q, %v, want no token and blobfs.ErrNotFound alone", token, err)
+			}
+		})
+	}
+}
+
+func TestARefusedChangeRecordsNothing(t *testing.T) {
+	for _, op := range operations {
+		for _, c := range []struct {
+			name string
+			id   string
+			want error
+		}{
+			{"the root", blobfs.RootID, changes.ErrRoot},
+			{"a missing directory", parentID, blobfs.ErrNotFound},
+		} {
+			t.Run(op.name+" "+c.name, func(t *testing.T) {
+				f := newFixture(t)
+				if _, err := op.run(f.service, t.Context(), c.id); !errors.Is(err, c.want) {
+					t.Errorf("error %v, want %v", err, c.want)
+				}
+				if want := []string{"begin", "rollback"}; !slices.Equal(f.steps(), want) {
+					t.Errorf("steps %q, want %q", f.steps(), want)
+				}
+			})
+		}
+	}
+}
+
+func TestStateRequiresTheLinksOfTheRecord(t *testing.T) {
+	touch := func(relation string) access.Update {
+		return access.Update{Operation: access.Touch, Relationship: link(relation)}
+	}
 	for _, c := range []struct {
-		name    string
-		failing string
-		run     func(*changes.Service, context.Context, string) (string, error)
+		name       string
+		id         string
+		restricted bool
+		want       []access.Update
 	}{
-		{"restrict", "delete access_parent", (*changes.Service).Restrict},
-		{"unrestrict", "remove the restriction", (*changes.Service).Unrestrict},
+		{"an inheriting directory", childID, false, []access.Update{touch("parent"), touch("access_parent")}},
+		{"a restricted directory", childID, true, []access.Update{touch("parent"),
+			{Operation: access.Delete, Relationship: link("access_parent")}}},
+		{"the root", blobfs.RootID, false, nil},
+		{"a missing directory", parentID, false, nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			s, j, _ := newService(c.failing)
-			if _, err := c.run(s, t.Context(), childID); err == nil {
-				t.Fatal("no error")
+			got, err := changes.State(&records{restricted: c.restricted})(t.Context(), nil, access.Resource{Type: "directory", ID: c.id})
+			if err != nil {
+				t.Fatal(err)
 			}
-			if want := []string{c.failing}; !slices.Equal(j.steps, want) {
-				t.Errorf("steps %q, want %q", j.steps, want)
-			}
-		})
-	}
-}
-
-func TestTheRootIsRefused(t *testing.T) {
-	for name, run := range map[string]func(*changes.Service, context.Context, string) (string, error){
-		"restrict":   (*changes.Service).Restrict,
-		"unrestrict": (*changes.Service).Unrestrict,
-	} {
-		t.Run(name, func(t *testing.T) {
-			s, j, _ := newService("")
-			if _, err := run(s, t.Context(), blobfs.RootID); !errors.Is(err, changes.ErrRoot) {
-				t.Errorf("error %v, want ErrRoot", err)
-			}
-			if len(j.steps) != 0 {
-				t.Errorf("steps %q, want none", j.steps)
+			if !reflect.DeepEqual(got, c.want) {
+				t.Errorf("updates %+v, want %+v", got, c.want)
 			}
 		})
 	}
 }
 
-func TestAMissingDirectoryIsNotFound(t *testing.T) {
-	s, _, _ := newService("")
-	if _, err := s.Restrict(t.Context(), parentID); !errors.Is(err, blobfs.ErrNotFound) {
-		t.Errorf("error %v, want blobfs.ErrNotFound", err)
+func TestStateFails(t *testing.T) {
+	unreachable := errors.New("the database is unreachable")
+	if _, err := changes.State(&records{err: unreachable})(t.Context(), nil, child); !errors.Is(err, unreachable) {
+		t.Errorf("error %v, want %v", err, unreachable)
+	}
+	if updates, err := changes.State(&records{})(t.Context(), nil, access.Resource{Type: "file", ID: childID}); err == nil {
+		t.Errorf("a file's state is %+v, want an error", updates)
 	}
 }
 
-func TestNewRequiresBoth(t *testing.T) {
+func TestConstructorsRequireEachDependency(t *testing.T) {
+	f := newFixture(t)
+	r, recorder := &records{}, newRecorder(f.sink)
 	for _, c := range []struct {
 		name string
 		new  func()
 		want string
 	}{
-		{"tree", func() { changes.New(nil, access.NewRelationships(&writer{})) }, "changes: New requires a Tree"},
-		{"relationships", func() { changes.New(tree{}, nil) }, "changes: New requires a Relationships"},
+		{"database", func() { changes.New(nil, r, recorder, f.applier) }, "changes: New requires a Beginner"},
+		{"tree", func() { changes.New(f.db, nil, recorder, f.applier) }, "changes: New requires a Tree"},
+		{"recorder", func() { changes.New(f.db, r, nil, f.applier) }, "changes: New requires a Recorder"},
+		{"applier", func() { changes.New(f.db, r, recorder, nil) }, "changes: New requires an Applier"},
+		{"state's tree", func() { changes.State(nil) }, "changes: State requires a Tree"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			defer func() {

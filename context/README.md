@@ -9,7 +9,7 @@ A system of record owns one focused ontology, its data, and the authority over b
 tree of directories and files on `blobfs`. SpiceDB decides who may do what in it, a small service
 proves it, and the service reaches SpiceDB only through preliminary versions of three libraries:
 `go-access`, the common interface; `go-access/spicedb`, its provider; and `go-access/postgres`, the
-reliable writes and the list filter.
+reliable writes.
 
 ## The decision it changes
 
@@ -28,14 +28,18 @@ development-only header names the caller, and the spike writes its own users and
 Each item's result gets its own page under `docs/`, linked here when it lands.
 [SpiceDB: limits and setup findings](../docs/spicedb-setup.md) is background for them and answers
 none: it covers missed writes (item 3) and the delay after a revoke (item 4).
-[The libraries as designed](../docs/libraries.md) records the design that items 3 to 6 test, and its
-open gaps.
+[The libraries as designed](../docs/libraries.md) records the design that items 3 to 6 test, and
+what it leaves open.
 
 1. The schema answers every scenario correctly, nested groups and restricted directories included:
    [the access model as tested](../docs/ontology.md).
 2. Lists match an independent evaluator exactly, with no copy of SpiceDB's relationships:
    [the lists at 100,000 items](../docs/lists.md).
-3. A failure in either store never leaves access wrong for good.
+3. A failure in either store never leaves access wrong for good. This is proved only for restricting
+   and unrestricting a directory, under forced interleavings and a SpiceDB outage.
+   [Derived relationships](../docs/libraries.md#derived-relationships) records the tests and the
+   cases that remain open. `proof` must still stop real processes and both stores under load, and
+   measure how long access stays wrong.
 4. A revoke applies the next time an item is opened, and the delay in lists is measured.
 5. The service depends on `go-access` alone; only its composition root imports the SpiceDB provider.
 6. The API rules in [the access model](access-model.md#the-api-rules) hold, in code or by a
@@ -60,8 +64,10 @@ open gaps.
   [conformance suite](../go-access/accesstest/doc.go)
 - **go-access/spicedb** (built): the [SpiceDB provider](../go-access/spicedb/doc.go), which passes
   the suite and which the spike's code runs on
-- **go-access/postgres** (planned): the reliable writes and the list filter, as
-  [the libraries as designed](../docs/libraries.md) records
+- **go-access/postgres** (built): the [reliable writes](../go-access/postgres/doc.go) alone, with no
+  list filter, as [the libraries as designed](../docs/libraries.md#derived-relationships) records;
+  the restrict, the unrestrict, and the [relay](../internal/relay/doc.go) use it, and no program
+  runs them yet
 - **service** (planned): the small service over directories and files, built on those libraries
 - **proof** (planned): the independent evaluator, the 1M-item run, failures, delay, and operating
   cost

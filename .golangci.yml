@@ -1,6 +1,7 @@
 # golangci-lint v2 configuration, run per module by `mise run check`: the standard set plus
 # depguard, nolintlint, and testpackage. depguard keeps SpiceDB's client, its API types, and gRPC to
-# the go-access/spicedb module and the integration package, whichever module the lint runs in.
+# the go-access/spicedb module and the integration package, and go-messaging out of the go-access
+# modules, whichever module the lint runs in.
 # See architecture/standards/go-elemental/principles/tests-and-docs.md
 # See architecture/principles/comments.md
 # See architecture/principles/service-tiers.md
@@ -27,6 +28,13 @@ linters:
               desc: "only go-access/spicedb and integration import gRPC; take go-access's Authority or Relationships, and build go-access/spicedb's Client at the composition root"
             - pkg: google.golang.org/genproto
               desc: "only go-access/spicedb and integration import gRPC's API types; take go-access's Authority or Relationships, and build go-access/spicedb's Client at the composition root"
+        messaging-outside-go-access:
+          list-mode: lax
+          files:
+            - "${config-path}/go-access/**"
+          deny:
+            - pkg: github.com/standards-lab/go-messaging
+              desc: "no go-access module imports go-messaging; take what the outbox or the relay carries as an argument, and wire go-messaging at the composition root"
     nolintlint:
       require-explanation: true
       require-specific: true

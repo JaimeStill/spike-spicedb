@@ -32,7 +32,7 @@ func restrictedDirectories(t *testing.T, parentID string, n int) []child {
 			for i := range next {
 				row, err := records.EnsureDirectory(t.Context(), parentID, fmt.Sprintf("r%05d", i))
 				if err == nil {
-					err = records.Restrict(t.Context(), row.ID)
+					err = records.Restrict(t.Context(), records.DB(), row.ID)
 				}
 				errs[i] = err
 				children[i] = child{entry: lists.Entry{ID: row.ID, Name: row.Name, Kind: lists.KindDirectory}, restricted: true}

@@ -4,161 +4,381 @@ package integration_test
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
 	"errors"
 	"io"
+	"reflect"
 	"slices"
 	"testing"
+	"time"
 
 	v1 "github.com/authzed/authzed-go/proto/authzed/api/v1"
 	"github.com/standards-lab/blobfs"
+	"github.com/standards-lab/go-core/event"
+	"github.com/standards-lab/go-messaging/outbox"
+	messagingpg "github.com/standards-lab/go-messaging/postgres"
+	"github.com/standards-lab/sqlate"
 
 	access "github.com/JaimeStill/spike-spicedb/go-access"
+	accesspg "github.com/JaimeStill/spike-spicedb/go-access/postgres"
 	"github.com/JaimeStill/spike-spicedb/internal/changes"
+	"github.com/JaimeStill/spike-spicedb/internal/relay"
 	"github.com/JaimeStill/spike-spicedb/internal/tree"
 )
 
-type state struct {
-	step     string
+type links struct {
 	recorded bool
 	linked   bool
 }
 
-type observer struct {
-	t         *testing.T
-	directory *v1.ObjectReference
-	states    []state
+var (
+	inherits   = links{recorded: false, linked: true}
+	restricted = links{recorded: true, linked: false}
+)
+
+type applier interface {
+	changes.Applier
+	relay.Applier
 }
 
-func (o *observer) observe(ctx context.Context, step string) {
-	o.t.Helper()
-	o.states = append(o.states, state{step, o.recorded(ctx), o.linked(ctx)})
+type subject struct {
+	t        *testing.T
+	records  *tree.Service
+	pool     *sql.DB
+	box      *outbox.Outbox
+	recorder *event.Recorder[*sqlate.Tx]
+	root     *v1.ObjectReference
+	above    *v1.ObjectReference
+	below    *v1.ObjectReference
+	reader   party
 }
 
-func (o *observer) recorded(ctx context.Context) bool {
-	o.t.Helper()
-	ids, err := records.Restricted(ctx)
+func longAgo() time.Time { return time.Now().Add(-time.Hour) }
+
+func newSubject(t *testing.T) *subject {
+	t.Helper()
+	records, pool := openTree(t)
+	box, err := outbox.New(messagingpg.Outbox())
 	if err != nil {
-		o.t.Fatal(err)
+		t.Fatal(err)
 	}
-	return slices.Contains(ids, o.directory.ObjectId)
+	s := &subject{
+		t:        t,
+		records:  records,
+		pool:     pool,
+		box:      box,
+		recorder: event.NewRecorder(box.Sink(), "integration", event.Options{Clock: longAgo}),
+		root:     directory(blobfs.RootID),
+		reader:   someone("the root's viewer"),
+	}
+	above, err := s.records.EnsureDirectory(t.Context(), blobfs.RootID, "above")
+	if err != nil {
+		t.Fatal(err)
+	}
+	below, err := s.records.EnsureDirectory(t.Context(), above.ID, "below")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.above, s.below = directory(above.ID), directory(below.ID)
+	token := write(t, slices.Concat(inheriting(s.above, s.root), inheriting(s.below, s.above),
+		[]*v1.Relationship{relate(s.root, "viewer", s.reader.ref)})...)
+	expect(t, token, s.reader, "view", allowed, s.above, s.below)
+	s.expectLinks(inherits)
+	return s
 }
 
-func (o *observer) linked(ctx context.Context) bool {
-	o.t.Helper()
+func (s *subject) accessParent() *v1.Relationship {
+	return relate(s.below, "access_parent", itself(s.above))
+}
+
+func (s *subject) inherited() access.Relationship {
+	return access.Relationship{
+		Resource: s.item(),
+		Relation: "access_parent",
+		Subject:  access.Subject{Type: s.above.ObjectType, ID: s.above.ObjectId},
+	}
+}
+
+func (s *subject) item() access.Resource {
+	return access.Resource{Type: s.below.ObjectType, ID: s.below.ObjectId}
+}
+
+func (s *subject) applier(writer access.Writer) applier {
+	return s.applierWith(writer, accesspg.Options{Timeout: failsafe})
+}
+
+func (s *subject) applierWith(writer access.Writer, opts accesspg.Options) applier {
+	return accesspg.New(s.records.DB(), access.NewRelationships(writer), changes.State(s.records), opts)
+}
+
+func (s *subject) service(applier changes.Applier) *changes.Service {
+	return changes.New(s.records.DB(), s.records, s.recorder, applier)
+}
+
+func (s *subject) links() links {
+	s.t.Helper()
+	ctx := s.t.Context()
+	ids, err := s.records.Restricted(ctx)
+	if err != nil {
+		s.t.Fatal(err)
+	}
 	stream, err := client.ReadRelationships(ctx, &v1.ReadRelationshipsRequest{
 		Consistency: &v1.Consistency{Requirement: &v1.Consistency_FullyConsistent{FullyConsistent: true}},
 		RelationshipFilter: &v1.RelationshipFilter{
-			ResourceType:       o.directory.ObjectType,
-			OptionalResourceId: o.directory.ObjectId,
+			ResourceType:       s.below.ObjectType,
+			OptionalResourceId: s.below.ObjectId,
 			OptionalRelation:   "access_parent",
 		},
 	})
 	if err != nil {
-		o.t.Fatal(err)
+		s.t.Fatal(err)
 	}
-	found := false
+	found := links{recorded: slices.Contains(ids, s.below.ObjectId)}
 	for {
 		_, err := stream.Recv()
 		if errors.Is(err, io.EOF) {
 			return found
 		}
 		if err != nil {
-			o.t.Fatal(err)
+			s.t.Fatal(err)
 		}
-		found = true
+		found.linked = true
 	}
 }
 
-type observedTree struct {
-	*tree.Service
-	o *observer
+func (s *subject) expectLinks(want links) {
+	s.t.Helper()
+	if got := s.links(); got != want {
+		s.t.Errorf("recorded as restricted %v, access_parent present %v; want %v, %v", got.recorded, got.linked, want.recorded, want.linked)
+	}
 }
 
-func (r observedTree) Restrict(ctx context.Context, id string) error {
-	r.o.observe(ctx, "PostgreSQL records the restriction")
-	return r.Service.Restrict(ctx, id)
-}
-
-func (r observedTree) Unrestrict(ctx context.Context, id string) error {
-	r.o.observe(ctx, "PostgreSQL removes the restriction")
-	return r.Service.Unrestrict(ctx, id)
-}
-
-type observedWriter struct {
-	access.Writer
-	o *observer
-}
-
-func (w observedWriter) Write(ctx context.Context, write access.Write) (string, error) {
-	w.o.t.Helper()
-	for _, u := range write.Updates {
-		verb := "adds"
-		if u.Operation == access.Delete {
-			verb = "removes"
+func (s *subject) events() []accesspg.Change {
+	s.t.Helper()
+	rows, err := s.records.DB().QueryContext(s.t.Context(), "SELECT header, data FROM messaging_outbox ORDER BY seq")
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var recorded []accesspg.Change
+	for rows.Next() {
+		var encoded, data []byte
+		if err := rows.Scan(&encoded, &data); err != nil {
+			s.t.Fatal(err)
 		}
-		w.o.observe(ctx, "SpiceDB "+verb+" "+u.Relationship.Relation)
+		var header event.Header
+		if err := json.Unmarshal(encoded, &header); err != nil {
+			s.t.Fatal(err)
+		}
+		e, err := event.Decode(header, data)
+		if err != nil {
+			s.t.Fatal(err)
+		}
+		var change accesspg.Change
+		if err := json.Unmarshal(e.Data, &change); err != nil {
+			s.t.Fatal(err)
+		}
+		recorded = append(recorded, change)
+	}
+	if err := rows.Err(); err != nil {
+		s.t.Fatal(err)
+	}
+	return recorded
+}
+
+func (s *subject) expectEvents(want ...accesspg.Change) {
+	s.t.Helper()
+	if got := s.events(); !reflect.DeepEqual(got, want) {
+		s.t.Errorf("events %+v, want %+v", got, want)
+	}
+}
+
+func (s *subject) restriction() accesspg.Change {
+	return accesspg.Change{Item: s.item(), Left: []access.Relationship{s.inherited()}}
+}
+
+func (s *subject) lifting() accesspg.Change {
+	return accesspg.Change{Item: s.item()}
+}
+
+type hookedWriter struct {
+	access.Writer
+	before func() error
+}
+
+func (w hookedWriter) Write(ctx context.Context, write access.Write) (string, error) {
+	if err := w.before(); err != nil {
+		return "", err
 	}
 	return w.Writer.Write(ctx, write)
 }
 
-func TestRestrictThenUnrestrictInTheDocumentedOrder(t *testing.T) {
+type hookedApplier struct {
+	changes.Applier
+	before func() error
+}
+
+func (a hookedApplier) Apply(ctx context.Context, change accesspg.Change) (string, error) {
+	if err := a.before(); err != nil {
+		return "", err
+	}
+	return a.Applier.Apply(ctx, change)
+}
+
+func TestRestrictAndUnrestrictCommitBeforeSpiceDBIsWritten(t *testing.T) {
 	t.Parallel()
-	ctx := t.Context()
-	above, err := records.EnsureDirectory(ctx, blobfs.RootID, newID())
-	if err != nil {
-		t.Fatal(err)
-	}
-	below, err := records.EnsureDirectory(ctx, above.ID, "restricted")
-	if err != nil {
-		t.Fatal(err)
-	}
-	root, p, d := directory(blobfs.RootID), directory(above.ID), directory(below.ID)
-	reader := someone("the root's viewer")
-	token := write(t, slices.Concat(inheriting(p, root), inheriting(d, p),
-		[]*v1.Relationship{relate(root, "viewer", reader.ref)})...)
-	o := &observer{t: t, directory: d}
-	s := changes.New(observedTree{records, o}, access.NewRelationships(observedWriter{provider, o}))
+	s := newSubject(t)
+	var seen []links
+	service := s.service(s.applier(hookedWriter{provider, func() error {
+		seen = append(seen, s.links())
+		return nil
+	}}))
 
-	expect(t, token, reader, "view", allowed, p, d)
-	if o.recorded(ctx) || !o.linked(ctx) {
-		t.Fatalf("before: recorded %v, linked %v; want an inheriting directory", o.recorded(ctx), o.linked(ctx))
-	}
-
-	restricted, err := s.Restrict(ctx, below.ID)
+	token, err := service.Restrict(t.Context(), s.below.ObjectId)
 	if err != nil {
 		t.Fatalf("restrict: %v", err)
 	}
-	o.observe(ctx, "restricted")
-	t.Run("restrict removes access_parent, then records the row", func(t *testing.T) {
-		want := []state{
-			{"SpiceDB removes access_parent", false, true},
-			{"PostgreSQL records the restriction", false, false},
-			{"restricted", true, false},
-		}
-		if !slices.Equal(o.states, want) {
-			t.Errorf("states\n%v\nwant\n%v", o.states, want)
-		}
-		token := zedToken(restricted)
-		expect(t, token, reader, "view", refused, d)
-		expect(t, token, reader, "view", allowed, p)
-	})
+	if want := []links{{recorded: true, linked: true}}; !slices.Equal(seen, want) {
+		t.Errorf("before restrict's SpiceDB writes %+v, want %+v", seen, want)
+	}
+	s.expectLinks(restricted)
+	s.expectEvents(s.restriction())
+	expect(t, zedToken(token), s.reader, "view", refused, s.below)
+	expect(t, zedToken(token), s.reader, "view", allowed, s.above)
 
-	o.states = nil
-	unrestricted, err := s.Unrestrict(ctx, below.ID)
+	seen = nil
+	token, err = service.Unrestrict(t.Context(), s.below.ObjectId)
 	if err != nil {
 		t.Fatalf("unrestrict: %v", err)
 	}
-	o.observe(ctx, "unrestricted")
-	t.Run("unrestrict deletes the row, then adds access_parent", func(t *testing.T) {
-		want := []state{
-			{"PostgreSQL removes the restriction", true, false},
-			{"SpiceDB adds access_parent", false, false},
-			{"unrestricted", false, true},
+	if want := []links{{recorded: false, linked: false}}; !slices.Equal(seen, want) {
+		t.Errorf("before unrestrict's SpiceDB writes %+v, want %+v", seen, want)
+	}
+	s.expectLinks(inherits)
+	s.expectEvents(s.restriction(), s.lifting())
+	expect(t, zedToken(token), s.reader, "view", allowed, s.above, s.below)
+}
+
+func TestAChangeAlreadyMadeIsRecordedAndAppliedAgain(t *testing.T) {
+	t.Parallel()
+	s := newSubject(t)
+	service := s.service(s.applier(provider))
+
+	remove(t, s.accessParent())
+	token, err := service.Unrestrict(t.Context(), s.below.ObjectId)
+	if err != nil {
+		t.Fatalf("unrestrict an inheriting directory: %v", err)
+	}
+	s.expectLinks(inherits)
+	s.expectEvents(s.lifting())
+	expect(t, zedToken(token), s.reader, "view", allowed, s.below)
+
+	if _, err := service.Restrict(t.Context(), s.below.ObjectId); err != nil {
+		t.Fatalf("restrict: %v", err)
+	}
+	write(t, s.accessParent())
+	token, err = service.Restrict(t.Context(), s.below.ObjectId)
+	if err != nil {
+		t.Fatalf("restrict a restricted directory: %v", err)
+	}
+	s.expectLinks(restricted)
+	s.expectEvents(s.lifting(), s.restriction(), s.restriction())
+	expect(t, zedToken(token), s.reader, "view", refused, s.below)
+}
+
+func TestARefusedChangeLeavesNoEvent(t *testing.T) {
+	t.Parallel()
+	s := newSubject(t)
+	service := s.service(s.applier(provider))
+	missing := newID()
+	for name, run := range map[string]func(context.Context, string) (string, error){
+		"restrict":   service.Restrict,
+		"unrestrict": service.Unrestrict,
+	} {
+		if _, err := run(t.Context(), blobfs.RootID); !errors.Is(err, changes.ErrRoot) {
+			t.Errorf("%s the root: %v, want changes.ErrRoot", name, err)
 		}
-		if !slices.Equal(o.states, want) {
-			t.Errorf("states\n%v\nwant\n%v", o.states, want)
+		if _, err := run(t.Context(), missing); !errors.Is(err, blobfs.ErrNotFound) {
+			t.Errorf("%s a missing directory: %v, want blobfs.ErrNotFound", name, err)
 		}
-		token := zedToken(unrestricted)
-		expect(t, token, reader, "view", allowed, p, d)
+	}
+	if err := s.records.Restrict(t.Context(), s.records.DB(), missing); !errors.Is(err, blobfs.ErrNotFound) {
+		t.Errorf("record the restriction of a missing directory: %v, want blobfs.ErrNotFound", err)
+	}
+	s.expectEvents()
+}
+
+func TestAChangeSpiceDBRefusesIsRecordedNotYetApplied(t *testing.T) {
+	t.Parallel()
+	cause := errors.New("SpiceDB is unreachable")
+	for _, c := range []struct {
+		name    string
+		start   func(*changes.Service, context.Context, string) (string, error)
+		run     func(*changes.Service, context.Context, string) (string, error)
+		partway links
+		readers outcome
+		end     links
+	}{
+		{"a restrict leaves the readers above allowed", nil, (*changes.Service).Restrict,
+			links{recorded: true, linked: true}, allowed, restricted},
+		{"an unrestrict leaves them refused", (*changes.Service).Restrict, (*changes.Service).Unrestrict,
+			links{recorded: false, linked: false}, refused, inherits},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			s := newSubject(t)
+			working := s.service(s.applier(provider))
+			if c.start != nil {
+				if _, err := c.start(working, t.Context(), s.below.ObjectId); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := len(s.events())
+			failing := s.service(s.applier(hookedWriter{provider, func() error { return cause }}))
+			token, err := c.run(failing, t.Context(), s.below.ObjectId)
+			if !errors.Is(err, changes.ErrNotApplied) || !errors.Is(err, cause) || token != "" {
+				t.Errorf("%q, %v, want no token and changes.ErrNotApplied wrapping %v", token, err, cause)
+			}
+			s.expectLinks(c.partway)
+			expect(t, write(t, relate(s.root, "viewer", user(newID()))), s.reader, "view", c.readers, s.below)
+			if got := len(s.events()) - before; got != 1 {
+				t.Errorf("the change left %d events, want 1", got)
+			}
+
+			if _, err := c.run(working, t.Context(), s.below.ObjectId); err != nil {
+				t.Fatalf("run again: %v", err)
+			}
+			s.expectLinks(c.end)
+		})
+	}
+}
+
+func TestADirectoryDeletedBeforeTheApply(t *testing.T) {
+	t.Parallel()
+	deleting := func(s *subject) *changes.Service {
+		return s.service(hookedApplier{s.applier(provider), func() error {
+			_, err := s.records.DB().ExecContext(s.t.Context(), "DELETE FROM blobfs_directory WHERE id = $1", s.below.ObjectId)
+			return err
+		}})
+	}
+	t.Run("restrict removes the link it ended", func(t *testing.T) {
+		t.Parallel()
+		s := newSubject(t)
+		token, err := deleting(s).Restrict(t.Context(), s.below.ObjectId)
+		if err != nil {
+			t.Fatalf("restrict: %v", err)
+		}
+		s.expectLinks(links{recorded: false, linked: false})
+		expect(t, zedToken(token), s.reader, "view", refused, s.below)
+	})
+	t.Run("unrestrict has nothing to write and is not found", func(t *testing.T) {
+		t.Parallel()
+		s := newSubject(t)
+		token, err := deleting(s).Unrestrict(t.Context(), s.below.ObjectId)
+		if !errors.Is(err, blobfs.ErrNotFound) || errors.Is(err, changes.ErrNotApplied) || token != "" {
+			t.Errorf("%q, %v, want no token and blobfs.ErrNotFound alone", token, err)
+		}
+		s.expectEvents(s.lifting())
 	})
 }

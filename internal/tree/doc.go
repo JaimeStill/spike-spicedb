@@ -2,18 +2,23 @@
 // directories and files, and the spike's record of which directories are
 // restricted.
 //
-//   - Service opens the database, brings blobfs's schema and the spike's own
-//     to their latest migrations, and reads and writes both, built by New;
-//     its DB is the session other packages' statements read the tree
-//     through.
+//   - Service brings blobfs's schema, go-messaging's, and the spike's own to
+//     their latest migrations, and reads and writes the tree, built by New
+//     over the composition root's pool; its DB is the session other packages'
+//     statements read the tree through and its changes begin transactions on.
+//   - Placement is where a directory is and whether it is restricted.
 //   - Source and Table name the spike's migration set and its history table,
-//     which sit above blobfs's set.
+//     which sit above blobfs's set and go-messaging's.
+//
+// Placement, Restrict, and Unrestrict run on the session the caller passes, so
+// a change records its event in the same transaction. go-messaging's tables
+// hold those events; the package creates them and never writes them.
 //
 // blobfs's tables are blobfs's: the package writes them only through
 // blobfs's store, never alters them, and keys its one table,
 // spike_restricted_directory, to blobfs_directory. A directory without a row
 // there inherits access. The record holds no SpiceDB relationship; the
-// changes package orders each restriction's write against SpiceDB's.
+// changes package derives a directory's from its Placement.
 //
 // A file's contents are discarded, since no check reads them.
 package tree

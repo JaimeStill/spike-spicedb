@@ -67,7 +67,7 @@ func (d Dataset) Load(ctx context.Context, records *tree.Service, relationships 
 		if !d.Directories[i].Restricted {
 			return nil
 		}
-		return records.Restrict(ctx, ids[d.Directories[i].Path])
+		return records.Restrict(ctx, records.DB(), ids[d.Directories[i].Path])
 	})
 	if err != nil {
 		return Loaded{}, fmt.Errorf("dataset: record the restrictions: %w", err)

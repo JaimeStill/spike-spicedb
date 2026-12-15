@@ -80,6 +80,10 @@ check each side of the cap against a stub.
 
 - **Environment:** SpiceDB v1.58.0 and PostgreSQL 19.0, each in Docker, on one machine with 22 CPUs
   and 30 GiB of memory, on 2026-12-15. The run's wall time was 321 seconds; loading took 42.
+- **Connection pool:** the measure program opens PostgreSQL through go-database, with 32 open and 32
+  idle connections. This page's figures come from an earlier pool, which had 32 idle connections and
+  no limit on open ones. A rerun on the current pool gave the same result sizes and verdict, and
+  loaded in 45 seconds.
 - **Dataset:** seed 20261215 with the dataset's default options
   ([package dataset](../internal/dataset/doc.go)): 100,000 items, 10,000 directories (500 of them
   restricted) and 90,000 files, at most 12 levels deep; 1,000 users in 104 groups; 21,102 grants.
