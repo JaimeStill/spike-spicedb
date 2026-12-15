@@ -13,7 +13,7 @@ const (
 	DefaultPageSize = 50
 	// MaxPageSize is the most entries a page holds.
 	MaxPageSize = 1_000
-	// DefaultMaxGrants is the most grants SharedWithMe lists when
+	// DefaultMaxGrants is the most grants SharedWithMe and Search take when
 	// ListOptions.MaxGrants is 0.
 	DefaultMaxGrants = 10_000
 )
@@ -61,8 +61,10 @@ type ListOptions struct {
 	// Freshness is the token SpiceDB's answers must be at least as fresh
 	// as. The default, nil, answers with minimize_latency.
 	Freshness *v1.ZedToken
-	// MaxGrants is the most grants SharedWithMe lists; a caller with more
-	// is ErrTooManyGrants. The default, 0 or below, is DefaultMaxGrants.
+	// MaxGrants is the most grants SharedWithMe and Search take, and the
+	// most owned directories Search takes, each counted apart; a caller with
+	// more is ErrTooManyGrants. The default, 0 or below, is
+	// DefaultMaxGrants.
 	MaxGrants int
 }
 
@@ -74,7 +76,8 @@ func (o ListOptions) maxGrants() int {
 }
 
 // Cursor is an opaque position in one list, issued as Listing.Next and
-// accepted back only by the same list of the same query.
+// accepted back only by the same list of the same directory, caller, or
+// caller and search term.
 type Cursor string
 
 type cursorBody struct {

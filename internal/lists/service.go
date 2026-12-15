@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 
 	v1 "github.com/authzed/authzed-go/proto/authzed/api/v1"
 	"github.com/standards-lab/sqlate"
@@ -133,9 +135,9 @@ func (s *Service) SharedWithMe(ctx context.Context, caller string, page Page, op
 	if err != nil {
 		return Listing{}, err
 	}
-	granted, err := s.granted(ctx, caller, opts)
+	granted, err := s.lookUp(ctx, caller, "granted", []Kind{KindDirectory, KindFile}, opts)
 	if err != nil {
-		return Listing{}, err
+		return Listing{}, refusedOr(err, "shared with "+caller)
 	}
 	c, err := s.store.sharedWithMe(ctx, s.db, granted[KindDirectory], granted[KindFile], size, after)
 	if errors.As(err, new(*query.CursorError)) {
@@ -147,36 +149,90 @@ func (s *Service) SharedWithMe(ctx context.Context, caller string, page Page, op
 	return Listing{Entries: c.Items, Next: encodeCursor(sharedList, caller, c.Next), Total: c.Total}, nil
 }
 
-func (s *Service) granted(ctx context.Context, caller string, opts ListOptions) (map[Kind][]string, error) {
+const searchList = "search"
+
+var likeEscape = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+
+// Search returns one page of the items the user caller may view whose
+// names contain term, matched literally and case-insensitively, ordered by
+// name, then kind, then id. The empty term matches every name. The page
+// holds every active directory and available file the caller may open,
+// found by expanding the directories SpiceDB answers granted on down the
+// tree, stopping at each restricted directory not itself granted, beside
+// the files it answers granted on; and, as NameOnly entries, every
+// restricted directory beneath one SpiceDB answers owned on that the
+// caller may not open. SpiceDB answers one lookup of granted on each of
+// directory and file and one of owned on directory, each followed in
+// batches of at most access.LookupBatch. It is ErrTooManyGrants when either
+// the granted items or the owned directories number more than
+// opts.MaxGrants.
+func (s *Service) Search(ctx context.Context, caller, term string, page Page, opts ListOptions) (Listing, error) {
+	of := searchOf(caller, term)
+	size, after, err := page.resolve(searchList, of)
+	if err != nil {
+		return Listing{}, err
+	}
+	granted, err := s.lookUp(ctx, caller, "granted", []Kind{KindDirectory, KindFile}, opts)
+	if err != nil {
+		return Listing{}, refusedOr(err, "search for "+caller)
+	}
+	owned, err := s.lookUp(ctx, caller, "owned", []Kind{KindDirectory}, opts)
+	if err != nil {
+		return Listing{}, refusedOr(err, "search for "+caller)
+	}
+	pattern := "%" + likeEscape.Replace(term) + "%"
+	c, err := s.store.search(ctx, s.db, pattern, granted[KindDirectory], granted[KindFile], owned[KindDirectory], size, after)
+	if errors.As(err, new(*query.CursorError)) {
+		return Listing{}, ErrCursor
+	}
+	if err != nil {
+		return Listing{}, fmt.Errorf("lists: search for %s: %w", caller, err)
+	}
+	return Listing{Entries: c.Items, Next: encodeCursor(searchList, of, c.Next), Total: c.Total}, nil
+}
+
+func searchOf(caller, term string) string {
+	return strconv.Quote(caller) + strconv.Quote(term)
+}
+
+func refusedOr(err error, list string) error {
+	if errors.Is(err, ErrTooManyGrants) {
+		return err
+	}
+	return fmt.Errorf("lists: %s: %w", list, err)
+}
+
+func (s *Service) lookUp(ctx context.Context, caller, permission string, kinds []Kind, opts ListOptions) (map[Kind][]string, error) {
 	user, limit := access.User(caller), opts.maxGrants()
-	granted := map[Kind][]string{KindDirectory: {}, KindFile: {}}
+	found := map[Kind][]string{}
 	count := 0
-	for _, kind := range []Kind{KindDirectory, KindFile} {
+	for _, kind := range kinds {
+		found[kind] = []string{}
 		seen := map[string]bool{}
 		var after *v1.Cursor
 		for {
-			found, err := s.authority.Lookup(ctx, opts.Freshness, user, "granted", string(kind),
+			batch, err := s.authority.Lookup(ctx, opts.Freshness, user, permission, string(kind),
 				access.LookupPage{Limit: min(access.LookupBatch, limit+1-count), After: after})
 			if err != nil {
-				return nil, fmt.Errorf("lists: shared with %s: granted on %s: %w", caller, kind, err)
+				return nil, fmt.Errorf("%s on %s: %w", permission, kind, err)
 			}
-			for _, id := range found.IDs {
+			for _, id := range batch.IDs {
 				if !seen[id] {
 					seen[id] = true
-					granted[kind] = append(granted[kind], id)
+					found[kind] = append(found[kind], id)
 					count++
 				}
 			}
 			if count > limit {
 				return nil, ErrTooManyGrants
 			}
-			if found.Next == nil {
+			if batch.Next == nil {
 				break
 			}
-			after = found.Next
+			after = batch.Next
 		}
 	}
-	return granted, nil
+	return found, nil
 }
 
 func (p Page) resolve(list, of string) (int, query.Cursor, error) {

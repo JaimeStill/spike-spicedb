@@ -11,7 +11,8 @@ var (
 	ErrCursor = errors.New("lists: the cursor does not continue this list")
 	// ErrPageSize refuses a page size below 0 or above MaxPageSize.
 	ErrPageSize = errors.New("lists: the page size is outside 0 to MaxPageSize")
-	// ErrTooManyGrants refuses to list what is shared with a caller who
-	// holds more grants than ListOptions.MaxGrants, rather than list some.
+	// ErrTooManyGrants refuses to list what is shared with, or search for, a
+	// caller who holds more grants, or owns more directories, than
+	// ListOptions.MaxGrants, rather than list some.
 	ErrTooManyGrants = errors.New("lists: the caller holds more grants than MaxGrants")
 )

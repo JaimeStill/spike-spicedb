@@ -65,6 +65,7 @@ type authority struct {
 	checks  []check
 	bulk    int
 	granted map[string][]string
+	owned   []string
 	lookups []lookup
 }
 
@@ -88,6 +89,9 @@ func (a *authority) Lookup(_ context.Context, freshness *v1.ZedToken, subject *v
 		start, _ = strconv.Atoi(page.After.Token)
 	}
 	all := a.granted[resourceType]
+	if permission == "owned" {
+		all = a.owned
+	}
 	end := min(start+page.Limit, len(all))
 	found := access.Found{IDs: all[start:end]}
 	if end-start == page.Limit {

@@ -13,6 +13,11 @@ import (
 //go:embed statements/*.sql
 var statementFiles embed.FS
 
+//go:embed patterns/*.sql
+var patternFiles embed.FS
+
+const patternNamespace = "lists"
+
 var byName = query.Directives{Sort: []query.Sort{{Field: "name"}, {Field: "kind"}}}
 
 type store struct {
@@ -20,10 +25,11 @@ type store struct {
 	directoryPageStmt      query.Projection[Entry]
 	restrictedChildrenStmt query.Rows[string]
 	sharedWithMeStmt       query.Projection[Entry]
+	searchStmt             query.Projection[Entry]
 }
 
 func newStore() (*store, error) {
-	catalog, err := query.NewCatalog(sqlatepg.Patterns())
+	catalog, err := query.NewCatalog(sqlatepg.Patterns(), query.Publish(patternNamespace, patternFiles, "patterns"))
 	if err != nil {
 		return nil, fmt.Errorf("lists: %w", err)
 	}
@@ -36,6 +42,7 @@ func newStore() (*store, error) {
 		directoryPageStmt:      stmts.Statement("directory_page").Project(scanEntry),
 		restrictedChildrenStmt: stmts.Statement("restricted_children").Scan(query.Scalar[string]),
 		sharedWithMeStmt:       stmts.Statement("shared_with_me").Project(scanEntry),
+		searchStmt:             stmts.Statement("search").Project(scanEntry),
 	}, nil
 }
 
@@ -48,7 +55,7 @@ func scanEntry(row query.Row) (Entry, error) {
 }
 
 func (st *store) verify(ctx context.Context, sess sqlate.Session) error {
-	return query.Verify(ctx, sess, st.stmts, st.directoryPageStmt, st.sharedWithMeStmt)
+	return query.Verify(ctx, sess, st.stmts, st.directoryPageStmt, st.sharedWithMeStmt, st.searchStmt)
 }
 
 func (st *store) restrictedChildren(ctx context.Context, sess sqlate.Session, directoryID string) ([]string, error) {
@@ -69,4 +76,12 @@ func (st *store) sharedWithMe(ctx context.Context, sess sqlate.Session, director
 		return st.sharedWithMeStmt.List(ctx, sess, byName, query.Page{Number: 1, Size: size}, args)
 	}
 	return st.sharedWithMeStmt.Continue(ctx, sess, byName, after, size, args)
+}
+
+func (st *store) search(ctx context.Context, sess sqlate.Session, pattern string, directories, files, owned []string, size int, after query.Cursor) (query.Collection[Entry], error) {
+	args := query.Args{"pattern": pattern, "directories": directories, "files": files, "owned": owned}
+	if after == "" {
+		return st.searchStmt.List(ctx, sess, byName, query.Page{Number: 1, Size: size}, args)
+	}
+	return st.searchStmt.Continue(ctx, sess, byName, after, size, args)
 }

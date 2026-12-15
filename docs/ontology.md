@@ -19,6 +19,11 @@ reach. Each entry is marked:
   directory has neither.
 - A directory and a file each have three grants, `owner`, `editor`, and `viewer`, each held by a
   user or by a group's members. `granted` is any of the three on the item itself.
+- `owned` is `owner` alone on the item itself. A caller looks up `owned`, never the `owner`
+  relation, to find the directories it owns, beneath which search shows the restricted directories
+  it can't open by name only. **Observed:** in the assertions, `owned` is allowed to an owner, direct
+  or through a group, and refused to editors and viewers, and to owners above the item, who manage
+  it but don't own it.
 - Three base permissions decide everything. `view` is any grant on the item, or `view` through
   `access_parent` (through `parent`, for a file). `edit` is `editor` or `owner`, or `edit` through
   the same link. `manage` is `owner`, or `manage` through `parent`, which every directory and file
