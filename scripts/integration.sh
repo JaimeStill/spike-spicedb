@@ -8,6 +8,8 @@
 #     compose project spike-spicedb-test on INTEGRATION_POSTGRES_PORT (default 5447) and
 #     INTEGRATION_SPICEDB_PORT (default 50052)
 #   - the integration suite, on that same stack
+# Each suite runs at most 4 tests at once, whatever the machine, because each test that has a database
+# of its own opens a pool of its own, and PostgreSQL accepts 100 connections in all.
 # Each runs even when one before it fails. It removes both stacks and their data whatever the
 # result, and exits nonzero if a suite or a removal fails. It never touches the development stack.
 # Run it through `mise run test:integration`.
@@ -21,7 +23,7 @@ run() {
   echo "integration: $project $module"
   docker compose -p "$project" up -d --wait --build &&
     SPICEDB_ENDPOINT="127.0.0.1:$SPICEDB_PORT" SPICEDB_KEY=spike-spicedb \
-      go -C "$module" test -race -tags integration -count=1 -v "$packages"
+      go -C "$module" test -race -tags integration -count=1 -parallel 4 -v "$packages"
 }
 
 run_with_database() {

@@ -37,6 +37,9 @@ func TestNew_PanicsOnAWiringMistake(t *testing.T) {
 		"postgres: New requires a Relationships":                    func() { postgres.New(db, nil, state, postgres.Options{}) },
 		"postgres: New requires a State":                            func() { postgres.New(db, relationships, nil, postgres.Options{}) },
 		"postgres: New requires an Options.Timeout of zero or more": func() { postgres.New(db, relationships, state, postgres.Options{Timeout: -1}) },
+		"postgres: New requires an Options.Delay longer than the timeout": func() {
+			postgres.New(db, relationships, state, postgres.Options{Timeout: time.Second, Delay: time.Second})
+		},
 	} {
 		t.Run(want, func(t *testing.T) {
 			defer func() {

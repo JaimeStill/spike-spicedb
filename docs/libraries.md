@@ -5,9 +5,9 @@ This page records the design of the three libraries the service reaches SpiceDB 
 provider; and `go-access/postgres`, the reliable writes.
 
 `go-access`, its conformance suite, and the SpiceDB provider are built, and the spike's code runs on
-them. `go-access/postgres` applies one change, and the spike's restrict and unrestrict run on it. No
-program runs those yet, and the task `reliable-writes`, which comes before `service`, builds the
-rest. The package documentation of
+them. `go-access/postgres` is built too: it applies one change, from a request or from the outbox's
+relay, and the spike's restrict and unrestrict run on it. No program runs those yet; the task
+`service` will. The package documentation of
 [go-access](../go-access/doc.go), [accesstest](../go-access/accesstest/doc.go),
 [spicedb](../go-access/spicedb/doc.go), and [postgres](../go-access/postgres/doc.go) lists what each
 exports.
@@ -77,7 +77,9 @@ Each section states its decisions and the alternatives they reject, and marks it
 ## Derived relationships
 
 The restrict and the unrestrict are built this way, in
-[package changes](../internal/changes/doc.go). The relay isn't built.
+[package changes](../internal/changes/doc.go), and so is the relay behind them, in
+[package relay](../internal/relay/doc.go). No program runs either yet: the task `service` gives the
+relay a long-running process.
 
 - `parent` and `access_parent` derive from the tree. The transaction that changes the tree also
   inserts one event into go-messaging's outbox. Right after the commit, the request that made the
@@ -100,19 +102,48 @@ The restrict and the unrestrict are built this way, in
   (`TestAStalledRequestLeavesALaterChangeInPlace`). With the same stalls and each request writing
   the change it recorded, PostgreSQL records the directory as restricted and SpiceDB leaves it open
   (`TestAStalledRequestThatAppliesItsRecordedChangeReopensTheDirectory`).
-- One relay will also apply every outbox row, in sequence order, in case a request stopped before it
-  applied its own.
-- **Open:** three gaps concern the relay, which `reliable-writes` builds next. Each was found by
-  reading the code, this repository's or go-messaging's, and none is tested. An apply writes what
-  PostgreSQL records at that moment, which should make the first two harmless:
-  - **The relay can apply two changes in the wrong order.** It takes committed rows in the order
-    they were inserted, so a long transaction can commit a row after the relay has published a later
-    one.
-  - **The relay can apply a change again after a later one.** Request A unrestricts a directory,
-    then request B restricts it, and each applies its own change before the relay applies A's again.
-  - **The relay never applies a quarantined change.** go-messaging quarantines a row whose
-    handler returns a permanent error, and never claims it again. So the relay's handler must not
-    mark a SpiceDB error permanent.
+- **The relay applies every event again, through the same path.** go-messaging's relay gives each
+  committed event to [`Applier.Handle`](../go-access/postgres/handler.go), which reads the change
+  from it and applies it as the request does. So a change whose request stopped, or couldn't reach
+  SpiceDB, is applied later. Because an apply writes what PostgreSQL records by then, applying an
+  event late, twice, or out of order does no harm. **Observed:** the suites force each case below,
+  and a second test shows how it goes wrong without what protects it:
+
+| Case | Converges | Without its protection |
+|---|---|---|
+| Events that commit in the opposite order to their insertion | `TestTheRelayConvergesWhenEventsCommitOutOfOrder` | a relay that applies the recorded change leaves the directory open |
+| An event applied again after a later change | `TestTheRelayNeverReopensADirectoryWhenItReplaysAnEarlierChange` | a relay that applies the recorded change reopens the directory until it reaches the later event |
+| A restrict racing an unrestrict, whichever commits last | `TestARestrictRacingAnUnrestrictConverges` | requests that apply their recorded changes leave the first to commit in place |
+| An item moved twice, then the first move's event applied again | `TestHandle_ConvergesWhenAnEarlierMoveIsReplayed`, with a stand-in for SpiceDB | a write of the recorded move puts the item back where the first move left it |
+| SpiceDB unreachable for the request | `TestTheRelayAppliesAChangeRecordedWhileSpiceDBWasUnreachable` | with no relay, SpiceDB keeps the old link |
+| A timed-out write that lands after a newer one | `TestTheRelayCorrectsATimedOutWriteThatLandsAfterANewerOne` | a relay that doesn't wait runs too early, and the directory stays open |
+
+- **The relay waits before it applies an event.** A SpiceDB write that timed out can still land,
+  after a newer one. So `Handle` waits until its event is 5 seconds old, and an apply's state read
+  and write share 2 seconds. A write that lands in the 3 seconds between is corrected. The wait
+  holds the event's row and one connection, and a relay that is stopping finishes it first.
+- **Only an event that can't be decoded is quarantined.** A quarantined event is never applied, so
+  `Handle` marks permanent only data that isn't a whole change, a relationship of another item
+  included. Every other failure, PostgreSQL's or SpiceDB's, leaves the event in the outbox for the
+  next pass. **Observed:** a pass during an outage leaves the event pending, and the next pass
+  applies it; an event that isn't a change is quarantined, and the one behind it is applied
+  (`TestTheRelayQuarantinesOnlyAnEventItCannotDecode`).
+- The event's data is `go-access/postgres`'s [`Change`](../go-access/postgres/entities.go) as JSON,
+  and that form is the library's contract, because an outbox can hold an event across a release
+  (`TestChange_KeepsItsJSONForm`).
+- **What remains.** The relay doesn't close these:
+  - A SpiceDB write that lands after the relay's margin. It can undo a newer change, and nothing
+    corrects it until the directory is applied again. The margin counts from when the event is
+    recorded, not from its commit, so a transaction that stays open after recording its event
+    shortens it. A clock that differs between the service's hosts shifts it too. A fence inside
+    SpiceDB would close it, and none is designed.
+  - An event that fails every time. The relay applies events one at a time, so every later one waits
+    behind it. A SpiceDB outage is meant to do this. A defect does it too: a state function that
+    always fails or returns another item's relationship, an item of a type it doesn't know, or a
+    write SpiceDB always refuses. The relay reports the failure at each pass and never drops the
+    event, so the fix is to correct the code. Nothing records such an event today.
+  - Access is wrong until the relay runs. How long that lasts is unmeasured: `proof` will measure
+    it.
 - `context/auth-strategy.md` §9, in standards-lab/org, already plans for grant writes to emit events
   through go-messaging's outbox.
 - Rejected: applying the change each request recorded. It converges only when the last one applied
@@ -170,6 +201,10 @@ The restrict and the unrestrict are built this way, in
 - `go-access/postgres` takes a sqlate session over the caller's pool and opens none
   ([package postgres](../go-access/postgres/doc.go)). An apply holds one connection from before it
   waits for the item's lock until its SpiceDB write returns.
+- The relay holds a second connection, for the event's row, while the apply runs. So
+  [`relay.New`](../internal/relay/relay.go) refuses a pool limited to one open connection, with an
+  error that names the minimum, two. **Observed:** two are enough
+  (`TestTheRelayRunsOnAPoolOfTwoConnections`).
 - Rejected: a constant in the package that uses the pool, which no composition root could size.
 
 ## The conformance suite
@@ -229,8 +264,8 @@ The restrict and the unrestrict are built this way, in
   library alone.
 - Each provider is a nested module beneath it. Only `go-access/spicedb`'s `go.mod` and the root
   module's require SpiceDB's client.
-- `go-access/postgres` is a nested module too, on `go-access` and sqlate. Its `go.mod` also requires
-  go-database and sqlate's PostgreSQL module, which only its tests import.
+- `go-access/postgres` is a nested module too, on `go-access`, go-core, and sqlate. Its `go.mod`
+  also requires go-database and sqlate's PostgreSQL module, which only its tests import.
 - Each module requires its unpublished siblings at `v0.0.0` through a relative `replace`, because
   the check runs with `GOWORK=off`. Go applies only the main module's `replace` directives, so the
   root module names each sibling it requires itself. STANDARDS.md forbids `replace` only for
@@ -243,7 +278,8 @@ The restrict and the unrestrict are built this way, in
   provider itself. Today only the two composition roots, [internal/app](../internal/app/doc.go) and
   [internal/measure](../internal/measure/doc.go), and the tests import it.
 - The check refuses go-messaging in every `go-access` module, because the composition root wires the
-  outbox and the relay.
+  outbox and the relay. The library's handler takes go-core's event, which go-messaging's relay
+  delivers.
 
 [authzen]: https://openid.net/specs/authorization-api-1_0.html
 [best]: https://authzed.com/docs/spicedb/best-practices

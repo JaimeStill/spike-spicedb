@@ -5,6 +5,7 @@ package postgres_test
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"slices"
 	"sync"
@@ -429,9 +430,12 @@ type apply func(*testing.T, *records, *engine, move)
 
 func fromTheRecord(t *testing.T, r *records, e *engine, m move) {
 	t.Helper()
-	change := postgres.Change{Item: m.item, Left: []access.Relationship{in(m.item, m.from)}}
-	if _, err := r.applier(e).Apply(t.Context(), change); err != nil {
-		t.Fatalf("apply %+v: %v", m, err)
+	data, err := json.Marshal(postgres.Change{Item: m.item, Left: []access.Relationship{in(m.item, m.from)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.applier(e).Handle(t.Context(), holding(string(data), longAgo())); err != nil {
+		t.Fatalf("handle %+v: %v", m, err)
 	}
 }
 
@@ -461,7 +465,7 @@ func moveTwiceAndReplayTheFirst(t *testing.T, apply apply) bool {
 	return e.holds(in(item, second.to))
 }
 
-func TestApply_ConvergesWhenAnEarlierMoveIsReplayed(t *testing.T) {
+func TestHandle_ConvergesWhenAnEarlierMoveIsReplayed(t *testing.T) {
 	if !moveTwiceAndReplayTheFirst(t, fromTheRecord) {
 		t.Error("the engine's links don't match the record")
 	}
@@ -469,6 +473,6 @@ func TestApply_ConvergesWhenAnEarlierMoveIsReplayed(t *testing.T) {
 
 func TestReplayedMove_DivergesWhenWrittenAsRecorded(t *testing.T) {
 	if moveTwiceAndReplayTheFirst(t, asRecorded) {
-		t.Error("the links match the record, so the replay can't tell Apply from a write of the recorded change")
+		t.Error("the links match the record, so the replay can't tell Handle from a write of the recorded change")
 	}
 }

@@ -15,10 +15,12 @@
 //
 // The event's data is go-access/postgres's Change as JSON, the directory and
 // the relationships the change ended, so a change can be applied again from
-// its event alone. The composition root builds the recorder over the outbox.
+// its event alone, as the relay package does. The composition root builds the
+// recorder over the outbox.
 //
 // A change stopped between its two stores leaves SpiceDB as it was: after a
 // restrict, the readers above are still allowed, and after an unrestrict,
-// still refused. Each repeats safely, so running it again finishes it.
+// still refused. The relay finishes it from its event, and since each repeats
+// safely, so does running it again.
 // See docs/ontology.md
 package changes

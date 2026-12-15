@@ -9,6 +9,7 @@ var (
 
 	// ErrNotApplied reports a change that PostgreSQL holds, with its event, and
 	// that SpiceDB may not: its relationship write failed or never ran. The
-	// error wraps the cause too. Running the change again is always safe.
+	// error wraps the cause too. A relay over the event applies the change
+	// later, and running it again is always safe.
 	ErrNotApplied = errors.New("changes: recorded, not yet applied")
 )

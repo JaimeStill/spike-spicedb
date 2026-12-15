@@ -12,13 +12,23 @@ import (
 	access "github.com/JaimeStill/spike-spicedb/go-access"
 )
 
-const defaultTimeout = 2 * time.Second
+const (
+	defaultTimeout = 2 * time.Second
+	defaultMargin  = 3 * time.Second
+)
 
 // Options are an [Applier]'s optional settings.
 type Options struct {
 	// Timeout bounds an item's state read and relationship write together,
 	// from the moment the item's lock is held. Zero is 2 seconds.
 	Timeout time.Duration
+
+	// Delay is how old an event must be before [Applier.Handle] applies it. A
+	// write that timed out can still reach the engine, and Handle corrects one
+	// that lands before it runs, so Delay must be longer than Timeout. The
+	// difference is the margin such a write has to land in. Zero is Timeout
+	// and 3 seconds, which is 5 seconds under the default Timeout.
+	Delay time.Duration
 }
 
 // Applier brings one item's relationships to what its record requires. An
@@ -29,13 +39,14 @@ type Applier struct {
 	relationships *access.Relationships
 	state         State
 	timeout       time.Duration
+	delay         time.Duration
 	store         *store
 }
 
 // New returns the Applier that locks items and reads their state through db,
 // a PostgreSQL session, and writes through relationships. It performs no I/O,
-// and panics when db, relationships, or state is nil or the timeout is
-// negative.
+// and panics when db, relationships, or state is nil, the timeout is negative,
+// or a delay that is set is not longer than the timeout.
 func New(db *sqlate.DB, relationships *access.Relationships, state State, opts Options) *Applier {
 	if db == nil {
 		panic("postgres: New requires a DB")
@@ -52,7 +63,20 @@ func New(db *sqlate.DB, relationships *access.Relationships, state State, opts O
 	if opts.Timeout == 0 {
 		opts.Timeout = defaultTimeout
 	}
-	return &Applier{db: db, relationships: relationships, state: state, timeout: opts.Timeout, store: newStore(db.Dialect())}
+	if opts.Delay == 0 {
+		opts.Delay = opts.Timeout + defaultMargin
+	}
+	if opts.Delay <= opts.Timeout {
+		panic("postgres: New requires an Options.Delay longer than the timeout")
+	}
+	return &Applier{
+		db:            db,
+		relationships: relationships,
+		state:         state,
+		timeout:       opts.Timeout,
+		delay:         opts.Delay,
+		store:         newStore(db.Dialect()),
+	}
 }
 
 // Apply locks the change's item, reads its state, makes at most one
@@ -75,10 +99,8 @@ func New(db *sqlate.DB, relationships *access.Relationships, state State, opts O
 // a later one, so the caller applies the change again until it succeeds.
 // Applying a change again is always safe.
 func (a *Applier) Apply(ctx context.Context, change Change) (string, error) {
-	for _, r := range change.Left {
-		if r.Resource != change.Item {
-			return "", fmt.Errorf("%w: %+v left by %+v", ErrOtherItem, r, change.Item)
-		}
+	if err := ownLeft(change); err != nil {
+		return "", err
 	}
 	beginning, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	defer cancel()
@@ -118,6 +140,15 @@ func (a *Applier) converge(ctx context.Context, tx *sqlate.Tx, change Change) (s
 		return "", nil
 	}
 	return a.relationships.Write(ctx, access.Write{Updates: updates})
+}
+
+func ownLeft(change Change) error {
+	for _, r := range change.Left {
+		if r.Resource != change.Item {
+			return fmt.Errorf("%w: %+v left by %+v", ErrOtherItem, r, change.Item)
+		}
+	}
+	return nil
 }
 
 func merge(change Change, required []access.Update) ([]access.Update, error) {

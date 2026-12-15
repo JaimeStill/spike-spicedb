@@ -8,8 +8,9 @@
 // The package exports:
 //
 //   - [Applier], which applies changes, built by [New], with the apply
-//     [Applier.Apply].
-//   - [Options] sets the Applier's timeout.
+//     [Applier.Apply], the event handler [Applier.Handle], and the handler's
+//     bound [Applier.HandleBound].
+//   - [Options] sets the Applier's timeout and the handler's delay.
 //   - [State] is the service's function that reads an item's record.
 //   - [Change] names the item to apply and the relationships it left.
 //   - [ErrOtherItem] refuses a relationship that isn't the item's.
@@ -21,4 +22,14 @@
 //
 //	db := sqlate.Wrap(pool, dialect)
 //	applier := postgres.New(db, relationships, state, postgres.Options{})
+//
+// # Reliability
+//
+// The service commits each change to its record with an event whose data is
+// the [Change], then calls Apply. A relay over the committed events calls
+// Handle with each one, at least once, which applies the change of a request
+// that stopped or failed first and corrects a timed-out write that landed
+// late. Apply and Handle take the same path, so neither can undo a later
+// change. A write that reaches the engine after Handle has run is not
+// corrected until the item is next applied.
 package postgres

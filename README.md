@@ -9,8 +9,9 @@ who may do what in a tree kept by [blobfs](https://github.com/standards-lab/blob
 the lists on a generated tree. Its code reaches SpiceDB through [go-access](go-access), the common
 interface, and [go-access/spicedb](go-access/spicedb), its SpiceDB provider. A third library,
 [go-access/postgres](go-access/postgres), applies a change to SpiceDB from PostgreSQL's record. The
-restrict and the unrestrict in [internal/changes](internal/changes) run on it; no program runs them
-yet. Each is a module of its own, and
+restrict and the unrestrict in [internal/changes](internal/changes) run on it, and so does the relay
+in [internal/relay](internal/relay), which applies each change again from its event; no program runs
+them yet. Each is a module of its own, and
 [the libraries as designed](docs/libraries.md) records why they are shaped as they are.
 
 ## Run the stack
@@ -104,16 +105,17 @@ mise run test:integration
 - The reliable writes' suite, [go-access/postgres/test](go-access/postgres/test), applies changes
   over a real PostgreSQL and a stand-in for SpiceDB that a test can hold or fail. It checks that two
   applies of one item never overlap, that different items don't wait on each other, what happens
-  when a caller gives up, and that an earlier move applied again leaves the later one in place. Each
-  test creates a database of its own.
+  when a caller gives up, and that an earlier move's event, handled again, leaves the later move in
+  place. Each test creates a database of its own.
 - The integration suite, [integration](integration), checks the schema, the changes, and the lists.
   It checks permissions at 32 directory levels and 10 nested groups, at SpiceDB's depth limit, and
   past it. It checks them again as directories are restricted and moved, grants change, and items,
   users, and groups are deleted. It restricts and unrestricts directories through
   [internal/changes](internal/changes), each test in a database of its own, and stalls one request
-  while a later one changes the same directory. It compares each list with SpiceDB's own checks. It
-  prints the depth it measured and how a shallow grant beside a chain too deep answered, which [the
-  ontology](docs/ontology.md) records.
+  while a later one changes the same directory. It runs the relay one pass at a time: over events
+  out of order or replayed, after SpiceDB was unreachable, and after a timed-out write lands late. It
+  compares each list with SpiceDB's own checks. It prints the depth it measured and how a shallow
+  grant beside a chain too deep answered, which [the ontology](docs/ontology.md) records.
 
 The mise task builds and starts two stacks of PostgreSQL and SpiceDB, because the conformance and
 integration suites each write a schema, and one replaces the other. The reliable writes' suite
@@ -124,5 +126,6 @@ writes none, so it shares the integration suite's stack:
 | conformance | `spike-spicedb-conformance` | 5449, `CONFORMANCE_POSTGRES_PORT` | 50054, `CONFORMANCE_SPICEDB_PORT` |
 | reliable writes, then integration | `spike-spicedb-test` | 5447, `INTEGRATION_POSTGRES_PORT` | 50052, `INTEGRATION_SPICEDB_PORT` |
 
-Each suite runs even when one before it fails. The task removes both stacks and their data whatever
-the result, and exits nonzero if any suite fails. It never touches the development stack.
+Each suite runs at most 4 tests at once, to stay within PostgreSQL's 100 connections, and runs even
+when one before it fails. The task removes both stacks and their data whatever the result, and exits
+nonzero if any suite fails. It never touches the development stack.

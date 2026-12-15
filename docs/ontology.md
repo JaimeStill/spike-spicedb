@@ -87,8 +87,9 @@ SpiceDB as it was:
 - **Unrestrict** removes the restriction, then writes `parent` and `access_parent` in one SpiceDB
   write. Stopped partway, it leaves less access: the readers above are still refused.
 
-A failed SpiceDB write is an error that says the change is recorded and not yet applied. Nothing
-applies it later today, so running the change again finishes it.
+A failed SpiceDB write is an error that says the change is recorded and not yet applied. The relay
+over the outbox applies it later, once SpiceDB answers, and running the change again finishes it
+sooner. No program runs the relay yet: `service` will.
 
 The create and the move aren't built: `service` builds them on the same path. A grant and a group's
 deletion have no half in PostgreSQL:
@@ -105,6 +106,8 @@ deletion have no half in PostgreSQL:
 - **Observed:** `TestAChangeSpiceDBRefusesIsRecordedNotYetApplied` fails each change's SpiceDB
   write. After the restrict, the root's viewer still reads the directory; after the unrestrict, it
   is still refused. Running the change again brings SpiceDB in line.
+- **Observed:** `TestTheRelayAppliesAChangeRecordedWhileSpiceDBWasUnreachable` runs each change
+  while SpiceDB can't be reached, then one relay pass once it can. SpiceDB then matches PostgreSQL.
 - **Observed:** `TestAChangeAlreadyMadeIsRecordedAndAppliedAgain` restricts a restricted directory
   whose `access_parent` was put back, and unrestricts an inheriting one whose `access_parent` was
   removed. Each corrects SpiceDB.

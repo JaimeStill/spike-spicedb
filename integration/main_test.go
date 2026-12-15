@@ -4,6 +4,7 @@ package integration_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"net"
@@ -116,7 +117,7 @@ func dsn(cfg database.Config) string {
 	}).String()
 }
 
-func openTree(t *testing.T) *tree.Service {
+func openTree(t *testing.T) (*tree.Service, *sql.DB) {
 	t.Helper()
 	cfg, err := settings.Load(task, database.Config{})
 	if err != nil {
@@ -142,7 +143,7 @@ func openTree(t *testing.T) *tree.Service {
 	if err != nil {
 		t.Fatalf("open the tree: %v", err)
 	}
-	return opened
+	return opened, pool.Conn()
 }
 
 func connect(endpoint, key string) (*authzed.Client, error) {

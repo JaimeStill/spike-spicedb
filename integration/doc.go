@@ -55,6 +55,14 @@
 //     SpiceDB write, while a restrict of the same directory runs, and check
 //     that the directory ends closed. The same stalls, with each request
 //     writing the change it recorded, leave it open.
+//   - the relay tests run the relay one pass at a time over changes recorded
+//     in one order and committed in the other, an earlier change replayed
+//     after a later one, a restrict racing an unrestrict, SpiceDB unreachable
+//     for the request, and a timed-out write that lands after a newer one.
+//     Each case has a counterpart without what protects it: the recorded
+//     change applied, no relay pass, or no wait before the relay applies. They
+//     also check that only an event that doesn't decode is quarantined, and
+//     that a pool of two connections is enough.
 //
 // The suite writes the schema before any test, then each test writes
 // relationships of its own, under UUIDs no other test uses, and checks at

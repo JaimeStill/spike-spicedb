@@ -4,12 +4,14 @@ package integration_test
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 
 	v1 "github.com/authzed/authzed-go/proto/authzed/api/v1"
 	"github.com/standards-lab/blobfs"
@@ -21,6 +23,7 @@ import (
 	access "github.com/JaimeStill/spike-spicedb/go-access"
 	accesspg "github.com/JaimeStill/spike-spicedb/go-access/postgres"
 	"github.com/JaimeStill/spike-spicedb/internal/changes"
+	"github.com/JaimeStill/spike-spicedb/internal/relay"
 	"github.com/JaimeStill/spike-spicedb/internal/tree"
 )
 
@@ -34,9 +37,16 @@ var (
 	restricted = links{recorded: true, linked: false}
 )
 
+type applier interface {
+	changes.Applier
+	relay.Applier
+}
+
 type subject struct {
 	t        *testing.T
 	records  *tree.Service
+	pool     *sql.DB
+	box      *outbox.Outbox
 	recorder *event.Recorder[*sqlate.Tx]
 	root     *v1.ObjectReference
 	above    *v1.ObjectReference
@@ -44,14 +54,24 @@ type subject struct {
 	reader   party
 }
 
+func longAgo() time.Time { return time.Now().Add(-time.Hour) }
+
 func newSubject(t *testing.T) *subject {
 	t.Helper()
-	s := &subject{t: t, records: openTree(t), root: directory(blobfs.RootID), reader: someone("the root's viewer")}
+	records, pool := openTree(t)
 	box, err := outbox.New(messagingpg.Outbox())
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.recorder = event.NewRecorder(box.Sink(), "integration", event.Options{})
+	s := &subject{
+		t:        t,
+		records:  records,
+		pool:     pool,
+		box:      box,
+		recorder: event.NewRecorder(box.Sink(), "integration", event.Options{Clock: longAgo}),
+		root:     directory(blobfs.RootID),
+		reader:   someone("the root's viewer"),
+	}
 	above, err := s.records.EnsureDirectory(t.Context(), blobfs.RootID, "above")
 	if err != nil {
 		t.Fatal(err)
@@ -84,8 +104,12 @@ func (s *subject) item() access.Resource {
 	return access.Resource{Type: s.below.ObjectType, ID: s.below.ObjectId}
 }
 
-func (s *subject) applier(writer access.Writer) changes.Applier {
-	return accesspg.New(s.records.DB(), access.NewRelationships(writer), changes.State(s.records), accesspg.Options{Timeout: failsafe})
+func (s *subject) applier(writer access.Writer) applier {
+	return s.applierWith(writer, accesspg.Options{Timeout: failsafe})
+}
+
+func (s *subject) applierWith(writer access.Writer, opts accesspg.Options) applier {
+	return accesspg.New(s.records.DB(), access.NewRelationships(writer), changes.State(s.records), opts)
 }
 
 func (s *subject) service(applier changes.Applier) *changes.Service {

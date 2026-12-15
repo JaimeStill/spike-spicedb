@@ -134,8 +134,9 @@ func (s *Service) change(ctx context.Context, id string, record record) (string,
 // directory's record in records with. An inheriting directory must have
 // parent and access_parent to the directory above it; a restricted one must
 // have parent and must not have access_parent. The root, and a directory that
-// no longer exists, require nothing. An item of another type is an error. A
-// nil records panics.
+// no longer exists, require nothing. An item of another type is an error, so
+// a relay would hold every later event behind that item's; only directories
+// may be recorded. A nil records panics.
 func State(records Tree) accesspg.State {
 	if records == nil {
 		panic("changes: State requires a Tree")
