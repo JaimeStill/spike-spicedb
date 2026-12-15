@@ -54,7 +54,10 @@ type subject struct {
 	reader   party
 }
 
-const firstVersion = int64(1)
+const (
+	firstVersion     = int64(1)
+	firstFileVersion = int64(2)
+)
 
 func restrict(service *changes.Service, ctx context.Context, id string) (string, error) {
 	return service.Restrict(ctx, id, firstVersion)

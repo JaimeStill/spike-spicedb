@@ -36,6 +36,7 @@ type store struct {
 	placementStmt         query.Rows[Placement]
 	holdDirectoryStmt     query.Rows[int64]
 	levelStmt             query.Rows[int64]
+	heightStmt            query.Rows[int64]
 }
 
 func newStore(catalog *query.Catalog, dialect sqlate.Dialect) (*store, error) {
@@ -51,12 +52,13 @@ func newStore(catalog *query.Catalog, dialect sqlate.Dialect) (*store, error) {
 		placementStmt:         stmts.Statement("placement").Scan(scanPlacement),
 		holdDirectoryStmt:     stmts.Statement("hold_directory").Scan(query.Scalar[int64]),
 		levelStmt:             stmts.Statement("level").Scan(query.Scalar[int64]),
+		heightStmt:            stmts.Statement("height").Scan(query.Scalar[int64]),
 	}, nil
 }
 
 func scanPlacement(row query.Row) (Placement, error) {
 	var p Placement
-	err := row.Scan(&p.ID, &p.ParentID, &p.Restricted)
+	err := row.Scan(&p.ID, &p.ParentID, &p.Name, &p.Version, &p.Restricted)
 	return p, err
 }
 
@@ -109,4 +111,8 @@ func (st *store) holdDirectory(ctx context.Context, sess sqlate.Session, directo
 
 func (st *store) level(ctx context.Context, sess sqlate.Session, directoryID string) (int64, error) {
 	return st.levelStmt.One(ctx, sess, query.Args{"id": directoryID})
+}
+
+func (st *store) height(ctx context.Context, sess sqlate.Session, directoryID string, most int) (int64, error) {
+	return st.heightStmt.One(ctx, sess, query.Args{"id": directoryID, "most": most})
 }

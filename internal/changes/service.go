@@ -25,7 +25,7 @@ const MaxLevelLimit = 32
 
 // Tree is the record of the tree in PostgreSQL that a change reads and
 // writes, through the session it is given. A missing item is
-// blobfs.ErrNotFound to Placement, FilePlacement, Level, and Hold.
+// blobfs.ErrNotFound to Placement, FilePlacement, Level, Height, and Hold.
 type Tree interface {
 	Placement(ctx context.Context, session sqlate.Session, directoryID string) (tree.Placement, error)
 	FilePlacement(ctx context.Context, session sqlate.Session, fileID string) (tree.Placement, error)
@@ -37,12 +37,23 @@ type Tree interface {
 	// Level is how many directories below the root the directory is.
 	Level(ctx context.Context, session sqlate.Session, directoryID string) (int, error)
 
+	// Height is how many levels of directories are beneath the directory, or
+	// most when there are more.
+	Height(ctx context.Context, session sqlate.Session, directoryID string, most int) (int, error)
+
 	// Hold keeps the directory as it is until session's transaction ends, and
 	// is tree.ErrStale when the directory is no longer at version.
 	Hold(ctx context.Context, session sqlate.Session, directoryID string, version int64) error
 
 	CreateDirectory(ctx context.Context, session sqlate.Session, parentID, name string) (blobfs.Directory, error)
 	CreateFile(ctx context.Context, session sqlate.Session, directoryID, name, contentType string) (blobfs.File, error)
+
+	// MoveDirectory and MoveFile move the item placed at from, with what it
+	// holds, and are tree.ErrVersionMismatch when it is no longer at from's
+	// version.
+	MoveDirectory(ctx context.Context, tx *sqlate.Tx, from tree.Placement, parentID, name string) (blobfs.Directory, error)
+	MoveFile(ctx context.Context, session sqlate.Session, from tree.Placement, directoryID, name string) (blobfs.File, error)
+
 	Restrict(ctx context.Context, session sqlate.Session, directoryID string) error
 	Unrestrict(ctx context.Context, session sqlate.Session, directoryID string) error
 }
@@ -55,7 +66,8 @@ type Applier interface {
 }
 
 // Service runs the changes: each commits to the Tree with its event, then is
-// applied.
+// applied. A rename changes no relationship, so it has no event and nothing to
+// apply.
 type Service struct {
 	db       sqlate.Beginner
 	tree     Tree
@@ -66,9 +78,10 @@ type Service struct {
 
 // Options are a [Service]'s optional settings.
 type Options struct {
-	// LevelLimit is the deepest level a directory may be created at, counted
-	// in directories below the root, from 1 to [MaxLevelLimit]. Zero is
-	// MaxLevelLimit. Directories already deeper stay, and files add no level.
+	// LevelLimit is the deepest level a directory may be created at or moved
+	// to, counted in directories below the root, from 1 to [MaxLevelLimit].
+	// Zero is MaxLevelLimit. Directories already deeper stay, and files add no
+	// level.
 	LevelLimit int
 }
 
@@ -166,6 +179,122 @@ func (s *Service) CreateFile(ctx context.Context, parentID string, version int64
 	return created, token, err
 }
 
+// Rename gives item, a directory or a file, the name in the directory it is
+// in, and returns its new version. No relationship changes, so a rename
+// records no event and writes nothing to SpiceDB.
+//
+// version is the item's version as the caller knows it. An item moved,
+// renamed, or marked for deletion since is refused with
+// tree.ErrVersionMismatch, and none of those can happen between that
+// comparison and the commit. The root is [ErrRoot], and a missing item
+// blobfs.ErrNotFound. A taken name and a name blobfs refuses are
+// [Service.CreateDirectory]'s errors. No refusal renames the item. One matching
+// [ErrUncertain] means that it may be renamed.
+func (s *Service) Rename(ctx context.Context, item access.Resource, version int64, name string) (int64, error) {
+	renamed, err := transact(ctx, s.db, func(tx *sqlate.Tx) (int64, error) {
+		from, err := s.locate(ctx, tx, item, version)
+		if err != nil {
+			return 0, err
+		}
+		return s.relocate(ctx, tx, item.Type, from, *from.ParentID, name)
+	})
+	if err != nil {
+		return 0, fmt.Errorf("changes: rename %s %s: %w", item.Type, item.ID, err)
+	}
+	return renamed, nil
+}
+
+// Move moves item, a directory or a file, into the directory with parentID
+// under the name it has, and returns its new version and the token of its
+// relationship write, as [Service.Restrict] does. What a directory holds moves
+// with it, and a restricted one stays restricted. The event names the links to
+// the directory it left.
+//
+// version is the item's, and it, the root, and a taken name are refused as
+// [Service.Rename] refuses them. parentVersion is the new parent's version as
+// the caller read it, before it checked that the move is allowed, and guards
+// the parent as [Service.CreateDirectory]'s does.
+//
+// The directory the item is already in is [ErrAlreadyThere], a directory moved
+// into itself or beneath itself blobfs.ErrCycle, and a directory that would
+// put itself or any beneath it below the level limit [ErrTooDeep]. A
+// directory's move holds the tree lock until it commits, so no other move or
+// create changes the levels it measured. No refusal leaves an event. An error
+// matching [ErrNotApplied] means the move is recorded and access may be as it
+// was, and one matching [ErrUncertain] that it may be recorded.
+func (s *Service) Move(ctx context.Context, item access.Resource, version int64, parentID string, parentVersion int64) (int64, string, error) {
+	var moved int64
+	token, err := s.commit(ctx, func(tx *sqlate.Tx) (accesspg.Change, error) {
+		from, err := s.locate(ctx, tx, item, version)
+		if err != nil {
+			return accesspg.Change{}, err
+		}
+		if *from.ParentID == parentID {
+			return accesspg.Change{}, ErrAlreadyThere
+		}
+		if err := s.tree.Hold(ctx, tx, parentID, parentVersion); err != nil {
+			return accesspg.Change{}, err
+		}
+		if moved, err = s.relocate(ctx, tx, item.Type, from, parentID, from.Name); err != nil {
+			return accesspg.Change{}, err
+		}
+		change := accesspg.Change{Item: access.Resource{Type: item.Type, ID: from.ID}}
+		change.Left = append(change.Left, link(change.Item, "parent", *from.ParentID))
+		if item.Type == file {
+			return change, nil
+		}
+		change.Left = append(change.Left, link(change.Item, "access_parent", *from.ParentID))
+		return change, s.withinLimit(ctx, tx, from.ID)
+	})
+	if err != nil {
+		return 0, "", fmt.Errorf("changes: move %s %s into %s: %w", item.Type, item.ID, parentID, err)
+	}
+	return moved, token, nil
+}
+
+func (s *Service) locate(ctx context.Context, tx *sqlate.Tx, item access.Resource, version int64) (tree.Placement, error) {
+	if item.Type == directory {
+		if err := s.tree.LockTree(ctx, tx); err != nil {
+			return tree.Placement{}, err
+		}
+	}
+	from, err := placementOf(ctx, s.tree, tx, item)
+	if err != nil {
+		return tree.Placement{}, err
+	}
+	if from.ParentID == nil {
+		return tree.Placement{}, ErrRoot
+	}
+	if from.Version != version {
+		return tree.Placement{}, fmt.Errorf("%w: %d given, and it is at %d", tree.ErrVersionMismatch, version, from.Version)
+	}
+	return from, nil
+}
+
+func (s *Service) relocate(ctx context.Context, tx *sqlate.Tx, itemType string, from tree.Placement, parentID, name string) (int64, error) {
+	if itemType == file {
+		moved, err := s.tree.MoveFile(ctx, tx, from, parentID, name)
+		return moved.Version, err
+	}
+	moved, err := s.tree.MoveDirectory(ctx, tx, from, parentID, name)
+	return moved.Version, err
+}
+
+func (s *Service) withinLimit(ctx context.Context, tx *sqlate.Tx, directoryID string) error {
+	level, err := s.tree.Level(ctx, tx, directoryID)
+	if err != nil {
+		return err
+	}
+	height, err := s.tree.Height(ctx, tx, directoryID, s.limit)
+	if err != nil {
+		return err
+	}
+	if level+height > s.limit {
+		return fmt.Errorf("%w: level %d or deeper, and the limit is %d", ErrTooDeep, level+height, s.limit)
+	}
+	return nil
+}
+
 // Restrict restricts the directory with id, so it uses its own grants alone,
 // and returns the token of its relationship write, which access.AtLeast
 // takes: a read at that token reflects this change or a later one. A
@@ -238,15 +367,7 @@ func (s *Service) commit(ctx context.Context, run func(tx *sqlate.Tx) (accesspg.
 		raiseChanged(q, change)
 		return change, nil
 	})
-	emitted := false
-	committed, err := sqlate.Transact(ctx, s.db, func(tx *sqlate.Tx) (accesspg.Change, error) {
-		change, err := emit(tx)
-		emitted = err == nil
-		return change, err
-	}, nil)
-	if err != nil && emitted {
-		return "", fmt.Errorf("%w: %w", ErrUncertain, err)
-	}
+	committed, err := transact(ctx, s.db, emit)
 	if err != nil {
 		return "", err
 	}
@@ -258,6 +379,19 @@ func (s *Service) commit(ctx context.Context, run func(tx *sqlate.Tx) (accesspg.
 		return "", fmt.Errorf("deleted before it was applied: %w", blobfs.ErrNotFound)
 	}
 	return token, nil
+}
+
+func transact[T any](ctx context.Context, db sqlate.Beginner, run func(tx *sqlate.Tx) (T, error)) (T, error) {
+	ran := false
+	result, err := sqlate.Transact(ctx, db, func(tx *sqlate.Tx) (T, error) {
+		result, err := run(tx)
+		ran = err == nil
+		return result, err
+	}, nil)
+	if err != nil && ran {
+		err = fmt.Errorf("%w: %w", ErrUncertain, err)
+	}
+	return result, err
 }
 
 // State returns the state function go-access/postgres's Applier reads an
@@ -272,16 +406,7 @@ func State(records Tree) accesspg.State {
 		panic("changes: State requires a Tree")
 	}
 	return func(ctx context.Context, session sqlate.Session, item access.Resource) ([]access.Update, error) {
-		var placement tree.Placement
-		var err error
-		switch item.Type {
-		case directory:
-			placement, err = records.Placement(ctx, session, item.ID)
-		case file:
-			placement, err = records.FilePlacement(ctx, session, item.ID)
-		default:
-			return nil, fmt.Errorf("changes: no state for an item of type %q", item.Type)
-		}
+		placement, err := placementOf(ctx, records, session, item)
 		if errors.Is(err, blobfs.ErrNotFound) {
 			return nil, nil
 		}
@@ -301,6 +426,16 @@ func State(records Tree) accesspg.State {
 		}
 		return append(required, access.Update{Operation: inherit, Relationship: link(item, "access_parent", *placement.ParentID)}), nil
 	}
+}
+
+func placementOf(ctx context.Context, records Tree, session sqlate.Session, item access.Resource) (tree.Placement, error) {
+	switch item.Type {
+	case directory:
+		return records.Placement(ctx, session, item.ID)
+	case file:
+		return records.FilePlacement(ctx, session, item.ID)
+	}
+	return tree.Placement{}, fmt.Errorf("changes: an item of type %q is neither a directory nor a file", item.Type)
 }
 
 func link(item access.Resource, relation, parentID string) access.Relationship {

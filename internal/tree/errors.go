@@ -2,6 +2,12 @@ package tree
 
 import "errors"
 
-// ErrStale refuses to hold a directory that was moved, renamed, or marked for
-// deletion after the caller read its version.
-var ErrStale = errors.New("tree: the directory has changed since its version was read")
+var (
+	// ErrStale refuses to hold a directory that was moved, renamed, or marked
+	// for deletion after the caller read its version.
+	ErrStale = errors.New("tree: the directory has changed since its version was read")
+
+	// ErrVersionMismatch refuses to move or rename an item that is not at the
+	// version given for it.
+	ErrVersionMismatch = errors.New("tree: the item is not at the version given")
+)

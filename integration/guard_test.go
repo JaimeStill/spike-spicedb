@@ -25,8 +25,9 @@ import (
 )
 
 type edit struct {
-	name string
-	run  func(ctx context.Context, blobs *data.Store, tx *sqlate.Tx, d blobfs.Directory) error
+	name   string
+	run    func(ctx context.Context, blobs *data.Store, tx *sqlate.Tx, d blobfs.Directory) error
+	onFile func(ctx context.Context, blobs *data.Store, tx *sqlate.Tx, f blobfs.File) error
 }
 
 func relocate(to func(d blobfs.Directory) data.DirectoryMove) func(context.Context, *data.Store, *sqlate.Tx, blobfs.Directory) error {
@@ -36,25 +37,43 @@ func relocate(to func(d blobfs.Directory) data.DirectoryMove) func(context.Conte
 	}
 }
 
+func relocateFile(to func(f blobfs.File) data.FileMove) func(context.Context, *data.Store, *sqlate.Tx, blobfs.File) error {
+	return func(ctx context.Context, blobs *data.Store, tx *sqlate.Tx, f blobfs.File) error {
+		_, err := blobs.Files.Move(ctx, tx, f.ID, to(f))
+		return err
+	}
+}
+
 var (
 	renaming = edit{"renamed", relocate(func(d blobfs.Directory) data.DirectoryMove {
 		return data.DirectoryMove{ParentID: *d.ParentID, Name: d.Name + " renamed", Version: d.Version}
+	}), relocateFile(func(f blobfs.File) data.FileMove {
+		return data.FileMove{DirectoryID: f.DirectoryID, Name: f.Name + " renamed", Version: f.Version}
 	})}
 	moving = edit{"moved", relocate(func(d blobfs.Directory) data.DirectoryMove {
 		return data.DirectoryMove{ParentID: blobfs.RootID, Name: d.Name + " moved", Version: d.Version}
+	}), relocateFile(func(f blobfs.File) data.FileMove {
+		return data.FileMove{DirectoryID: blobfs.RootID, Name: f.Name + " moved", Version: f.Version}
 	})}
 	marking = edit{"marked for deletion", func(ctx context.Context, blobs *data.Store, tx *sqlate.Tx, d blobfs.Directory) error {
 		_, err := blobs.Directories.MarkDeleting(ctx, tx, d.ID, data.VersionOptions{Version: d.Version})
 		return err
+	}, func(ctx context.Context, blobs *data.Store, tx *sqlate.Tx, f blobfs.File) error {
+		_, err := blobs.Files.Delete(ctx, tx, f.ID, data.VersionOptions{Version: f.Version})
+		return err
 	}}
 )
 
-func (e edit) on(ctx context.Context, records *tree.Service, id string) error {
+func openBlobs(engine data.Engine) (*data.Store, error) {
 	catalog, err := query.NewCatalog(sqlatepg.Patterns(), data.Patterns())
 	if err != nil {
-		return err
+		return nil, err
 	}
-	blobs, err := data.New(catalog, sqlatepg.Dialect{}, data.Options{Engine: blobfspg.Engine})
+	return data.New(catalog, sqlatepg.Dialect{}, data.Options{Engine: engine})
+}
+
+func (e edit) on(ctx context.Context, records *tree.Service, id string) error {
+	blobs, err := openBlobs(blobfspg.Engine)
 	if err != nil {
 		return err
 	}
@@ -68,9 +87,55 @@ func (e edit) on(ctx context.Context, records *tree.Service, id string) error {
 	return err
 }
 
+func (e edit) onItem(ctx context.Context, records *tree.Service, k kind, id string) error {
+	if k.name == aDirectory.name {
+		return e.on(ctx, records, id)
+	}
+	blobs, err := openBlobs(blobfspg.Engine)
+	if err != nil {
+		return err
+	}
+	f, err := blobs.Files.Find(ctx, records.DB(), id)
+	if err != nil {
+		return err
+	}
+	_, err = sqlate.Transact(ctx, records.DB(), func(tx *sqlate.Tx) (struct{}, error) {
+		return struct{}{}, e.onFile(ctx, blobs, tx, f)
+	}, nil)
+	return err
+}
+
 type unguarded struct{ *tree.Service }
 
 func (unguarded) Hold(context.Context, sqlate.Session, string, int64) error { return nil }
+
+func (u unguarded) Placement(ctx context.Context, session sqlate.Session, id string) (tree.Placement, error) {
+	p, err := u.Service.Placement(ctx, session, id)
+	p.Version = firstVersion
+	return p, err
+}
+
+func (u unguarded) FilePlacement(ctx context.Context, session sqlate.Session, id string) (tree.Placement, error) {
+	p, err := u.Service.FilePlacement(ctx, session, id)
+	p.Version = firstFileVersion
+	return p, err
+}
+
+func (u unguarded) MoveDirectory(ctx context.Context, tx *sqlate.Tx, from tree.Placement, parentID, name string) (blobfs.Directory, error) {
+	current, err := u.Service.Placement(ctx, tx, from.ID)
+	if err != nil {
+		return blobfs.Directory{}, err
+	}
+	return u.Service.MoveDirectory(ctx, tx, current, parentID, name)
+}
+
+func (u unguarded) MoveFile(ctx context.Context, session sqlate.Session, from tree.Placement, directoryID, name string) (blobfs.File, error) {
+	current, err := u.Service.FilePlacement(ctx, session, from.ID)
+	if err != nil {
+		return blobfs.File{}, err
+	}
+	return u.Service.MoveFile(ctx, session, current, directoryID, name)
+}
 
 type comparing struct{ *tree.Service }
 
@@ -105,13 +170,17 @@ func interruptedBy(between <-chan func()) func(*service.App) {
 	}
 }
 
-func withoutTheGuard(a *service.App) {
-	n := a.Nodes()
-	a.Graph().Replace(n.Changes, func(s *graph.Scope) (*changes.Service, error) {
-		records := s.Use(n.Tree)
-		return changes.New(records.DB(), unguarded{records}, s.Use(n.Recorder), s.Use(n.Applier), changes.Options{}), nil
-	})
+func changesOver(over func(*tree.Service) changes.Tree, opts changes.Options) func(*service.App) {
+	return func(a *service.App) {
+		n := a.Nodes()
+		a.Graph().Replace(n.Changes, func(s *graph.Scope) (*changes.Service, error) {
+			records := s.Use(n.Tree)
+			return changes.New(records.DB(), over(records), s.Use(n.Recorder), s.Use(n.Applier), opts), nil
+		})
+	}
 }
+
+var withoutTheGuard = changesOver(func(records *tree.Service) changes.Tree { return unguarded{records} }, changes.Options{})
 
 func TestTheServiceRefusesAChangeToADirectoryThatChangedSinceItsCheck(t *testing.T) {
 	t.Parallel()

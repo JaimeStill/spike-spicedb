@@ -31,6 +31,9 @@ const (
 	lockTree          = "lock the tree"
 	holdDirectory     = "hold the directory"
 	readLevel         = "read the level"
+	readHeight        = "read the height"
+	moveDirectory     = "move the directory"
+	moveFile          = "move the file"
 	createDirectory   = "create the directory"
 	createFile        = "create the file"
 	recordRestriction = "record the restriction"
@@ -92,7 +95,9 @@ type records struct {
 	*journal
 	restricted bool
 	level      int
+	height     int
 	err        error
+	moved      []relocation
 }
 
 func (r *records) Placement(_ context.Context, _ sqlate.Session, id string) (tree.Placement, error) {
@@ -104,7 +109,7 @@ func (r *records) Placement(_ context.Context, _ sqlate.Session, id string) (tre
 		return tree.Placement{ID: id}, nil
 	case childID, childIDUpper:
 		parent := parentID
-		return tree.Placement{ID: childID, ParentID: &parent, Restricted: r.restricted}, nil
+		return tree.Placement{ID: childID, ParentID: &parent, Name: "audits", Version: readVersion, Restricted: r.restricted}, nil
 	}
 	return tree.Placement{}, blobfs.ErrNotFound
 }
@@ -117,7 +122,7 @@ func (r *records) FilePlacement(_ context.Context, _ sqlate.Session, id string) 
 		return tree.Placement{}, blobfs.ErrNotFound
 	}
 	parent := parentID
-	return tree.Placement{ID: fileID, ParentID: &parent}, nil
+	return tree.Placement{ID: fileID, ParentID: &parent, Name: "plan.md", Version: readVersion}, nil
 }
 
 func (r *records) LockTree(ctx context.Context, tx *sqlate.Tx) error {
@@ -127,6 +132,31 @@ func (r *records) LockTree(ctx context.Context, tx *sqlate.Tx) error {
 func (r *records) Level(ctx context.Context, session sqlate.Session, _ string) (int, error) {
 	r.inTransaction(session, readLevel)
 	return r.level, r.step(ctx, session, readLevel)
+}
+
+func (r *records) Height(ctx context.Context, session sqlate.Session, _ string, most int) (int, error) {
+	r.inTransaction(session, readHeight)
+	return min(r.height, most), r.step(ctx, session, readHeight)
+}
+
+type relocation struct {
+	id           string
+	version      int64
+	parent, name string
+}
+
+func (r *records) relocate(ctx context.Context, session sqlate.Session, step string, from tree.Placement, parentID, name string) error {
+	r.inTransaction(session, step)
+	r.moved = append(r.moved, relocation{from.ID, from.Version, parentID, name})
+	return r.step(ctx, session, step)
+}
+
+func (r *records) MoveDirectory(ctx context.Context, tx *sqlate.Tx, from tree.Placement, parentID, name string) (blobfs.Directory, error) {
+	return blobfs.Directory{Version: from.Version + 1}, r.relocate(ctx, tx, moveDirectory, from, parentID, name)
+}
+
+func (r *records) MoveFile(ctx context.Context, session sqlate.Session, from tree.Placement, directoryID, name string) (blobfs.File, error) {
+	return blobfs.File{Version: from.Version + 1}, r.relocate(ctx, session, moveFile, from, directoryID, name)
 }
 
 func (r *records) CreateDirectory(ctx context.Context, session sqlate.Session, parentID, name string) (blobfs.Directory, error) {
@@ -190,6 +220,7 @@ func (a *applier) Apply(ctx context.Context, change accesspg.Change) (string, er
 
 type fixture struct {
 	*journal
+	records *records
 	sink    *sink
 	applier *applier
 	service *changes.Service
@@ -198,8 +229,8 @@ type fixture struct {
 func newFixture(t *testing.T) *fixture {
 	pool, log := sqltest.Open(t)
 	j := &journal{t: t, db: sqlate.Wrap(pool, sqltest.Dialect{}), log: log}
-	f := &fixture{journal: j, sink: &sink{journal: j}, applier: &applier{journal: j, token: "written"}}
-	f.service = changes.New(j.db, &records{journal: j}, newRecorder(f.sink), f.applier, changes.Options{})
+	f := &fixture{journal: j, records: &records{journal: j}, sink: &sink{journal: j}, applier: &applier{journal: j, token: "written"}}
+	f.service = changes.New(j.db, f.records, newRecorder(f.sink), f.applier, changes.Options{})
 	return f
 }
 

@@ -7,16 +7,18 @@
 //     spike's own to their latest migrations, and its DB is the session other
 //     packages' statements read the tree through and its changes begin
 //     transactions on.
-//   - Placement is where a directory or a file is and whether it is
-//     restricted.
+//   - Placement is where a directory or a file is, at which version, and
+//     whether it is restricted.
 //   - ErrStale refuses to hold a directory that changed after its version was
-//     read.
+//     read, and ErrVersionMismatch to move or rename an item that is not at the
+//     version given.
 //   - Source and Table name the spike's migration set and its history table,
 //     which sit above blobfs's set and go-messaging's.
 //
-// CreateDirectory, CreateFile, Placement, FilePlacement, LockTree, Level, Hold,
-// Restrict, and Unrestrict run on the session the caller passes, so a change
-// guards the directory and records its event in one transaction.
+// CreateDirectory, CreateFile, MoveDirectory, MoveFile, Placement,
+// FilePlacement, LockTree, Level, Height, Hold, Restrict, and Unrestrict run on
+// the session the caller passes, so a change guards its directories and records
+// its event in one transaction.
 // go-messaging's tables hold those events; the package creates them and never
 // writes them.
 //

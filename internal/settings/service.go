@@ -35,8 +35,8 @@ type Service struct {
 	Log       logging.Config
 	Server    web.Config
 
-	// LevelLimit is the deepest level a directory may be created at, from 1 to
-	// changes.MaxLevelLimit.
+	// LevelLimit is the deepest level a directory may be created at or moved
+	// to, from 1 to changes.MaxLevelLimit.
 	LevelLimit int
 }
 

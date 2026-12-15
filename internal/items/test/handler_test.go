@@ -31,6 +31,9 @@ const (
 	directoryID = "01a2b3c4-0000-4000-8000-0000000000d1"
 	childID     = "01a2b3c4-0000-4000-8000-0000000000d2"
 	fileID      = "01a2b3c4-0000-4000-8000-0000000000f1"
+
+	directoryVersion = int64(3)
+	fileVersion      = int64(5)
 )
 
 type read struct {
@@ -119,14 +122,14 @@ func sendRequest(t *testing.T, e *engine, st *store, r *http.Request, responses 
 func directoryRow(restricted bool) sqltest.Response {
 	return sqltest.Response{
 		Columns: []string{"id", "parent_id", "name", "version", "restricted"},
-		Rows:    [][]driver.Value{{directoryID, parentID, "payroll", int64(3), restricted}},
+		Rows:    [][]driver.Value{{directoryID, parentID, "payroll", directoryVersion, restricted}},
 	}
 }
 
 func fileRow() sqltest.Response {
 	return sqltest.Response{
 		Columns: []string{"id", "directory_id", "name", "version", "content_type", "size"},
-		Rows:    [][]driver.Value{{fileID, directoryID, "salaries.md", int64(5), "text/markdown", int64(42)}},
+		Rows:    [][]driver.Value{{fileID, directoryID, "salaries.md", fileVersion, "text/markdown", int64(42)}},
 	}
 }
 

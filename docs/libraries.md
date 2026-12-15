@@ -6,9 +6,9 @@ provider; and `go-access/postgres`, the reliable writes.
 
 `go-access`, its conformance suite, and the SpiceDB provider are built, and the spike's code runs on
 them. `go-access/postgres` is built too: it applies one change, from a request or from the outbox's
-relay, and the spike's create, restrict, and unrestrict run on it. [The service](service.md) runs on
-all three: it opens, lists, and creates items, restricts and unrestricts directories, and runs the
-relay. The package documentation of [go-access](../go-access/doc.go),
+relay, and the spike's create, move, restrict, and unrestrict run on it. [The service](service.md)
+runs on all three: it opens, lists, creates, renames, and moves items, restricts and unrestricts
+directories, and runs the relay. The package documentation of [go-access](../go-access/doc.go),
 [accesstest](../go-access/accesstest/doc.go), [spicedb](../go-access/spicedb/doc.go), and
 [postgres](../go-access/postgres/doc.go) lists what each exports.
 
@@ -80,17 +80,21 @@ Each section states its decisions and the alternatives they reject, and marks it
 ## Derived relationships
 
 `parent` and `access_parent` derive from the tree, so both are written to SpiceDB from PostgreSQL's
-record: first by the request that changes the tree, then again by a relay.
-[Package changes](../internal/changes/doc.go) creates a directory or a file this way, and restricts and
-unrestricts a directory, and [package relay](../internal/relay/doc.go) wires the relay, which runs
-in [the service](../internal/service/doc.go).
+record: first by the request that changes the tree, then again by a relay. [Package
+changes](../internal/changes/doc.go) creates and moves a directory or a file this way, and restricts
+and unrestricts a directory, and [package relay](../internal/relay/doc.go) wires the relay, which
+runs in [the service](../internal/service/doc.go).
 
 - The transaction that changes the tree also inserts one event into go-messaging's outbox. Right
   after the commit, the request that made the change applies it to SpiceDB through
   `go-access/postgres`.
 - The event names the item and the relationships the change ended, and never what SpiceDB should
   hold. A restrict ends the directory's `access_parent`; an unrestrict and a create end nothing. A
+  move ends the item's `parent` and, for a directory, its `access_parent`, restricted or not. A
   restrict and an unrestrict are recorded and applied even when the directory is already as asked.
+- A rename changes no relationship, so it commits to PostgreSQL alone, with no event. **Observed:**
+  renaming a directory and a file leaves no outbox row and makes no SpiceDB write, where a move
+  makes both (`TestARenameWritesNothingToSpiceDBAndNoEvent`).
 - An apply locks the item, reads its record, and makes at most one SpiceDB write from what it read
   ([package postgres](../go-access/postgres/doc.go)). The function that turns an item's record into
   relationships is the spike's, [`changes.State`](../internal/changes/service.go), never the
@@ -130,13 +134,16 @@ in [the service](../internal/service/doc.go).
 | An event applied again after a later change | `TestTheRelayNeverReopensADirectoryWhenItReplaysAnEarlierChange` | a relay that applies the recorded change reopens the directory until it reaches the later event |
 | A restrict racing an unrestrict, whichever commits last | `TestARestrictRacingAnUnrestrictConverges` | requests that apply their recorded changes leave the first to commit in place |
 | An item moved twice, then the first move's event applied again | `TestHandle_ConvergesWhenAnEarlierMoveIsReplayed`, with a stand-in for SpiceDB | a write of the recorded move puts the item back where the first move left it |
+| The same over SpiceDB, through package changes: a create's or an earlier move's event applied again after later moves, for a directory and a file | `TestAnEarlierEventReplayedAfterAMoveLeavesTheLatestDirectoryAlone` | a write of the recorded change links the item to two directories |
 | SpiceDB unreachable for the request | `TestTheRelayAppliesAChangeRecordedWhileSpiceDBWasUnreachable` | with no relay, SpiceDB keeps the old link |
 | A timed-out write that lands after a newer one | `TestTheRelayCorrectsATimedOutWriteThatLandsAfterANewerOne` | a relay that doesn't wait runs too early, and the directory stays open |
 
 - **Observed:** when SpiceDB is cut off between the service's check and its write, the service
   answers 503, and its own relay applies the change once SpiceDB is back
   (`TestTheServicesRelayAppliesAChangeSpiceDBMissed`). It does the same for a create of either kind,
-  and then applies the change recorded behind it (`TestTheServicesRelayAppliesACreateSpiceDBMissed`).
+  and then applies the change recorded behind it
+  (`TestTheServicesRelayAppliesACreateSpiceDBMissed`), and for a move of either kind
+  (`TestTheServicesRelayAppliesAMoveSpiceDBMissed`).
 - **The relay waits before it applies an event.** A SpiceDB write that timed out can still land,
   after a newer one. So `Handle` waits until its event is 5 seconds old, and an apply's state read
   and write share 2 seconds. The 3 seconds between are the relay's margin: a timed-out write that
@@ -180,34 +187,47 @@ in [the service](../internal/service/doc.go).
 
 ## The version guard
 
-A request's check and its commit are two steps, and the directory can change between them. So the
-service reads the directory's version before the check, and the change compares it again in its own
-transaction, under a lock on the directory's row that lasts until the commit
-([`tree.Service.Hold`](../internal/tree/service.go)). A difference refuses the change. For a create,
-the directory is the one it creates in.
+A request's check and its commit are two steps, and what it checked can change between them. So each
+change compares versions in its own transaction, under a lock on the row that lasts until the
+commit, and a difference refuses the change.
 
-- **What it covers.** At the commit, the directory has not been moved, renamed, or marked for
-  deletion since its check. **Observed:** the service refuses a restrict and an unrestrict of a
+When a request restricts or unrestricts a directory, creates in it, or moves an item into it, the
+service reads the directory's version before the check, and the change compares it again
+([`tree.Service.Hold`](../internal/tree/service.go)). When a request renames or moves an item, its
+caller gives the item's version in `If-Match`, so the guard also catches a change made since the
+caller last opened the item. blobfs compares that version as it updates the item's row.
+
+- **What it covers.** At the commit, neither has been moved, renamed, or marked for deletion since
+  its check. **Observed:** the service refuses a restrict and an unrestrict of a
   directory that any of the three changed after the check, and without the guard it records them
   (`TestTheServiceRefusesAChangeToADirectoryThatChangedSinceItsCheck`). It refuses a create the same
   way; without the guard it creates in a renamed or a moved directory, and blobfs alone refuses one
-  marked for deletion (`TestTheServiceRefusesACreateInADirectoryThatChangedSinceItsCheck`). An edit
+  marked for deletion (`TestTheServiceRefusesACreateInADirectoryThatChangedSinceItsCheck`). It
+  refuses a rename and a move when the item changed after the check, and a move when the new
+  directory did; without the guard it makes them after a rename or a move
+  (`TestTheServiceRefusesARenameOrMoveOfWhatChangedSinceItsCheck`). An edit
   that starts after the comparison waits for the commit, and without the lock it doesn't
   (`TestAnEditWaitsForAChangeToCommit`).
-- The lock is shared, so changes to one directory's restriction, and creates of files in it, don't
-  wait on each other for it.
+- The directory's lock is shared, so changes to its restriction, and creates of files in it and
+  moves of files into it, don't wait on each other for it.
 - **The level limit needs a second lock.** A directory's level changes when any directory above it
-  moves, which the version guard doesn't see. So a directory's create first takes blobfs's tree
-  lock, the one a move takes, and holds it until the commit. It takes the tree lock before the
-  parent's row, in the order a move takes its own, so neither waits for the other in a circle. A
-  file has no level, so its create takes the row's lock alone. **Observed:** while a move waits to
-  commit, a directory's create waits for it and a file's doesn't
-  (`TestADirectoryCreateWaitsForAMoveAndAFileCreateDoesNot`).
+  moves, which the version guard doesn't see. So a directory's create and its move first take
+  blobfs's tree lock, and hold it until the commit. Each takes the tree lock, then the parent's row,
+  then changes its own, so no two wait for each other in a circle. Under the lock, a move also reads
+  the links the directory leaves, and measures how deep its subtree now goes. A file has no level,
+  so its create and its move take no tree lock. **Observed:** while a move waits to commit, a
+  directory's create waits for it and a file's doesn't
+  (`TestADirectoryCreateWaitsForAMoveAndAFileCreateDoesNot`). When a create races a move, or two
+  moves race, and either alone would fit the limit, the second to take the lock is refused; without
+  the lock both commit, and a directory is below the limit
+  (`TestRacingChangesNeverPassTheLevelLimitTogether`).
 - **What remains.** A request past its check can finish under access that its caller has just lost,
   because these can still change in between:
   - A grant or a group membership is revoked. The next check sees it at once.
   - A directory above is moved or restricted. The next check sees it once it is applied.
-  - The directory itself is restricted or unrestricted, which doesn't change its version.
+  - The directory or the item itself is restricted or unrestricted, which doesn't change its
+    version. So an item can move into a directory restricted after the check, by a caller who can no
+    longer create there.
 
 ## The list filter
 
@@ -302,9 +322,9 @@ the directory is the one it creates in.
   ([Errors and refused checks](spicedb-setup.md#errors-and-refused-checks)).
 - The suite proves rule 3 only in part: neither it nor the tier refuses an action that names a
   relation.
-- The suite proves no other rule. The service enforces rule 1 for a directory's create, and for
-  nothing else yet; the tier holds rule 5 by offering no relationship read; and the service's UUIDs
-  and the check's schema validation hold rule 7.
+- The suite proves no other rule. The service enforces rule 1 for a directory's create and move, and
+  nothing enforces it for groups yet; the tier holds rule 5 by offering no relationship read; and
+  the service's UUIDs and the check's schema validation hold rule 7.
 
 ## Left out of the tier
 

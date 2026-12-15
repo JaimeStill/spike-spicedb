@@ -5,8 +5,11 @@ import (
 	"mime"
 	"strings"
 	"unicode"
+	"uuid"
 
 	"github.com/standards-lab/blobfs"
+
+	access "github.com/JaimeStill/spike-spicedb/go-access"
 )
 
 // Directory is a directory's record.
@@ -73,6 +76,31 @@ func (c CreateFile) Validate() error {
 		return err
 	}
 	return validateType(c.Type)
+}
+
+// Rename is what renaming a directory or a file takes.
+type Rename struct {
+	Name string `json:"name"`
+}
+
+// Validate refuses a name that blobfs refuses. A refusal is an
+// [InvalidError].
+func (r Rename) Validate() error {
+	return validateName(r.Name)
+}
+
+// Move is what moving a directory or a file takes. The item keeps its name.
+type Move struct {
+	// ParentID is the directory it moves into.
+	ParentID string `json:"parent_id"`
+}
+
+func (m Move) destination() (access.Resource, error) {
+	id, err := uuid.Parse(m.ParentID)
+	if err != nil {
+		return access.Resource{}, &InvalidError{Field: "parent_id", Reason: "must be a UUID"}
+	}
+	return access.Resource{Type: directoryType, ID: id.String()}, nil
 }
 
 func validateName(name string) error {

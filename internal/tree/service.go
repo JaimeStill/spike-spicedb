@@ -141,7 +141,41 @@ func (s *Service) FilePlacement(ctx context.Context, session sqlate.Session, fil
 	if err != nil {
 		return Placement{}, fmt.Errorf("tree: placement of file %s: %w", fileID, err)
 	}
-	return Placement{ID: f.ID, ParentID: &f.DirectoryID}, nil
+	return Placement{ID: f.ID, ParentID: &f.DirectoryID, Name: f.Name, Version: f.Version}, nil
+}
+
+// MoveDirectory moves the directory placed at from into the directory with
+// parentID as name, in tx, and returns it; with its own parent's id it renames
+// it. What it holds moves with it. It takes the tree lock until tx ends.
+//
+// A directory no longer at from's version is [ErrVersionMismatch], and one
+// that is missing or being deleted blobfs.ErrNotFound. A parentID that is the
+// directory or beneath it is blobfs.ErrCycle, and from the root
+// blobfs.ErrRootDirectory. The name and the parent are refused as
+// [Service.CreateDirectory] refuses them.
+func (s *Service) MoveDirectory(ctx context.Context, tx *sqlate.Tx, from Placement, parentID, name string) (blobfs.Directory, error) {
+	moved, err := s.blobs.Directories.Move(ctx, tx, from.ID, data.DirectoryMove{ParentID: parentID, Name: name, Version: from.Version})
+	return moved, from.refused(err)
+}
+
+// MoveFile moves the file placed at from into the directory with directoryID
+// as name, through session, and returns it; with its own directory's id it
+// renames it. Its errors are [Service.MoveDirectory]'s for a directory below
+// the root, except that a file makes no cycle, and it takes no tree lock.
+func (s *Service) MoveFile(ctx context.Context, session sqlate.Session, from Placement, directoryID, name string) (blobfs.File, error) {
+	moved, err := s.blobs.Files.Move(ctx, session, from.ID, data.FileMove{DirectoryID: directoryID, Name: name, Version: from.Version})
+	return moved, from.refused(err)
+}
+
+func (p Placement) refused(err error) error {
+	if errors.Is(err, query.ErrVersionMismatch) {
+		return fmt.Errorf("%w: %v", ErrVersionMismatch, err)
+	}
+	deleting, ok := errors.AsType[*blobfs.DeletingError](err)
+	if ok && (deleting.ID == p.ID || p.ParentID != nil && deleting.ID == *p.ParentID) {
+		return fmt.Errorf("%w: %v", blobfs.ErrNotFound, err)
+	}
+	return err
 }
 
 // LockTree takes blobfs's tree lock until tx ends, so no directory is moved
@@ -165,6 +199,22 @@ func (s *Service) Level(ctx context.Context, session sqlate.Session, directoryID
 		return 0, fmt.Errorf("tree: level of %s: %w", directoryID, err)
 	}
 	return int(level), nil
+}
+
+// Height returns how many levels of directories are beneath the directory with
+// directoryID, read through session: 0 for one that holds no directory. It
+// looks no more than most levels down, so it returns most for any height from
+// there up. It stays true only while the session's transaction holds the tree
+// lock. A missing directory is blobfs.ErrNotFound.
+func (s *Service) Height(ctx context.Context, session sqlate.Session, directoryID string, most int) (int, error) {
+	height, err := s.store.height(ctx, session, directoryID, most)
+	if err == nil && height < 0 {
+		err = blobfs.ErrNotFound
+	}
+	if err != nil {
+		return 0, fmt.Errorf("tree: height of %s: %w", directoryID, err)
+	}
+	return int(height), nil
 }
 
 // Hold keeps the directory with directoryID from being moved, renamed, or

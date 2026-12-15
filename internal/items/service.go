@@ -22,6 +22,8 @@ const (
 	openPermission       = "open"
 	managePermission     = "manage"
 	createPermission     = "create"
+	renamePermission     = "rename"
+	movePermission       = "move"
 	restrictPermission   = "restrict"
 	unrestrictPermission = "unrestrict"
 )
@@ -177,6 +179,99 @@ func (s *Service) createIn(ctx context.Context, caller, parentID string, c comma
 		return &NotAppliedError{ID: id, Err: err}
 	}
 	return err
+}
+
+// Rename renames item, a directory or a file, for a caller who may rename it,
+// and returns its new version. A rename changes no one's access.
+//
+// version is the item's as the caller knows it. An item that isn't at it, or
+// that is moved, renamed, or marked for deletion while the caller is being
+// checked, is tree.ErrVersionMismatch, which only a caller who may rename the
+// item learns. The root is changes.ErrRoot. A name that blobfs refuses is an
+// [InvalidError], before any check, and a taken one is refused as
+// [Service.CreateDirectory] refuses it. None of them renames the item. A
+// changes.ErrUncertain means that it may be renamed.
+func (s *Service) Rename(ctx context.Context, caller string, item access.Resource, version int64, r Rename) (int64, error) {
+	renamed, err := s.rename(ctx, caller, item, version, r)
+	if err != nil {
+		return 0, fmt.Errorf("items: rename %s %s: %w", item.Type, item.ID, err)
+	}
+	return renamed, nil
+}
+
+func (s *Service) rename(ctx context.Context, caller string, item access.Resource, version int64, r Rename) (int64, error) {
+	if err := r.Validate(); err != nil {
+		return 0, err
+	}
+	found, err := s.permit(ctx, caller, renamePermission, item)
+	if err != nil {
+		return 0, err
+	}
+	return s.changes.Rename(ctx, found.Resource, version, r.Name)
+}
+
+// Move moves item, a directory or a file, into the directory m names, for a
+// caller who may move the item and create in that directory, and returns the
+// item's new version. It returns no more of the record, because a caller who
+// manages the item may move it and not open it. The item's access is then
+// what its new place and its own grants give.
+//
+// version, the root, and a taken name are refused as [Service.Rename] refuses
+// them. A parent that isn't a UUID is an [InvalidError], before any check. The
+// new parent is refused as [Service.CreateDirectory] refuses its parent. The
+// directory the item is in is changes.ErrAlreadyThere, a directory moved into
+// itself or beneath itself blobfs.ErrCycle, and a directory that the move
+// would put below the level limit, or that holds one it would,
+// changes.ErrTooDeep. None of them records anything. A [NotAppliedError]
+// means the move is recorded, and a changes.ErrUncertain that it may be.
+func (s *Service) Move(ctx context.Context, caller string, item access.Resource, version int64, m Move) (int64, error) {
+	moved, err := s.move(ctx, caller, item, version, m)
+	if err != nil {
+		return 0, fmt.Errorf("items: move %s %s: %w", item.Type, item.ID, err)
+	}
+	return moved, nil
+}
+
+func (s *Service) move(ctx context.Context, caller string, item access.Resource, version int64, m Move) (int64, error) {
+	destination, err := m.destination()
+	if err != nil {
+		return 0, err
+	}
+	found, err := s.permit(ctx, caller, movePermission, item)
+	if err != nil {
+		return 0, err
+	}
+	into, err := s.permit(ctx, caller, createPermission, destination)
+	if err != nil {
+		return 0, err
+	}
+	moved, _, err := s.changes.Move(ctx, found.Resource, version, into.ID, into.version)
+	if errors.Is(err, changes.ErrNotApplied) {
+		return 0, &NotAppliedError{ID: found.ID, Err: err}
+	}
+	return moved, err
+}
+
+type located struct {
+	access.Resource
+	version int64
+}
+
+func (s *Service) permit(ctx context.Context, caller, permission string, item access.Resource) (located, error) {
+	found, err := s.locate(ctx, item)
+	if err != nil {
+		return located{}, err
+	}
+	return found, s.authorize(ctx, caller, permission, found.Resource)
+}
+
+func (s *Service) locate(ctx context.Context, item access.Resource) (located, error) {
+	if item.Type == fileType {
+		f, err := s.store.openFile(ctx, s.db, item.ID)
+		return located{access.Resource{Type: fileType, ID: f.ID}, f.Version}, err
+	}
+	d, err := s.store.openDirectory(ctx, s.db, item.ID)
+	return located{access.Resource{Type: directoryType, ID: d.ID}, d.Version}, err
 }
 
 // Restrict restricts the directory with id, so it uses its own grants alone,

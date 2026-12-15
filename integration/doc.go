@@ -78,16 +78,26 @@
 //     SpiceDB write. They create down to the level limit, at its default and at
 //     a lower setting, create beside a move that hasn't committed, and refuse a
 //     create's event to show that no item stays without one.
+//   - the service move tests rename and move directories, restricted ones
+//     included, and files over HTTP, allowed and refused, and compare what each
+//     reader, editor, and owner of either place may do with the item before and
+//     after. They count the SpiceDB writes and the events of a rename, which are
+//     none. They cut the service off from SpiceDB before a check and between a
+//     move's check and its SpiceDB write, and replay a create's or an earlier
+//     move's event after later moves. They move a subtree to the level limit and
+//     past it, and race a move with a create and with another move there. The
+//     replay and the races each have a counterpart without what protects them.
 //   - the service change tests restrict and unrestrict directories over HTTP,
 //     allowed and refused, and cut the service off from SpiceDB before a
 //     change's check, when nothing is recorded, and between its check and its
 //     SpiceDB write, when the relay applies it later. One runs the built
 //     program, interrupts it while its relay holds an event, and checks that
 //     the event is applied before the program exits.
-//   - the guard tests rename, move, and mark a directory for deletion between
-//     a change's check and its commit, and check that the service refuses the
-//     change, and a create in that directory, and that an edit waits for a
-//     change that has compared versions to commit. Each has a counterpart
+//   - the guard tests rename, move, and mark an item for deletion between a
+//     change's check and its commit, and check that the service refuses the
+//     change, a create in that directory, a rename or a move of that item, and a
+//     move into that directory, and that an edit waits for a change that has
+//     compared versions to commit. Each has a counterpart
 //     without the guard or its lock.
 //
 // The suite writes the schema before any test, then each test writes

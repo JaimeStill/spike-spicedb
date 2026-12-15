@@ -353,11 +353,13 @@ func TestTheServiceRefusesACreateInADirectoryThatChangedSinceItsCheck(t *testing
 	}
 }
 
+const tooDeepDetail = "a directory would be below the level limit"
+
 func (s *servedTree) expectNoDirectoryBelow(t *testing.T, parent string) {
 	t.Helper()
 	before := s.recorded(t)
 	p := s.create(t, s.owner, parent, aDirectory, "too deep").Problem(t, http.StatusConflict)
-	if p.Detail != "the directory would be below the level limit" {
+	if p.Detail != tooDeepDetail {
 		t.Errorf("the refusal says %q, want that the directory is too deep", p.Detail)
 	}
 	s.expectRecorded(t, before)
@@ -410,7 +412,7 @@ func TestADirectoryCreateWaitsForAMoveAndAFileCreateDoesNot(t *testing.T) {
 					return err
 				}
 				return moved.hold()
-			}}
+			}, nil}
 			edited := make(chan error, 1)
 			go func() { edited <- held.on(t.Context(), s.records, s.id("elsewhere")) }()
 			receive(t, "move before its commit", moved.arrived)

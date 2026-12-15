@@ -15,12 +15,15 @@ says how to run it, and how a request names its caller.
 | `GET /api/search?q=` | one page of the items the caller may see whose names contain `q` |
 | `POST /api/directories/{id}/directories` | 201: the record of the directory created in the directory |
 | `POST /api/directories/{id}/files` | 201: the record of the file created in the directory |
+| `POST /api/directories/{id}/rename`, `POST /api/files/{id}/rename` | 204: the item has the new name |
+| `POST /api/directories/{id}/move`, `POST /api/files/{id}/move` | 204: the item is in the new directory |
 | `POST /api/directories/{id}/restrict` | 204: the directory now uses its own grants alone |
 | `POST /api/directories/{id}/unrestrict` | 204: the directory inherits access again |
 | `GET /healthz`, `GET /readyz` | whether the process is up, and whether it is ready; neither needs a caller |
 
-The root directory's id is `00000000-0000-0000-0000-000000000000`. Opening or creating an item also
-returns its version as the `ETag`. Restricting a directory doesn't change its version.
+The root directory's id is `00000000-0000-0000-0000-000000000000`. Opening, creating, renaming, or
+moving an item also returns its version as the `ETag`. Restricting a directory doesn't change its
+version.
 
 ## Changes
 
@@ -47,6 +50,33 @@ answer's `Location` is the new item's route.
   by default. `SPIKE_LEVEL_LIMIT` sets it, from 1 to 32. Directories already deeper stay. Files add
   no level.
 
+### Renaming and moving
+
+Both take the item's version in `If-Match`, as its `ETag` gave it, such as `If-Match: "3"`, and a
+JSON object with no other members than these:
+
+| Change | Body | Checks |
+|---|---|---|
+| rename | `{"name": "plan-2027.md"}` | `rename` on the item, which an editor or an owner there has |
+| move | `{"parent_id": "01a275db-9cde-7661-b15d-b6ccfb021ce9"}` | `move` on the item, which an owner of it or of any directory above it has, and `create` on the new directory |
+
+- The version guards against a change the caller hasn't seen. Without it, the answer is 428. If the
+  item isn't at that version, the answer is 412: open the item again to see what changed. The checks
+  come first, so a caller who may not see the item gets its 404 whatever the version.
+- Neither answer has a body, only the new version as the `ETag`. An owner above a restricted
+  directory may move it and what it holds, and not open them, so the answer gives no record.
+- Only opening, creating, renaming, or moving an item returns its version. So an owner who can't open
+  an item needs the version from someone who can.
+- A rename changes no one's access. The name follows [the rules of a create](#creating).
+- A move keeps the item's name, so a name taken in the new directory is 409. What a directory holds
+  moves with it. The item now inherits from its new directory, and keeps its own grants. A
+  restricted directory stays restricted, so only who manages it changes.
+- Moving an item to the directory it is in is 400. Moving a directory into itself or beneath itself
+  is 409.
+- A directory can't move where it, or any directory beneath it, would be below the level limit. That
+  is 409, and a file never meets it.
+- The root can't be renamed or moved.
+
 ### Restricting
 
 Restricting and unrestricting take no body. Each checks its own permission, `restrict` or
@@ -56,12 +86,15 @@ unrestricted.
 
 ### When a change doesn't finish
 
-If the directory being changed, or created in, is moved, renamed, or marked for deletion between the
-check and the commit, the answer is 409 and nothing is recorded.
-[What that leaves open](libraries.md#the-version-guard) is in the libraries as designed.
+If a directory being restricted, unrestricted, created in, or moved into is itself moved, renamed,
+or marked for deletion between the check and the commit, the answer is 409. If that happens to an
+item being renamed or moved, the answer is 412, as for any other version but its own. Nothing is
+recorded either way. [What that leaves open](libraries.md#the-version-guard) is in the libraries as
+designed.
 
 A change commits to PostgreSQL first, then is applied to SpiceDB. If either fails, the answer is a
-503, whose `type` says whether the change was recorded:
+503, whose `type` says whether the change was recorded. A rename has nothing to apply, so its 503
+always means that nothing was recorded.
 
 ### Recorded, not yet applied
 
@@ -69,8 +102,9 @@ When PostgreSQL has the change and SpiceDB may not, the 503's `type` is
 `https://github.com/JaimeStill/spike-spicedb/blob/main/docs/service.md#recorded-not-yet-applied`,
 and its `id` is the changed or created item's. The relay applies the change once it is 5 seconds old
 and SpiceDB answers. Until then access may be as it was: after a restrict, readers above can still
-open the directory, and after a create, no one can open the new item. Don't repeat the create: its
-name is taken.
+open the directory; after a create, no one can open the new item; and after a move, the item is
+still open to the readers of the directory it left, and not to those of its new one. Don't repeat a
+create or a move: the name is taken, or the item has a new version.
 
 ### Nothing recorded
 
@@ -93,13 +127,15 @@ Errors are [problem documents](https://www.rfc-editor.org/rfc/rfc9457):
 
 | Status | When |
 |---|---|
-| 400 | the id, the body, a name, a type, the size, the cursor, or another parameter is malformed, or the root is restricted or unrestricted |
+| 400 | the id, the body, a name, a type, `If-Match`, the size, the cursor, or another parameter is malformed; the root is renamed, moved, restricted, or unrestricted; or an item is moved to the directory it is in |
 | 401 | the header is missing, repeated, or malformed |
-| 403 | the operation is refused to a caller who may open or manage the item, which for a create is the directory it creates in |
-| 404 | the item is missing, pending, or being deleted, or the caller may neither open nor manage it |
-| 409 | the caller holds more than 10,000 grants, so a list would be partial; the directory changed while a change to it, or a create in it, was being checked; the name is taken; or the directory would be below the level limit |
+| 403 | the operation is refused to a caller who may open or manage the item, which for a create is the directory it creates in, and for a move the item or its new directory |
+| 404 | the item, or the directory it would move into, is missing, pending, or being deleted, or the caller may neither open nor manage it |
+| 409 | the caller holds more than 10,000 grants, so a list would be partial; a directory changed while a change to it, or a create in it or a move into it, was being checked; the name is taken; a directory would move into itself or beneath itself; or a directory would be below the level limit |
+| 412 | the item to rename or move isn't at the version in `If-Match` |
 | 413 | the body is over 16 KiB |
-| 500 | the service failed; if the body says that the change may be recorded, its commit failed partway, and making it again is safe: a create that was recorded is then refused, because its name is taken |
+| 428 | a rename or a move has no `If-Match` |
+| 500 | the service failed; if the body says that the change may be recorded, its commit failed partway, and making it again is safe: a create that was recorded is then refused, because its name is taken, and so is a rename or a move with the same `If-Match`, because the version has changed |
 | 503 | a store didn't answer, or the request ran out of time; [a change's 503](#changes) says whether it was recorded |
 
 ## Limits and shutdown

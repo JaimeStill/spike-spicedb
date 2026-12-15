@@ -14,6 +14,7 @@ import (
 	"github.com/standards-lab/go-web-sdk"
 	"github.com/standards-lab/sqlate"
 
+	access "github.com/JaimeStill/spike-spicedb/go-access"
 	"github.com/JaimeStill/spike-spicedb/internal/changes"
 	"github.com/JaimeStill/spike-spicedb/internal/identity"
 	"github.com/JaimeStill/spike-spicedb/internal/lists"
@@ -46,6 +47,10 @@ type handler struct {
 //     and POST /directories/{id}/files a file. Each takes a JSON object, a
 //     [CreateDirectory] or a [CreateFile], and answers 201 with the new item's
 //     record, its ETag, and its Location.
+//   - POST /directories/{id}/rename and POST /files/{id}/rename rename an item,
+//     and POST /directories/{id}/move and POST /files/{id}/move move it. Each
+//     takes the item's version in If-Match and a JSON object, a [Rename] or a
+//     [Move], and answers 204 with the new version as the ETag.
 //   - POST /directories/{id}/restrict restricts a directory, and POST
 //     /directories/{id}/unrestrict lets it inherit again. Each takes no body
 //     and answers 204.
@@ -74,7 +79,11 @@ func Routes(service *Service, logger *slog.Logger) []*web.Group {
 	directories.HandleErr("POST", "/{id}/files", h.createFile)
 	directories.HandleErr("POST", "/{id}/restrict", h.change(service.Restrict))
 	directories.HandleErr("POST", "/{id}/unrestrict", h.change(service.Unrestrict))
+	directories.HandleErr("POST", "/{id}/rename", atVersion(directoryType, service.Rename))
+	directories.HandleErr("POST", "/{id}/move", atVersion(directoryType, service.Move))
 	files.HandleErr("GET", "/{id}", h.openFile)
+	files.HandleErr("POST", "/{id}/rename", atVersion(fileType, service.Rename))
+	files.HandleErr("POST", "/{id}/move", atVersion(fileType, service.Move))
 	shared.HandleErr("GET", "", h.sharedWithMe)
 	search.HandleErr("GET", "", h.search)
 	return []*web.Group{directories, files, shared, search}
@@ -144,8 +153,12 @@ func locate(r *http.Request, collection, id string) string {
 }
 
 func writeRecord(w http.ResponseWriter, status int, version int64, record any) error {
-	w.Header().Set("ETag", fmt.Sprintf(`"%d"`, version))
+	tagVersion(w, version)
 	return web.WriteJSON(w, status, record)
+}
+
+func tagVersion(w http.ResponseWriter, version int64) {
+	w.Header().Set("ETag", fmt.Sprintf(`"%d"`, version))
 }
 
 func (h *handler) directoryPage(w http.ResponseWriter, r *http.Request) error {
@@ -176,6 +189,30 @@ func (h *handler) change(run func(ctx context.Context, caller, id string) error)
 		if err := run(r.Context(), identity.Caller(r.Context()), id); err != nil {
 			return err
 		}
+		w.WriteHeader(http.StatusNoContent)
+		return nil
+	}
+}
+
+func atVersion[T any](itemType string, run func(ctx context.Context, caller string, item access.Resource, version int64, command T) (int64, error)) func(http.ResponseWriter, *http.Request) error {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		id, err := web.PathUUID(r, "id")
+		if err != nil {
+			return err
+		}
+		version, err := web.IfMatch(r)
+		if err != nil {
+			return err
+		}
+		command, err := web.DecodeJSON[T](w, r, maxCommandBytes)
+		if err != nil {
+			return err
+		}
+		changed, err := run(r.Context(), identity.Caller(r.Context()), access.Resource{Type: itemType, ID: id}, version, command)
+		if err != nil {
+			return err
+		}
+		tagVersion(w, changed)
 		w.WriteHeader(http.StatusNoContent)
 		return nil
 	}
@@ -291,11 +328,17 @@ func problem(err error) (web.Problem, bool) {
 	case errors.Is(err, changes.ErrUncertain):
 		return web.Problem{Status: http.StatusInternalServerError, Detail: "the change may be recorded; making it again is safe"}, true
 	case errors.Is(err, changes.ErrRoot):
-		return web.Problem{Status: http.StatusBadRequest, Detail: "the root directory can't be restricted or unrestricted"}, true
+		return web.Problem{Status: http.StatusBadRequest, Detail: "the root directory can't be renamed, moved, restricted, or unrestricted"}, true
+	case errors.Is(err, changes.ErrAlreadyThere):
+		return web.Problem{Status: http.StatusBadRequest, Detail: "the item is already in that directory"}, true
+	case errors.Is(err, tree.ErrVersionMismatch):
+		return web.Problem{Status: http.StatusPreconditionFailed, Detail: "the item is not at the version If-Match names"}, true
 	case errors.Is(err, tree.ErrStale):
-		return web.Problem{Status: http.StatusConflict, Detail: "the directory changed while the request was being checked"}, true
+		return web.Problem{Status: http.StatusConflict, Detail: "a directory the request names changed while the request was being checked"}, true
+	case errors.Is(err, blobfs.ErrCycle):
+		return web.Problem{Status: http.StatusConflict, Detail: "a directory can't move into itself or a directory beneath it"}, true
 	case errors.Is(err, changes.ErrTooDeep):
-		return web.Problem{Status: http.StatusConflict, Detail: "the directory would be below the level limit"}, true
+		return web.Problem{Status: http.StatusConflict, Detail: "a directory would be below the level limit"}, true
 	case errors.Is(err, blobfs.ErrNameTaken), errors.Is(err, blobfs.ErrDeleting):
 		return web.Problem{Status: http.StatusConflict, Detail: "the name is taken in that directory"}, true
 	case errors.Is(err, ErrNotFound), errors.Is(err, blobfs.ErrNotFound):

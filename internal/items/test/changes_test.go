@@ -29,7 +29,9 @@ type store struct {
 	applyErr  error
 	gone      bool
 	level     int
+	height    int
 	createErr error
+	moveErr   error
 	done      []string
 }
 
@@ -48,20 +50,40 @@ func (s *store) Hold(_ context.Context, _ sqlate.Session, id string, version int
 
 func (s *store) Placement(_ context.Context, _ sqlate.Session, id string) (tree.Placement, error) {
 	if s.root {
-		return tree.Placement{ID: id}, nil
+		return tree.Placement{ID: id, Version: directoryVersion}, nil
 	}
 	parent := parentID
-	return tree.Placement{ID: id, ParentID: &parent}, nil
+	return tree.Placement{ID: id, ParentID: &parent, Name: "payroll", Version: directoryVersion}, nil
 }
 
 func (s *store) FilePlacement(_ context.Context, _ sqlate.Session, id string) (tree.Placement, error) {
 	parent := directoryID
-	return tree.Placement{ID: id, ParentID: &parent}, nil
+	return tree.Placement{ID: id, ParentID: &parent, Name: "salaries.md", Version: fileVersion}, nil
 }
 
 func (s *store) LockTree(context.Context, *sqlate.Tx) error { return nil }
 
 func (s *store) Level(context.Context, sqlate.Session, string) (int, error) { return s.level, nil }
+
+func (s *store) Height(_ context.Context, _ sqlate.Session, _ string, most int) (int, error) {
+	return min(s.height, most), nil
+}
+
+func (s *store) relocate(from tree.Placement, parentID, name string) error {
+	if s.moveErr != nil {
+		return s.moveErr
+	}
+	s.step(fmt.Sprintf("place %s at %d as %s in", from.ID, from.Version, name), parentID)
+	return nil
+}
+
+func (s *store) MoveDirectory(_ context.Context, _ *sqlate.Tx, from tree.Placement, parentID, name string) (blobfs.Directory, error) {
+	return blobfs.Directory{Version: from.Version + 1}, s.relocate(from, parentID, name)
+}
+
+func (s *store) MoveFile(_ context.Context, _ sqlate.Session, from tree.Placement, directoryID, name string) (blobfs.File, error) {
+	return blobfs.File{Version: from.Version + 1}, s.relocate(from, directoryID, name)
+}
 
 func (s *store) CreateDirectory(_ context.Context, _ sqlate.Session, parentID, name string) (blobfs.Directory, error) {
 	if s.createErr != nil {
