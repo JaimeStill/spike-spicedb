@@ -106,7 +106,7 @@ Two-way. The module is unpublished and nothing depends on it, so `libraries` can
 
 ## Progress
 
-slices 4/4 committed · standards — · spec — · editor —
+slices 4/4 committed · standards done · spec — · editor —
 
 ## Decisions
 
