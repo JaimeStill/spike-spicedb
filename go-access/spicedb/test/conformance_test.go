@@ -121,6 +121,13 @@ func (p answersOutOfOrder) Evaluations(ctx context.Context, freshness access.Fre
 	return decisions, err
 }
 
+type refusesPastTheCap struct{ *spicedb.Client }
+
+func (p refusesPastTheCap) Evaluations(ctx context.Context, freshness access.Freshness, evaluations []access.Evaluation) ([]bool, error) {
+	decisions, err := p.Client.Evaluations(ctx, freshness, evaluations[:min(len(evaluations), spicedb.EvaluationBatch)])
+	return append(decisions, make([]bool, len(evaluations)-len(decisions))...), err
+}
+
 type stopsAtOnePage struct{ *spicedb.Client }
 
 func (p stopsAtOnePage) Search(ctx context.Context, freshness access.Freshness, search access.Search) (access.Page, error) {
@@ -176,6 +183,7 @@ func TestConformance_FailsADefect(t *testing.T) {
 		"loses the token":         {func(c *spicedb.Client) accesstest.Provider { return losesTheToken{c} }, tokens},
 		"ignores freshness":       {func(c *spicedb.Client) accesstest.Provider { return ignoresFreshness{c} }, tokens},
 		"answers out of order":    {func(c *spicedb.Client) accesstest.Provider { return answersOutOfOrder{c} }, bulk},
+		"refuses past the cap":    {func(c *spicedb.Client) accesstest.Provider { return refusesPastTheCap{c} }, bulk},
 		"stops at one page":       {func(c *spicedb.Client) accesstest.Provider { return stopsAtOnePage{c} }, lookups},
 		"repeats its first page":  {func(c *spicedb.Client) accesstest.Provider { return repeatsItsFirstPage{c} }, lookups},
 		"refuses an unknown":      {func(c *spicedb.Client) accesstest.Provider { return refusesOnFailure{c} }, unknown},

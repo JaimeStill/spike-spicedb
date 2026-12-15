@@ -83,16 +83,15 @@ func TestRun_FailsEveryCaseOfABrokenProvider(t *testing.T) {
 
 func TestRun_PanicsOnAMissingField(t *testing.T) {
 	provider := func(*testing.T) accesstest.Provider { return constant{} }
-	for field, suite := range map[string]accesstest.Suite{
-		"New":         {NewWrongKey: provider, Bulk: 1},
-		"NewWrongKey": {New: provider, Bulk: 1},
-		"Bulk":        {New: provider, NewWrongKey: provider},
+	for want, suite := range map[string]accesstest.Suite{
+		"accesstest: Suite.Run requires New":              {NewWrongKey: provider, Bulk: 1},
+		"accesstest: Suite.Run requires NewWrongKey":      {New: provider, Bulk: 1},
+		"accesstest: Suite.Run requires Bulk, at least 1": {New: provider, NewWrongKey: provider},
 	} {
-		t.Run(field, func(t *testing.T) {
+		t.Run(want, func(t *testing.T) {
 			defer func() {
-				message, _ := recover().(string)
-				if !strings.HasPrefix(message, "accesstest: ") || !strings.Contains(message, "requires "+field) {
-					t.Errorf("got panic %q, want one naming %s", message, field)
+				if got := recover(); got != want {
+					t.Errorf("panic %v, want %q", got, want)
 				}
 			}()
 			suite.Run(t)

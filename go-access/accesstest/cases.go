@@ -16,15 +16,15 @@ const (
 )
 
 func preconditionDecides(t *testing.T, s fronts) {
-	viewer, grant := user(), document()
+	viewer, viewed := user(), document()
 	for _, attempt := range []string{"a new relationship", "one that exists"} {
-		if _, err := s.relationships.Write(t.Context(), touch(views(grant, viewer))); err != nil {
+		if _, err := s.relationships.Write(t.Context(), touch(views(viewed, viewer))); err != nil {
 			t.Fatalf("touch %s: %v", attempt, err)
 		}
-		s.expect(t, access.Consistent(), question(viewer, grant), true)
+		s.expect(t, access.Consistent(), question(viewer, viewed), true)
 	}
 
-	held := access.Precondition{Requirement: access.MustExist, Relationship: views(grant, viewer)}
+	held := access.Precondition{Requirement: access.MustExist, Relationship: views(viewed, viewer)}
 	for _, c := range []struct {
 		name        string
 		requirement access.Requirement
@@ -63,14 +63,14 @@ func preconditionDecides(t *testing.T, s fronts) {
 	}
 
 	t.Run("no other failure is a failed precondition", func(t *testing.T) {
-		misnamed := views(grant, viewer)
+		misnamed := views(viewed, viewer)
 		misnamed.Relation = "unknown"
 		_, err := s.relationships.Write(t.Context(), access.Write{
 			Updates:       []access.Update{{Operation: access.Touch, Relationship: misnamed}},
 			Preconditions: []access.Precondition{held},
 		})
 		expectFailure(t, "write of an unknown relation", err)
-		unknown := question(viewer, grant)
+		unknown := question(viewer, viewed)
 		unknown.Action.Name = "unknown"
 		_, err = s.authority.Evaluate(t.Context(), access.Consistent(), unknown)
 		expectFailure(t, "evaluate an unknown permission", err)
@@ -115,10 +115,11 @@ func (s Suite) bulkInOrder(t *testing.T, provider fronts) {
 	viewer := user()
 	documents := make([]access.Resource, s.Bulk/2+1)
 	viewed := make([]bool, len(documents))
+	last := (s.Bulk - 1) % len(documents)
 	var grants []access.Relationship
 	for i := range documents {
 		documents[i] = document()
-		viewed[i] = i%3 == 0 || i%7 == 0
+		viewed[i] = i%3 == 0 || i%7 == 0 || i == last
 		if viewed[i] {
 			grants = append(grants, views(documents[i], viewer))
 		}

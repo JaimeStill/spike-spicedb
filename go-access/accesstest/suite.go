@@ -37,11 +37,11 @@ func (s Suite) Run(t *testing.T) {
 	t.Helper()
 	switch {
 	case s.New == nil:
-		panic("accesstest: Suite requires New")
+		panic("accesstest: Suite.Run requires New")
 	case s.NewWrongKey == nil:
-		panic("accesstest: Suite requires NewWrongKey")
+		panic("accesstest: Suite.Run requires NewWrongKey")
 	case s.Bulk < 1:
-		panic("accesstest: Suite requires Bulk, at least 1")
+		panic("accesstest: Suite.Run requires Bulk, at least 1")
 	}
 	for _, c := range []struct {
 		name string
