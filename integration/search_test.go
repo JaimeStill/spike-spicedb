@@ -5,11 +5,11 @@ package integration_test
 import (
 	"cmp"
 	"errors"
+	"fmt"
 	"path"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	v1 "github.com/authzed/authzed-go/proto/authzed/api/v1"
 	"github.com/standards-lab/blobfs"
@@ -231,21 +231,13 @@ func TestSearchIsExact(t *testing.T) {
 
 	t.Run("a search without a token answers with minimize_latency", func(t *testing.T) {
 		want := items.matching(items.answers(t, token, owner.user), path.Base(restricted))
-		deadline := time.Now().Add(30 * time.Second)
-		poll := time.NewTicker(100 * time.Millisecond)
-		defer poll.Stop()
-		for {
+		expectLists(t, owner.name+" without a token", func() (bool, string) {
 			got, err := service.Search(t.Context(), owner.user, path.Base(restricted), lists.Page{Size: lists.MaxPageSize}, lists.ListOptions{})
 			if err != nil {
 				t.Fatalf("%s: %v", owner.name, err)
 			}
-			if slices.Equal(got.Entries, want) && got.Total == len(want) {
-				return
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("%s without a token: %d entries, want %d", owner.name, len(got.Entries), len(want))
-			}
-			<-poll.C
-		}
+			return slices.Equal(got.Entries, want) && got.Total == len(want),
+				fmt.Sprintf("%d entries, want %d", len(got.Entries), len(want))
+		})
 	})
 }

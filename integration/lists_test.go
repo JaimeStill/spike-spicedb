@@ -6,12 +6,12 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"path"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	v1 "github.com/authzed/authzed-go/proto/authzed/api/v1"
 	"github.com/standards-lab/blobfs"
@@ -281,21 +281,13 @@ func TestDirectoryPagesAreExact(t *testing.T) {
 
 	t.Run("a page without a token answers with minimize_latency", func(t *testing.T) {
 		want := tr.expected(t, token, user(d.RootReader.User), blobfs.RootID)
-		deadline := time.Now().Add(30 * time.Second)
-		poll := time.NewTicker(100 * time.Millisecond)
-		defer poll.Stop()
-		for {
+		expectLists(t, "the root's page without a token", func() (bool, string) {
 			got, err := service.DirectoryPage(t.Context(), d.RootReader.User, blobfs.RootID, lists.Page{Size: lists.MaxPageSize}, lists.ListOptions{})
-			if err == nil && slices.Equal(got.Entries, want) && got.Total == len(want) {
-				return
-			}
 			if err != nil && !errors.Is(err, lists.ErrNotFound) {
 				t.Fatalf("the root's page: %v", err)
 			}
-			if time.Now().After(deadline) {
-				t.Fatalf("the root's page without a token: %v; %d entries, want %d", err, len(got.Entries), len(want))
-			}
-			<-poll.C
-		}
+			return err == nil && slices.Equal(got.Entries, want) && got.Total == len(want),
+				fmt.Sprintf("%v; %d entries, want %d", err, len(got.Entries), len(want))
+		})
 	})
 }

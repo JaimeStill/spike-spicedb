@@ -22,7 +22,6 @@ import (
 
 	access "github.com/JaimeStill/spike-spicedb/go-access"
 	"github.com/JaimeStill/spike-spicedb/internal/changes"
-	"github.com/JaimeStill/spike-spicedb/internal/identity"
 	"github.com/JaimeStill/spike-spicedb/internal/items"
 	"github.com/JaimeStill/spike-spicedb/internal/service"
 )
@@ -40,6 +39,8 @@ var (
 	kinds      = []kind{aDirectory, aFile}
 )
 
+func (k kind) path(id string) string { return "/api/" + k.collection + "/" + id }
+
 func (k kind) body(name string) map[string]any {
 	if k.name == aFile.name {
 		return map[string]any{"name": name, "type": "text/markdown"}
@@ -56,7 +57,7 @@ func (k kind) record(id, parentID, name string) map[string]any {
 
 func (s running) create(t *testing.T, caller, parent string, k kind, name string) *webtest.Response {
 	t.Helper()
-	return s.Post(t, parent+"/"+k.collection, k.body(name), webtest.Header{Name: identity.Header, Value: caller})
+	return s.Post(t, parent+"/"+k.collection, k.body(name), calledBy(caller))
 }
 
 func (s *servedTree) mustCreate(t *testing.T, caller, parent string, k kind, name string) string {
@@ -68,13 +69,15 @@ func (s *servedTree) mustCreate(t *testing.T, caller, parent string, k kind, nam
 
 type recorded struct {
 	directories, files, events int
+	versions                   int64
 }
 
 func (s *servedTree) recorded(t *testing.T) recorded {
 	t.Helper()
 	var r recorded
 	if err := s.pool.QueryRowContext(t.Context(), `SELECT (SELECT count(*) FROM blobfs_directory),
-		(SELECT count(*) FROM blobfs_file), (SELECT count(*) FROM messaging_outbox)`).Scan(&r.directories, &r.files, &r.events); err != nil {
+		(SELECT count(*) FROM blobfs_file), (SELECT count(*) FROM messaging_outbox),
+		(SELECT sum(version) FROM blobfs_directory) + (SELECT sum(version) FROM blobfs_file)`).Scan(&r.directories, &r.files, &r.events, &r.versions); err != nil {
 		t.Fatal(err)
 	}
 	return r
@@ -118,19 +121,19 @@ type member struct {
 func TestTheServiceCreatesDirectoriesAndFiles(t *testing.T) {
 	t.Parallel()
 	const forbidden, missing = http.StatusForbidden, http.StatusNotFound
-	s := serveTree(t, direct)
+	s := serveTree(t)
 	above := map[string]string{"viewer": s.viewer, "editor": newID(), "owner": s.owner}
 	own := map[string]string{"viewer": s.insider, "editor": newID(), "owner": newID()}
 	grant := func(path string, holders map[string]string) {
 		for relation, id := range holders {
-			s.grant(t, access.Touch, access.Resource{Type: "directory", ID: s.id(path)}, relation, access.Subject{Type: "user", ID: id})
+			s.grant(t, access.Touch, directoryResource(s.id(path)), relation, userSubject(id))
 		}
 	}
 	grant("/", above)
 	grant("/payroll", own)
-	s.paths["a missing directory"] = "/api/directories/" + newID()
+	s.paths["a missing directory"] = aDirectory.path(newID())
 	s.paths["a malformed id"] = "/api/directories/payroll"
-	s.addDirectory(t, "a directory being deleted", "closing", access.Resource{Type: "directory", ID: blobfs.RootID}, false)
+	s.addDirectory(t, "a directory being deleted", "closing", directoryResource(blobfs.RootID), false)
 	if _, err := s.pool.ExecContext(t.Context(), "UPDATE blobfs_directory SET status = 'deleting' WHERE id = $1", s.id("a directory being deleted")); err != nil {
 		t.Fatal(err)
 	}
@@ -197,7 +200,7 @@ func TestTheServiceCreatesDirectoriesAndFiles(t *testing.T) {
 				response := s.create(t, c.caller, s.paths[c.path], k, name)
 				got := webtest.Decode[map[string]any](t, response, http.StatusCreated)
 				id, _ := got["id"].(string)
-				location := "/api/" + k.collection + "/" + id
+				location := k.path(id)
 				if at, etag := response.Header.Get("Location"), response.Header.Get("ETag"); at != location || etag != fmt.Sprintf(`"%v"`, got["version"]) {
 					t.Errorf("Location %s and ETag %s, want %s and version %v", at, etag, location, got["version"])
 				}
@@ -220,7 +223,7 @@ func TestTheServiceCreatesDirectoriesAndFiles(t *testing.T) {
 					t.Errorf("SpiceDB holds %v, want %v alone", got, links)
 				}
 
-				token := write(t, relate(directory(blobfs.RootID), "viewer", user(newID())))
+				token := now(t)
 				for _, m := range everyone(c.restricted) {
 					for operation, base := range k.operations {
 						want := refused
@@ -237,7 +240,7 @@ func TestTheServiceCreatesDirectoriesAndFiles(t *testing.T) {
 
 func TestTheServiceRefusesATakenName(t *testing.T) {
 	t.Parallel()
-	s := serveTree(t, direct)
+	s := serveTree(t)
 	for i, k := range kinds {
 		other := kinds[1-i]
 		t.Run(k.name, func(t *testing.T) {
@@ -258,11 +261,7 @@ func TestTheServiceRefusesATakenName(t *testing.T) {
 
 func TestTheServiceCreatesNothingWhenItCannotCheck(t *testing.T) {
 	t.Parallel()
-	var spice *processtest.Forwarder
-	s := serveTree(t, func(endpoint string) string {
-		spice = processtest.Forward(t, endpoint)
-		return spice.Addr()
-	})
+	s, spice := serveTreeThroughForwarder(t)
 	before := s.recorded(t)
 	spice.Sever()
 	for _, k := range kinds {
@@ -279,11 +278,7 @@ func TestTheServicesRelayAppliesACreateSpiceDBMissed(t *testing.T) {
 	for _, k := range kinds {
 		t.Run(k.name, func(t *testing.T) {
 			t.Parallel()
-			var spice *processtest.Forwarder
-			s := serveTree(t, func(endpoint string) string {
-				spice = processtest.Forward(t, endpoint)
-				return spice.Addr()
-			})
+			s, spice := serveTreeThroughForwarder(t)
 			p := s.sendAsSpiceDBFails(t, spice, "/projects", "create", func(requests running) *webtest.Response {
 				return requests.create(t, s.owner, s.paths["/projects"], k, "missed")
 			})
@@ -301,7 +296,7 @@ func TestTheServicesRelayAppliesACreateSpiceDBMissed(t *testing.T) {
 			})
 			s.change(t, s.owner, "/payroll", "unrestrict").Expect(t, http.StatusNoContent)
 			processtest.WaitFor(t, "the relay to apply the create", func() bool {
-				return s.as(t, s.viewer, "/api/"+k.collection+"/"+id).Status == http.StatusOK
+				return s.as(t, s.viewer, k.path(id)).Status == http.StatusOK
 			})
 			processtest.WaitFor(t, "the relay to apply the change behind the create", func() bool {
 				return s.unpublishedEvents(t) == 0
@@ -325,8 +320,8 @@ func TestTheServiceRefusesACreateInADirectoryThatChangedSinceItsCheck(t *testing
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			between := make(chan func(), 1)
-			s := serveTree(t, direct, append(slices.Clone(c.substitutes), interruptedBy(between))...)
-			projects := access.Resource{Type: "directory", ID: s.id("/projects")}
+			s := serveTree(t, append(slices.Clone(c.substitutes), interruptedBy(between))...)
+			projects := directoryResource(s.id("/projects"))
 			for _, k := range kinds {
 				for _, e := range c.edits {
 					t.Run("a "+k.name+" in a directory "+e.name, func(t *testing.T) {
@@ -334,7 +329,7 @@ func TestTheServiceRefusesACreateInADirectoryThatChangedSinceItsCheck(t *testing
 						parent := s.addDirectory(t, path, path, projects, false)
 						before := s.recorded(t)
 						between <- func() {
-							if err := e.on(t.Context(), s.records, parent.ID); err != nil {
+							if err := e.on(t.Context(), s.records, aDirectory, parent.ID); err != nil {
 								t.Errorf("the directory wasn't %s: %v", e.name, err)
 							}
 						}
@@ -367,14 +362,14 @@ func (s *servedTree) expectNoDirectoryBelow(t *testing.T, parent string) {
 
 func TestTheServiceRefusesA33rdLevel(t *testing.T) {
 	t.Parallel()
-	s := serveTree(t, direct)
+	s := serveTree(t)
 	deepest := s.paths["/"]
 	for level := range levelCap {
-		deepest = "/api/directories/" + s.mustCreate(t, s.owner, deepest, aDirectory, fmt.Sprintf("level %d", level+1))
+		deepest = aDirectory.path(s.mustCreate(t, s.owner, deepest, aDirectory, fmt.Sprintf("level %d", level+1)))
 	}
 	s.expectNoDirectoryBelow(t, deepest)
 	plan := s.mustCreate(t, s.owner, deepest, aFile, "plan.md")
-	s.as(t, s.viewer, "/api/files/"+plan).Expect(t, http.StatusOK)
+	s.as(t, s.viewer, aFile.path(plan)).Expect(t, http.StatusOK)
 }
 
 func TestTheServiceTakesALowerLevelLimit(t *testing.T) {
@@ -382,7 +377,7 @@ func TestTheServiceTakesALowerLevelLimit(t *testing.T) {
 	stores, pool := createDatabase(t)
 	_, over := launchService(t, stores, "SPIKE_LEVEL_LIMIT=2")
 	s := plantTree(t, over, pool)
-	second := "/api/directories/" + s.mustCreate(t, s.owner, s.paths["/projects"], aDirectory, "level 2")
+	second := aDirectory.path(s.mustCreate(t, s.owner, s.paths["/projects"], aDirectory, "level 2"))
 	s.expectNoDirectoryBelow(t, second)
 	s.mustCreate(t, s.owner, second, aFile, "plan.md")
 
@@ -390,10 +385,10 @@ func TestTheServiceTakesALowerLevelLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	deeper := s.addDirectory(t, "deeper", "level 3", access.Resource{Type: "directory", ID: third.ID}, false)
+	deeper := s.addDirectory(t, "deeper", "level 3", directoryResource(third.ID), false)
 	write(t, inheriting(directory(third.ID), directory(s.id("/projects")))...)
-	s.expectNoDirectoryBelow(t, "/api/directories/"+deeper.ID)
-	s.mustCreate(t, s.owner, "/api/directories/"+deeper.ID, aFile, "plan.md")
+	s.expectNoDirectoryBelow(t, aDirectory.path(deeper.ID))
+	s.mustCreate(t, s.owner, aDirectory.path(deeper.ID), aFile, "plan.md")
 }
 
 func TestADirectoryCreateWaitsForAMoveAndAFileCreateDoesNot(t *testing.T) {
@@ -404,22 +399,22 @@ func TestADirectoryCreateWaitsForAMoveAndAFileCreateDoesNot(t *testing.T) {
 	}{{aDirectory, true}, {aFile, false}} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			s := serveTree(t, direct)
-			s.addDirectory(t, "elsewhere", "elsewhere", access.Resource{Type: "directory", ID: blobfs.RootID}, false)
+			s := serveTree(t)
+			s.addDirectory(t, "elsewhere", "elsewhere", directoryResource(blobfs.RootID), false)
 			moved := newGate(t)
 			held := edit{moving.name, func(ctx context.Context, blobs *data.Store, tx *sqlate.Tx, d blobfs.Directory) error {
-				if err := moving.run(ctx, blobs, tx, d); err != nil {
+				if err := moving.onDirectory(ctx, blobs, tx, d); err != nil {
 					return err
 				}
 				return moved.hold()
 			}, nil}
 			edited := make(chan error, 1)
-			go func() { edited <- held.on(t.Context(), s.records, s.id("elsewhere")) }()
+			go func() { edited <- held.on(t.Context(), s.records, aDirectory, s.id("elsewhere")) }()
 			receive(t, "move before its commit", moved.arrived)
 
-			answered := make(chan *webtest.Response, 1)
-			requests := running{Client: webtest.NewClient(s.base)}
-			go func() { answered <- requests.create(t, s.owner, s.paths["/projects"], c.kind, "beside a move") }()
+			answered := s.concurrently(func(requests running) *webtest.Response {
+				return requests.create(t, s.owner, s.paths["/projects"], c.kind, "beside a move")
+			})
 			processtest.WaitFor(t, "the create to finish or wait for the move", func() bool {
 				return len(answered) > 0 || lockAwaited(t.Context(), t, s.pool)
 			})

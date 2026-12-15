@@ -5,10 +5,10 @@ package integration_test
 import (
 	"cmp"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	v1 "github.com/authzed/authzed-go/proto/authzed/api/v1"
 	"github.com/standards-lab/blobfs"
@@ -267,21 +267,13 @@ func TestSharedWithMeIsExact(t *testing.T) {
 	t.Run("a list without a token answers with minimize_latency", func(t *testing.T) {
 		reader := d.Readers[0]
 		want := items.granted(t, token, reader.User)
-		deadline := time.Now().Add(30 * time.Second)
-		poll := time.NewTicker(100 * time.Millisecond)
-		defer poll.Stop()
-		for {
+		expectLists(t, reader.Name+" without a token", func() (bool, string) {
 			got, err := service.SharedWithMe(t.Context(), reader.User, lists.Page{Size: lists.MaxPageSize}, lists.ListOptions{})
 			if err != nil {
 				t.Fatalf("%s: %v", reader.Name, err)
 			}
-			if slices.Equal(got.Entries, want) && got.Total == len(want) {
-				return
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("%s without a token: %d entries, want %d", reader.Name, len(got.Entries), len(want))
-			}
-			<-poll.C
-		}
+			return slices.Equal(got.Entries, want) && got.Total == len(want),
+				fmt.Sprintf("%d entries, want %d", len(got.Entries), len(want))
+		})
 	})
 }

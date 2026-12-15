@@ -25,9 +25,9 @@ import (
 )
 
 type edit struct {
-	name   string
-	run    func(ctx context.Context, blobs *data.Store, tx *sqlate.Tx, d blobfs.Directory) error
-	onFile func(ctx context.Context, blobs *data.Store, tx *sqlate.Tx, f blobfs.File) error
+	name        string
+	onDirectory func(ctx context.Context, blobs *data.Store, tx *sqlate.Tx, d blobfs.Directory) error
+	onFile      func(ctx context.Context, blobs *data.Store, tx *sqlate.Tx, f blobfs.File) error
 }
 
 func relocate(to func(d blobfs.Directory) data.DirectoryMove) func(context.Context, *data.Store, *sqlate.Tx, blobfs.Directory) error {
@@ -72,35 +72,24 @@ func openBlobs(engine data.Engine) (*data.Store, error) {
 	return data.New(catalog, sqlatepg.Dialect{}, data.Options{Engine: engine})
 }
 
-func (e edit) on(ctx context.Context, records *tree.Service, id string) error {
+func (e edit) on(ctx context.Context, records *tree.Service, k kind, id string) error {
 	blobs, err := openBlobs(blobfspg.Engine)
 	if err != nil {
 		return err
 	}
-	d, err := records.Directory(ctx, id)
-	if err != nil {
-		return err
-	}
 	_, err = sqlate.Transact(ctx, records.DB(), func(tx *sqlate.Tx) (struct{}, error) {
-		return struct{}{}, e.run(ctx, blobs, tx, d)
-	}, nil)
-	return err
-}
-
-func (e edit) onItem(ctx context.Context, records *tree.Service, k kind, id string) error {
-	if k.name == aDirectory.name {
-		return e.on(ctx, records, id)
-	}
-	blobs, err := openBlobs(blobfspg.Engine)
-	if err != nil {
-		return err
-	}
-	f, err := blobs.Files.Find(ctx, records.DB(), id)
-	if err != nil {
-		return err
-	}
-	_, err = sqlate.Transact(ctx, records.DB(), func(tx *sqlate.Tx) (struct{}, error) {
-		return struct{}{}, e.onFile(ctx, blobs, tx, f)
+		if k.name == aFile.name {
+			f, err := blobs.Files.Find(ctx, tx, id)
+			if err != nil {
+				return struct{}{}, err
+			}
+			return struct{}{}, e.onFile(ctx, blobs, tx, f)
+		}
+		d, err := blobs.Directories.Find(ctx, tx, id)
+		if err != nil {
+			return struct{}{}, err
+		}
+		return struct{}{}, e.onDirectory(ctx, blobs, tx, d)
 	}, nil)
 	return err
 }
@@ -196,8 +185,8 @@ func TestTheServiceRefusesAChangeToADirectoryThatChangedSinceItsCheck(t *testing
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			between := make(chan func(), 1)
-			s := serveTree(t, direct, append(slices.Clone(c.substitutes), interruptedBy(between))...)
-			projects := access.Resource{Type: "directory", ID: s.id("/projects")}
+			s := serveTree(t, append(slices.Clone(c.substitutes), interruptedBy(between))...)
+			projects := directoryResource(s.id("/projects"))
 			for _, operation := range []string{"restrict", "unrestrict"} {
 				for _, e := range []edit{renaming, moving, marking} {
 					t.Run(operation+" a directory "+e.name, func(t *testing.T) {
@@ -205,7 +194,7 @@ func TestTheServiceRefusesAChangeToADirectoryThatChangedSinceItsCheck(t *testing
 						d := s.addDirectory(t, path, path, projects, operation == "unrestrict")
 						recorded := s.eventsAbout(t, d.ID)
 						between <- func() {
-							if err := e.on(t.Context(), s.records, d.ID); err != nil {
+							if err := e.on(t.Context(), s.records, aDirectory, d.ID); err != nil {
 								t.Errorf("the directory wasn't %s: %v", e.name, err)
 							}
 						}
@@ -250,7 +239,7 @@ func TestAnEditWaitsForAChangeToCommit(t *testing.T) {
 				receive(t, "recorded unrestrict", committing.arrived)
 
 				edited := make(chan error, 1)
-				go func() { edited <- e.on(t.Context(), s.records, s.below.ObjectId) }()
+				go func() { edited <- e.on(t.Context(), s.records, aDirectory, s.below.ObjectId) }()
 				s.await("edit finished or waiting for the unrestrict", func(ctx context.Context) bool {
 					return len(edited) > 0 || s.waiting(ctx)
 				})

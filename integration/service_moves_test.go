@@ -25,13 +25,10 @@ import (
 	access "github.com/JaimeStill/spike-spicedb/go-access"
 	accesspg "github.com/JaimeStill/spike-spicedb/go-access/postgres"
 	"github.com/JaimeStill/spike-spicedb/internal/changes"
-	"github.com/JaimeStill/spike-spicedb/internal/identity"
 	"github.com/JaimeStill/spike-spicedb/internal/items"
 	"github.com/JaimeStill/spike-spicedb/internal/service"
 	"github.com/JaimeStill/spike-spicedb/internal/tree"
 )
-
-func (k kind) path(id string) string { return "/api/" + k.collection + "/" + id }
 
 func (k kind) firstVersion() int64 {
 	if k.name == aFile.name {
@@ -42,12 +39,12 @@ func (k kind) firstVersion() int64 {
 
 func (s running) rename(t *testing.T, caller, path string, version int64, name string) *webtest.Response {
 	t.Helper()
-	return s.Post(t, path+"/rename", map[string]any{"name": name}, webtest.Header{Name: identity.Header, Value: caller}, webtest.IfMatch(version))
+	return s.Post(t, path+"/rename", map[string]any{"name": name}, calledBy(caller), webtest.IfMatch(version))
 }
 
 func (s running) move(t *testing.T, caller, path string, version int64, parentID string) *webtest.Response {
 	t.Helper()
-	return s.Post(t, path+"/move", map[string]any{"parent_id": parentID}, webtest.Header{Name: identity.Header, Value: caller}, webtest.IfMatch(version))
+	return s.Post(t, path+"/move", map[string]any{"parent_id": parentID}, calledBy(caller), webtest.IfMatch(version))
 }
 
 func expectVersion(t *testing.T, response *webtest.Response, version int64) {
@@ -105,7 +102,7 @@ func (s *servedTree) hire(t *testing.T, paths ...string) staff {
 		for relation := range grants {
 			id := newID()
 			hired[path][relation] = id
-			s.grant(t, access.Touch, access.Resource{Type: "directory", ID: s.id(path)}, relation, access.Subject{Type: "user", ID: id})
+			s.grant(t, access.Touch, directoryResource(s.id(path)), relation, userSubject(id))
 		}
 	}
 	return hired
@@ -121,7 +118,7 @@ var reach = map[string]struct{ full, manage []string }{
 
 func (hired staff) expectAccess(t *testing.T, place string, restricted bool, resources map[*v1.ObjectReference]map[string]string) {
 	t.Helper()
-	token := write(t, relate(directory(blobfs.RootID), "viewer", user(newID())))
+	token := now(t)
 	from := reach[place]
 	for path, relations := range hired {
 		for relation, id := range relations {
@@ -143,17 +140,17 @@ func (hired staff) expectAccess(t *testing.T, place string, restricted bool, res
 
 func (s *servedTree) addArchive(t *testing.T) {
 	t.Helper()
-	s.addDirectory(t, "/archive", "archive", access.Resource{Type: "directory", ID: blobfs.RootID}, false)
+	s.addDirectory(t, "/archive", "archive", directoryResource(blobfs.RootID), false)
 }
 
 func TestTheServiceMovesDirectoriesAndFiles(t *testing.T) {
 	t.Parallel()
-	s := serveTree(t, direct)
+	s := serveTree(t)
 	s.addArchive(t)
 	hired := s.hire(t, slices.Collect(maps.Keys(reach))...)
 	both := newID()
 	for _, path := range []string{"/", "/payroll"} {
-		s.grant(t, access.Touch, access.Resource{Type: "directory", ID: s.id(path)}, "owner", access.Subject{Type: "user", ID: both})
+		s.grant(t, access.Touch, directoryResource(s.id(path)), "owner", userSubject(both))
 	}
 	above := hired["/"]["owner"]
 
@@ -182,7 +179,7 @@ func TestTheServiceMovesDirectoriesAndFiles(t *testing.T) {
 					resources[file(beneath)] = fileOperations
 				}
 				own := party{"the item's viewer", user(newID())}
-				s.grant(t, access.Touch, access.Resource{Type: item.kind.name, ID: id}, "viewer", access.Subject{Type: "user", ID: own.ref.Object.ObjectId})
+				s.grant(t, access.Touch, access.Resource{Type: item.kind.name, ID: id}, "viewer", userSubject(own.ref.Object.ObjectId))
 				if item.restricted {
 					s.post(t, both, path+"/restrict").Expect(t, http.StatusNoContent)
 				}
@@ -210,39 +207,17 @@ func TestTheServiceMovesDirectoriesAndFiles(t *testing.T) {
 	}
 }
 
-type state struct {
-	recorded
-	versions int64
-}
-
-func (s *servedTree) state(t *testing.T) state {
-	t.Helper()
-	found := state{recorded: s.recorded(t)}
-	if err := s.pool.QueryRowContext(t.Context(), `SELECT (SELECT sum(version) FROM blobfs_directory) +
-		(SELECT sum(version) FROM blobfs_file)`).Scan(&found.versions); err != nil {
-		t.Fatal(err)
-	}
-	return found
-}
-
-func (s *servedTree) expectState(t *testing.T, want state) {
-	t.Helper()
-	if got := s.state(t); got != want {
-		t.Errorf("PostgreSQL holds %+v, want %+v", got, want)
-	}
-}
-
 func TestTheServiceRefusesToRenameOrMove(t *testing.T) {
 	t.Parallel()
 	const bad, forbidden, missing, conflict = http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusConflict
-	s := serveTree(t, direct)
+	s := serveTree(t)
 	s.addArchive(t)
 	hired := s.hire(t, "/", "/projects", "/archive", "/payroll")
 	root, projects, payroll := hired["/"], hired["/projects"], hired["/payroll"]
 	s.paths["a missing directory"] = aDirectory.path(newID())
 	s.paths["a malformed id"] = "/api/directories/payroll"
-	s.addDirectory(t, "a directory being deleted", "closing", access.Resource{Type: "directory", ID: blobfs.RootID}, false)
-	if err := marking.on(t.Context(), s.records, s.id("a directory being deleted")); err != nil {
+	s.addDirectory(t, "a directory being deleted", "closing", directoryResource(blobfs.RootID), false)
+	if err := marking.on(t.Context(), s.records, aDirectory, s.id("a directory being deleted")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -252,7 +227,7 @@ func TestTheServiceRefusesToRenameOrMove(t *testing.T) {
 		s.mustCreate(t, root["owner"], s.paths["/projects"], k, "taken")
 		s.mustCreate(t, root["owner"], s.paths["/archive"], k, "open")
 		deleting := s.mustCreate(t, root["owner"], s.paths["/projects"], k, "deleting")
-		if err := marking.onItem(t.Context(), s.records, k, deleting); err != nil {
+		if err := marking.on(t.Context(), s.records, k, deleting); err != nil {
 			t.Fatal(err)
 		}
 		paths := map[string]string{
@@ -265,7 +240,7 @@ func TestTheServiceRefusesToRenameOrMove(t *testing.T) {
 			}
 			paths["one pending"] = k.path(pending)
 		}
-		before := s.state(t)
+		before := s.recorded(t)
 
 		for _, c := range []struct {
 			name, caller, item string
@@ -328,8 +303,8 @@ func TestTheServiceRefusesToRenameOrMove(t *testing.T) {
 				answer *webtest.Response
 				want   int
 			}{
-				{"a rename with no version", s.Post(t, open+"/rename", map[string]any{"name": "a"}, webtest.Header{Name: identity.Header, Value: s.owner}), http.StatusPreconditionRequired},
-				{"a move with no version", s.Post(t, open+"/move", map[string]any{"parent_id": s.id("/archive")}, webtest.Header{Name: identity.Header, Value: s.owner}), http.StatusPreconditionRequired},
+				{"a rename with no version", s.Post(t, open+"/rename", map[string]any{"name": "a"}, calledBy(s.owner)), http.StatusPreconditionRequired},
+				{"a move with no version", s.Post(t, open+"/move", map[string]any{"parent_id": s.id("/archive")}, calledBy(s.owner)), http.StatusPreconditionRequired},
 				{"a rename at another version", s.rename(t, s.owner, open, 9, "a"), http.StatusPreconditionFailed},
 				{"a move at another version", s.move(t, s.owner, open, 9, blobfs.RootID), http.StatusPreconditionFailed},
 				{"a rename to a name refused", s.rename(t, s.owner, open, k.firstVersion(), "a/b"), bad},
@@ -343,34 +318,34 @@ func TestTheServiceRefusesToRenameOrMove(t *testing.T) {
 				}
 			}
 		})
-		t.Run("a refusal of a "+k.name+" changes nothing", func(t *testing.T) { s.expectState(t, before) })
+		t.Run("a refusal of a "+k.name+" changes nothing", func(t *testing.T) { s.expectRecorded(t, before) })
 	}
 
 	t.Run("the root", func(t *testing.T) {
-		before := s.state(t)
+		before := s.recorded(t)
 		for caller, want := range map[string]int{root["owner"]: bad, root["viewer"]: forbidden, s.stranger: missing} {
 			_ = s.rename(t, caller, s.paths["/"], firstVersion, "refused").Problem(t, want)
 			_ = s.move(t, caller, s.paths["/"], firstVersion, s.id("/projects")).Problem(t, want)
 		}
-		s.expectState(t, before)
+		s.expectRecorded(t, before)
 	})
 	t.Run("a directory beneath itself", func(t *testing.T) {
 		outer := s.mustCreate(t, s.owner, s.paths["/projects"], aDirectory, "outer")
 		inner := s.mustCreate(t, s.owner, aDirectory.path(outer), aDirectory, "inner")
-		before := s.state(t)
+		before := s.recorded(t)
 		for _, into := range []string{outer, inner} {
 			if p := s.move(t, s.owner, aDirectory.path(outer), firstVersion, into).Problem(t, conflict); p.Detail != "a directory can't move into itself or a directory beneath it" {
 				t.Errorf("the refusal says %q, want that it is a cycle", p.Detail)
 			}
 		}
-		s.expectState(t, before)
+		s.expectRecorded(t, before)
 	})
 }
 
 func TestARenameWritesNothingToSpiceDBAndNoEvent(t *testing.T) {
 	t.Parallel()
 	var writes atomic.Int64
-	s := serveTree(t, direct, func(a *service.App) {
+	s := serveTree(t, func(a *service.App) {
 		n := a.Nodes()
 		a.Graph().Replace(n.Relationships, func(scope *graph.Scope) (*access.Relationships, error) {
 			return access.NewRelationships(hookedWriter{scope.Use(n.AccessProvider), func() error {
@@ -381,7 +356,7 @@ func TestARenameWritesNothingToSpiceDBAndNoEvent(t *testing.T) {
 	})
 	s.addArchive(t)
 	editor := newID()
-	s.grant(t, access.Touch, access.Resource{Type: "directory", ID: blobfs.RootID}, "editor", access.Subject{Type: "user", ID: editor})
+	s.grant(t, access.Touch, directoryResource(blobfs.RootID), "editor", userSubject(editor))
 	for _, k := range kinds {
 		t.Run(k.name, func(t *testing.T) {
 			id := s.mustCreate(t, s.owner, s.paths["/projects"], k, "draft")
@@ -416,13 +391,9 @@ func TestARenameWritesNothingToSpiceDBAndNoEvent(t *testing.T) {
 
 func TestTheServiceRenamesAndMovesNothingWhenItCannotCheck(t *testing.T) {
 	t.Parallel()
-	var spice *processtest.Forwarder
-	s := serveTree(t, func(endpoint string) string {
-		spice = processtest.Forward(t, endpoint)
-		return spice.Addr()
-	})
+	s, spice := serveTreeThroughForwarder(t)
 	s.addArchive(t)
-	before := s.state(t)
+	before := s.recorded(t)
 	spice.Sever()
 	for path, k := range map[string]kind{"/projects": aDirectory, "/projects/roadmap.md": aFile} {
 		for operation, response := range map[string]*webtest.Response{
@@ -434,7 +405,7 @@ func TestTheServiceRenamesAndMovesNothingWhenItCannotCheck(t *testing.T) {
 			}
 		}
 	}
-	s.expectState(t, before)
+	s.expectRecorded(t, before)
 }
 
 func TestTheServicesRelayAppliesAMoveSpiceDBMissed(t *testing.T) {
@@ -443,11 +414,7 @@ func TestTheServicesRelayAppliesAMoveSpiceDBMissed(t *testing.T) {
 	for path, k := range map[string]kind{"/payroll/payslips": aDirectory, "/payroll/payslips/december.md": aFile} {
 		t.Run(k.name, func(t *testing.T) {
 			t.Parallel()
-			var spice *processtest.Forwarder
-			s := serveTree(t, func(endpoint string) string {
-				spice = processtest.Forward(t, endpoint)
-				return spice.Addr()
-			})
+			s, spice := serveTreeThroughForwarder(t)
 			s.addArchive(t)
 			from, to, id := s.placement(t, k, s.id(path)), s.id("/archive"), s.id(path)
 			s.as(t, s.insider, s.paths[path]).Expect(t, ok)
@@ -490,9 +457,9 @@ func TestTheServiceRefusesARenameOrMoveOfWhatChangedSinceItsCheck(t *testing.T) 
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			between := make(chan func(), 2)
-			s := serveTree(t, direct, append(slices.Clone(c.substitutes), interruptedBy(between))...)
+			s := serveTree(t, append(slices.Clone(c.substitutes), interruptedBy(between))...)
 			s.addArchive(t)
-			projects := access.Resource{Type: "directory", ID: s.id("/projects")}
+			projects := directoryResource(s.id("/projects"))
 			for _, k := range kinds {
 				for _, e := range c.edits {
 					for _, r := range []struct {
@@ -514,7 +481,7 @@ func TestTheServiceRefusesARenameOrMoveOfWhatChangedSinceItsCheck(t *testing.T) 
 								between <- func() {}
 							}
 							between <- func() {
-								if err := e.onItem(t.Context(), s.records, edited, on); err != nil {
+								if err := e.on(t.Context(), s.records, edited, on); err != nil {
 									t.Errorf("the %s wasn't %s: %v", r.changed, e.name, err)
 								}
 							}
@@ -551,7 +518,7 @@ func TestTheServiceRefusesARenameOrMoveOfWhatChangedSinceItsCheck(t *testing.T) 
 func TestAMoveCountsWhatItsDirectoryHoldsAgainstTheLevelLimit(t *testing.T) {
 	t.Parallel()
 	const height = 2
-	s := serveTree(t, direct)
+	s := serveTree(t)
 	s.addArchive(t)
 	chain := []string{s.id("/")}
 	for level := range levelCap {
@@ -565,13 +532,13 @@ func TestAMoveCountsWhatItsDirectoryHoldsAgainstTheLevelLimit(t *testing.T) {
 	}
 	plan := s.mustCreate(t, s.owner, aDirectory.path(deep), aFile, "plan.md")
 
-	before := s.state(t)
+	before := s.recorded(t)
 	for _, level := range []int{levelCap - height, levelCap} {
 		if p := s.move(t, s.owner, aDirectory.path(moved), firstVersion, chain[level]).Problem(t, http.StatusConflict); p.Detail != tooDeepDetail {
 			t.Errorf("into level %d: the refusal says %q, want that a directory is too deep", level, p.Detail)
 		}
 	}
-	s.expectState(t, before)
+	s.expectRecorded(t, before)
 
 	expectVersion(t, s.move(t, s.owner, aDirectory.path(moved), firstVersion, chain[levelCap-height-1]), firstVersion+1)
 	if level, err := s.records.Level(t.Context(), s.records.DB(), deep); err != nil || level != levelCap {
@@ -645,15 +612,13 @@ func TestRacingChangesNeverPassTheLevelLimitTogether(t *testing.T) {
 			t.Run(fmt.Sprintf("%s, %s then %s", c.name, r.first.name, r.second.name), func(t *testing.T) {
 				t.Parallel()
 				holds := make(chan func() error, 1)
-				s := serveTree(t, direct, changesOver(c.over, changes.Options{LevelLimit: limit}), heldAtCommit(holds))
+				s := serveTree(t, changesOver(c.over, changes.Options{LevelLimit: limit}), heldAtCommit(holds))
 				s.addArchive(t)
-				top := s.addDirectory(t, "/top", "top", access.Resource{Type: "directory", ID: blobfs.RootID}, false)
+				top := s.addDirectory(t, "/top", "top", directoryResource(blobfs.RootID), false)
 				s.addDirectory(t, "/top/middle", "middle", top, false)
 
 				send := func(c contender) <-chan *webtest.Response {
-					answered, requests := make(chan *webtest.Response, 1), running{Client: webtest.NewClient(s.base)}
-					go func() { answered <- c.send(t, s, requests) }()
-					return answered
+					return s.concurrently(func(requests running) *webtest.Response { return c.send(t, s, requests) })
 				}
 				committing := newGate(t)
 				holds <- committing.hold

@@ -95,9 +95,21 @@ func startService(t *testing.T, stores settings.Settings, substitutes ...func(*s
 	return running{client, base, log}
 }
 
+func calledBy(caller string) webtest.Header {
+	return webtest.Header{Name: identity.Header, Value: caller}
+}
+
 func (s running) as(t *testing.T, caller, path string) *webtest.Response {
 	t.Helper()
-	return s.Get(t, path, webtest.Header{Name: identity.Header, Value: caller})
+	return s.Get(t, path, calledBy(caller))
+}
+
+func directoryResource(id string) access.Resource {
+	return access.Resource{Type: "directory", ID: id}
+}
+
+func userSubject(id string) access.Subject {
+	return access.Subject{Type: "user", ID: id}
 }
 
 type servedTree struct {
@@ -126,7 +138,7 @@ func (s *servedTree) addDirectory(t *testing.T, path, name string, above access.
 	if err != nil {
 		t.Fatal(err)
 	}
-	added, link := access.Resource{Type: "directory", ID: row.ID}, access.Subject{Type: "directory", ID: above.ID}
+	added, link := directoryResource(row.ID), access.Subject{Type: "directory", ID: above.ID}
 	s.grant(t, access.Touch, added, "parent", link)
 	if restrict {
 		if err := s.records.Restrict(t.Context(), s.records.DB(), row.ID); err != nil {
@@ -135,15 +147,22 @@ func (s *servedTree) addDirectory(t *testing.T, path, name string, above access.
 	} else {
 		s.grant(t, access.Touch, added, "access_parent", link)
 	}
-	s.paths[path] = "/api/directories/" + row.ID
+	s.paths[path] = aDirectory.path(row.ID)
 	return added
 }
 
-func serveTree(t *testing.T, through func(endpoint string) string, substitutes ...func(*service.App)) *servedTree {
+func serveTree(t *testing.T, substitutes ...func(*service.App)) *servedTree {
 	t.Helper()
 	stores, pool := createDatabase(t)
-	stores.SpiceDBEndpoint = through(stores.SpiceDBEndpoint)
 	return plantTree(t, startService(t, stores, substitutes...), pool)
+}
+
+func serveTreeThroughForwarder(t *testing.T) (*servedTree, *processtest.Forwarder) {
+	t.Helper()
+	stores, pool := createDatabase(t)
+	spice := processtest.Forward(t, stores.SpiceDBEndpoint)
+	stores.SpiceDBEndpoint = spice.Addr()
+	return plantTree(t, startService(t, stores), pool), spice
 }
 
 func plantTree(t *testing.T, over running, pool *sql.DB) *servedTree {
@@ -160,7 +179,7 @@ func plantTree(t *testing.T, over running, pool *sql.DB) *servedTree {
 		paths:         map[string]string{},
 		owner:         newID(), viewer: newID(), insider: newID(), fileReader: newID(), stranger: newID(),
 	}
-	root := access.Resource{Type: "directory", ID: blobfs.RootID}
+	root := directoryResource(blobfs.RootID)
 	addFile := func(path, name string, above access.Resource) access.Resource {
 		row, err := records.EnsureFile(t.Context(), newID(), above.ID, name)
 		if err != nil {
@@ -168,10 +187,10 @@ func plantTree(t *testing.T, over running, pool *sql.DB) *servedTree {
 		}
 		added := access.Resource{Type: "file", ID: row.ID}
 		s.grant(t, access.Touch, added, "parent", access.Subject{Type: "directory", ID: above.ID})
-		s.paths[path] = "/api/files/" + row.ID
+		s.paths[path] = aFile.path(row.ID)
 		return added
 	}
-	s.paths["/"] = "/api/directories/" + blobfs.RootID
+	s.paths["/"] = aDirectory.path(blobfs.RootID)
 	projects := s.addDirectory(t, "/projects", "projects", root, false)
 	addFile("/projects/roadmap.md", "roadmap.md", projects)
 	payroll := s.addDirectory(t, "/payroll", "payroll", root, true)
@@ -179,15 +198,12 @@ func plantTree(t *testing.T, over running, pool *sql.DB) *servedTree {
 	payslips := s.addDirectory(t, "/payroll/payslips", "payslips", payroll, false)
 	addFile("/payroll/payslips/december.md", "december.md", payslips)
 
-	person := func(id string) access.Subject { return access.Subject{Type: "user", ID: id} }
-	s.grant(t, access.Touch, root, "owner", person(s.owner))
-	s.grant(t, access.Touch, root, "viewer", person(s.viewer))
-	s.grant(t, access.Touch, payroll, "viewer", person(s.insider))
-	s.grant(t, access.Touch, salaries, "viewer", person(s.fileReader))
+	s.grant(t, access.Touch, root, "owner", userSubject(s.owner))
+	s.grant(t, access.Touch, root, "viewer", userSubject(s.viewer))
+	s.grant(t, access.Touch, payroll, "viewer", userSubject(s.insider))
+	s.grant(t, access.Touch, salaries, "viewer", userSubject(s.fileReader))
 	return s
 }
-
-func direct(endpoint string) string { return endpoint }
 
 func (s *servedTree) id(path string) string {
 	return s.paths[path][strings.LastIndex(s.paths[path], "/")+1:]
@@ -195,6 +211,12 @@ func (s *servedTree) id(path string) string {
 
 func (s *servedTree) entry(path, name, kind string, nameOnly bool) map[string]any {
 	return map[string]any{"id": s.id(path), "name": name, "kind": kind, "name_only": nameOnly}
+}
+
+func (s running) concurrently(send func(requests running) *webtest.Response) <-chan *webtest.Response {
+	answered, requests := make(chan *webtest.Response, 1), running{Client: webtest.NewClient(s.base)}
+	go func() { answered <- send(requests) }()
+	return answered
 }
 
 type page struct {
@@ -232,7 +254,7 @@ func expectPage(t *testing.T, s *servedTree, caller, path string, want ...map[st
 }
 
 func TestTheServiceOpensAndListsWhatEachCallerMay(t *testing.T) {
-	s := serveTree(t, direct)
+	s := serveTree(t)
 	for _, want := range []string{"level=WARN", "callers are not authenticated"} {
 		if !strings.Contains(s.log.String(), want) {
 			t.Errorf("the log lacks %q:\n%s", want, s.log)
@@ -330,25 +352,25 @@ func TestTheServiceOpensAndListsWhatEachCallerMay(t *testing.T) {
 }
 
 func TestTheServiceSeesARevokeAtOnce(t *testing.T) {
-	s := serveTree(t, direct)
+	s := serveTree(t)
 	roadmap := access.Resource{Type: "file", ID: s.id("/projects/roadmap.md")}
 	for range 5 {
-		s.grant(t, access.Touch, roadmap, "viewer", access.Subject{Type: "user", ID: s.stranger})
+		s.grant(t, access.Touch, roadmap, "viewer", userSubject(s.stranger))
 		s.as(t, s.stranger, s.paths["/projects/roadmap.md"]).Expect(t, http.StatusOK)
-		s.grant(t, access.Delete, roadmap, "viewer", access.Subject{Type: "user", ID: s.stranger})
+		s.grant(t, access.Delete, roadmap, "viewer", userSubject(s.stranger))
 		s.as(t, s.stranger, s.paths["/projects/roadmap.md"]).Expect(t, http.StatusNotFound)
 	}
 }
 
 func TestTheServiceFindsNoItemThatIsMissingPendingOrBeingDeleted(t *testing.T) {
-	s := serveTree(t, direct)
+	s := serveTree(t)
 	set := func(statement, path string) {
 		if _, err := s.pool.ExecContext(t.Context(), statement, s.id(path)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	s.paths["a missing directory"] = "/api/directories/" + newID()
-	s.paths["a missing file"] = "/api/files/" + newID()
+	s.paths["a missing directory"] = aDirectory.path(newID())
+	s.paths["a missing file"] = aFile.path(newID())
 	for _, c := range []struct{ name, path, statement string }{
 		{"a missing directory", "a missing directory", ""},
 		{"a missing file", "a missing file", ""},
@@ -369,11 +391,7 @@ func TestTheServiceFindsNoItemThatIsMissingPendingOrBeingDeleted(t *testing.T) {
 }
 
 func TestTheServiceIsUnavailableWhileSpiceDBIs(t *testing.T) {
-	var spice *processtest.Forwarder
-	s := serveTree(t, func(endpoint string) string {
-		spice = processtest.Forward(t, endpoint)
-		return spice.Addr()
-	})
+	s, spice := serveTreeThroughForwarder(t)
 	s.as(t, s.owner, s.paths["/projects"]).Expect(t, http.StatusOK)
 	spice.Sever()
 	for _, path := range []string{

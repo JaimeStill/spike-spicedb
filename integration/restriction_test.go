@@ -7,7 +7,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"io"
 	"reflect"
 	"slices"
 	"testing"
@@ -131,33 +130,12 @@ func (s *subject) service(applier changes.Applier) *changes.Service {
 
 func (s *subject) links() links {
 	s.t.Helper()
-	ctx := s.t.Context()
-	ids, err := s.records.Restricted(ctx)
+	ids, err := s.records.Restricted(s.t.Context())
 	if err != nil {
 		s.t.Fatal(err)
 	}
-	stream, err := client.ReadRelationships(ctx, &v1.ReadRelationshipsRequest{
-		Consistency: &v1.Consistency{Requirement: &v1.Consistency_FullyConsistent{FullyConsistent: true}},
-		RelationshipFilter: &v1.RelationshipFilter{
-			ResourceType:       s.below.ObjectType,
-			OptionalResourceId: s.below.ObjectId,
-			OptionalRelation:   "access_parent",
-		},
-	})
-	if err != nil {
-		s.t.Fatal(err)
-	}
-	found := links{recorded: slices.Contains(ids, s.below.ObjectId)}
-	for {
-		_, err := stream.Recv()
-		if errors.Is(err, io.EOF) {
-			return found
-		}
-		if err != nil {
-			s.t.Fatal(err)
-		}
-		found.linked = true
-	}
+	_, linked := relationsOf(s.t, s.below)["access_parent"]
+	return links{recorded: slices.Contains(ids, s.below.ObjectId), linked: linked}
 }
 
 func (s *subject) expectLinks(want links) {

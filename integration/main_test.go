@@ -17,6 +17,7 @@ import (
 
 	v1 "github.com/authzed/authzed-go/proto/authzed/api/v1"
 	authzed "github.com/authzed/authzed-go/v1"
+	"github.com/standards-lab/blobfs"
 	"github.com/standards-lab/go-core/process/processtest"
 	"github.com/standards-lab/go-database"
 	"github.com/standards-lab/go-database/postgres"
@@ -193,6 +194,11 @@ func newID() string {
 func write(t *testing.T, relationships ...*v1.Relationship) *v1.ZedToken {
 	t.Helper()
 	return update(t, relationships, nil)
+}
+
+func now(t *testing.T) *v1.ZedToken {
+	t.Helper()
+	return write(t, relate(directory(blobfs.RootID), "viewer", user(newID())))
 }
 
 func remove(t *testing.T, relationships ...*v1.Relationship) *v1.ZedToken {

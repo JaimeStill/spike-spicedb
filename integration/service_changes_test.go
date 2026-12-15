@@ -9,19 +9,17 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/standards-lab/blobfs"
 	"github.com/standards-lab/go-core/process/processtest"
 	"github.com/standards-lab/go-web-sdk"
 	"github.com/standards-lab/go-web-sdk/webtest"
 
-	"github.com/JaimeStill/spike-spicedb/internal/identity"
 	"github.com/JaimeStill/spike-spicedb/internal/items"
 	"github.com/JaimeStill/spike-spicedb/internal/settings"
 )
 
 func (s running) post(t *testing.T, caller, path string) *webtest.Response {
 	t.Helper()
-	return s.Post(t, path, nil, webtest.Header{Name: identity.Header, Value: caller})
+	return s.Post(t, path, nil, calledBy(caller))
 }
 
 func (s *servedTree) change(t *testing.T, caller, path, operation string) *webtest.Response {
@@ -51,14 +49,14 @@ func (s *servedTree) restricted(t *testing.T, id string) bool {
 func TestTheServiceRestrictsAndUnrestricts(t *testing.T) {
 	t.Parallel()
 	const done, ok, forbidden, missing = http.StatusNoContent, http.StatusOK, http.StatusForbidden, http.StatusNotFound
-	s := serveTree(t, direct)
+	s := serveTree(t)
 	expectOpen := func(t *testing.T, path string, want map[string]int) {
 		t.Helper()
 		for caller, status := range want {
 			s.as(t, caller, s.paths[path]).Expect(t, status)
 		}
 	}
-	s.paths["a missing directory"] = "/api/directories/" + newID()
+	s.paths["a missing directory"] = aDirectory.path(newID())
 	s.paths["a malformed id"] = "/api/directories/payroll"
 
 	for _, operation := range []string{"restrict", "unrestrict"} {
@@ -144,11 +142,7 @@ func TestTheServiceRestrictsAndUnrestricts(t *testing.T) {
 
 func TestTheServiceRecordsNothingWhenItCannotCheck(t *testing.T) {
 	t.Parallel()
-	var spice *processtest.Forwarder
-	s := serveTree(t, func(endpoint string) string {
-		spice = processtest.Forward(t, endpoint)
-		return spice.Addr()
-	})
+	s, spice := serveTreeThroughForwarder(t)
 	spice.Sever()
 	for path, operation := range map[string]string{"/projects": "restrict", "/payroll": "unrestrict"} {
 		before := s.restricted(t, s.id(path))
@@ -173,9 +167,7 @@ func (s *servedTree) sendAsSpiceDBFails(t *testing.T, spice *processtest.Forward
 		t.Fatal(err)
 	}
 
-	answered := make(chan *webtest.Response, 1)
-	requests := running{Client: webtest.NewClient(s.base)}
-	go func() { answered <- send(requests) }()
+	answered := s.concurrently(send)
 	processtest.WaitFor(t, "the checked "+what+" to wait for the directory", func() bool {
 		return lockAwaited(t.Context(), t, s.pool)
 	})
@@ -204,28 +196,19 @@ func TestTheServicesRelayAppliesAChangeSpiceDBMissed(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
 		operation, path string
-		before, after   int
+		before          outcome
+		after           int
 	}{
-		{"restrict", "/projects", http.StatusOK, http.StatusNotFound},
-		{"unrestrict", "/payroll", http.StatusNotFound, http.StatusOK},
+		{"restrict", "/projects", allowed, http.StatusNotFound},
+		{"unrestrict", "/payroll", refused, http.StatusOK},
 	} {
 		t.Run(c.operation, func(t *testing.T) {
 			t.Parallel()
-			var spice *processtest.Forwarder
-			s := serveTree(t, func(endpoint string) string {
-				spice = processtest.Forward(t, endpoint)
-				return spice.Addr()
-			})
+			s, spice := serveTreeThroughForwarder(t)
 			s.changeAsSpiceDBFails(t, spice, c.path, c.operation)
+			expect(t, now(t), party{"the root's viewer", user(s.viewer)}, "open", c.before, directory(s.id(c.path)))
+
 			spice.Restore(t)
-			var first int
-			processtest.WaitFor(t, "a check to be answered once SpiceDB is back", func() bool {
-				first = s.as(t, s.viewer, s.paths[c.path]).Status
-				return first != http.StatusServiceUnavailable
-			})
-			if first != c.before {
-				t.Errorf("before the relay applied the %s, the reader above got %d, want %d", c.operation, first, c.before)
-			}
 			processtest.WaitFor(t, "the relay to apply the "+c.operation, func() bool {
 				return s.as(t, s.viewer, s.paths[c.path]).Status == c.after
 			})
@@ -286,7 +269,7 @@ func TestTheServiceStopsOnceItsRelayAppliesTheEventInHand(t *testing.T) {
 		t.Fatalf("%d events are unpublished as the service is told to stop, want the one in hand", n)
 	}
 	reader, projects := party{"the root's viewer", user(s.viewer)}, directory(s.id("/projects"))
-	expect(t, write(t, relate(directory(blobfs.RootID), "viewer", user(newID()))), reader, "view", allowed, projects)
+	expect(t, now(t), reader, "view", allowed, projects)
 
 	if code := process.Stop(t); code != 0 {
 		t.Errorf("the service exited %d:\n%s", code, process.Output())
@@ -294,5 +277,5 @@ func TestTheServiceStopsOnceItsRelayAppliesTheEventInHand(t *testing.T) {
 	if n := s.unpublishedEvents(t); n != 0 {
 		t.Errorf("%d events are unpublished after the stop, want none:\n%s", n, process.Output())
 	}
-	expect(t, write(t, relate(directory(blobfs.RootID), "viewer", user(newID()))), reader, "view", refused, projects)
+	expect(t, now(t), reader, "view", refused, projects)
 }
