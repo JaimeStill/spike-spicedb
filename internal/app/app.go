@@ -7,8 +7,10 @@ import (
 	"io"
 	"os"
 
-	"github.com/JaimeStill/spike-spicedb/internal/access"
+	access "github.com/JaimeStill/spike-spicedb/go-access"
+	"github.com/JaimeStill/spike-spicedb/go-access/spicedb"
 	"github.com/JaimeStill/spike-spicedb/internal/tree"
+	"github.com/JaimeStill/spike-spicedb/schema"
 )
 
 // Run runs the scenario, writing each check's answers to stdout and an error
@@ -32,13 +34,21 @@ func run(ctx context.Context, stdout io.Writer) (err error) {
 		return fmt.Errorf("open the tree: %w", err)
 	}
 	defer func() { err = errors.Join(err, t.Close()) }()
-	a, err := access.New(ctx, cfg.spicedbEndpoint, cfg.spicedbKey)
+	provider, err := spicedb.New(cfg.spicedbEndpoint, cfg.spicedbKey)
 	if err != nil {
 		return fmt.Errorf("open the access authority: %w", err)
 	}
-	defer func() { err = errors.Join(err, a.Close()) }()
+	defer func() { err = errors.Join(err, provider.Close()) }()
+	if err := provider.WriteSchema(ctx, schema.Text); err != nil {
+		return err
+	}
 
-	s := scenario{tree: t, access: a, out: stdout}
+	s := scenario{
+		tree:          t,
+		authority:     access.New(provider),
+		relationships: access.NewRelationships(provider),
+		out:           stdout,
+	}
 	return s.run(ctx)
 }
 

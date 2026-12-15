@@ -1,7 +1,11 @@
 // Package app is the composition root of the scenario program:
 //
 //   - Run opens the tree in PostgreSQL and the access authority in SpiceDB,
-//     runs the scenario over both, and returns the process's exit code.
+//     writes the schema, runs the scenario over both, and returns the
+//     process's exit code.
+//
+// Run alone names the SpiceDB provider; the scenario reads and writes through
+// go-access.
 //
 // The scenario writes the tree first, with its restricted directory recorded
 // in PostgreSQL, then every relationship in one atomic write, and checks at

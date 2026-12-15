@@ -3,12 +3,13 @@ package changes_test
 import (
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"testing"
 
-	v1 "github.com/authzed/authzed-go/proto/authzed/api/v1"
 	"github.com/standards-lab/blobfs"
 
+	access "github.com/JaimeStill/spike-spicedb/go-access"
 	"github.com/JaimeStill/spike-spicedb/internal/changes"
 )
 
@@ -47,29 +48,29 @@ func (t tree) Restrict(context.Context, string) error { return t.step("record th
 
 func (t tree) Unrestrict(context.Context, string) error { return t.step("remove the restriction") }
 
-type authority struct {
+type writer struct {
 	*journal
-	links []*v1.Relationship
+	writes []access.Write
 }
 
-func (a *authority) Touch(_ context.Context, rs []*v1.Relationship) (*v1.ZedToken, error) {
-	a.links = append(a.links, rs...)
-	return &v1.ZedToken{Token: "touched"}, a.step("touch access_parent")
+func (w *writer) Write(_ context.Context, write access.Write) (string, error) {
+	w.writes = append(w.writes, write)
+	if write.Updates[0].Operation == access.Delete {
+		return "deleted", w.step("delete access_parent")
+	}
+	return "touched", w.step("touch access_parent")
 }
 
-func (a *authority) Delete(_ context.Context, rs []*v1.Relationship) (*v1.ZedToken, error) {
-	a.links = append(a.links, rs...)
-	return &v1.ZedToken{Token: "deleted"}, a.step("delete access_parent")
-}
+func (*writer) Limits() access.Limits { return access.Limits{MaxUpdates: 10, MaxPreconditions: 10} }
 
-func newService(failing string) (*changes.Service, *journal, *authority) {
+func newService(failing string) (*changes.Service, *journal, *writer) {
 	j := &journal{failing: failing}
-	a := &authority{journal: j}
-	return changes.New(tree{j}, a), j, a
+	w := &writer{journal: j}
+	return changes.New(tree{j}, access.NewRelationships(w)), j, w
 }
 
 func TestRestrictRemovesTheLinkBeforeRecording(t *testing.T) {
-	s, j, a := newService("")
+	s, j, w := newService("")
 	token, err := s.Restrict(t.Context(), childID)
 	if err != nil {
 		t.Fatalf("Restrict: %v", err)
@@ -77,14 +78,14 @@ func TestRestrictRemovesTheLinkBeforeRecording(t *testing.T) {
 	if want := []string{"delete access_parent", "record the restriction"}; !slices.Equal(j.steps, want) {
 		t.Errorf("steps %q, want %q", j.steps, want)
 	}
-	if token.GetToken() != "deleted" {
-		t.Errorf("token %q, want the delete's", token.GetToken())
+	if token != "deleted" {
+		t.Errorf("token %q, want the delete's", token)
 	}
-	assertLink(t, a.links)
+	assertLink(t, w.writes, access.Delete)
 }
 
 func TestUnrestrictRemovesTheRecordBeforeLinking(t *testing.T) {
-	s, j, a := newService("")
+	s, j, w := newService("")
 	token, err := s.Unrestrict(t.Context(), childID)
 	if err != nil {
 		t.Fatalf("Unrestrict: %v", err)
@@ -92,21 +93,24 @@ func TestUnrestrictRemovesTheRecordBeforeLinking(t *testing.T) {
 	if want := []string{"remove the restriction", "touch access_parent"}; !slices.Equal(j.steps, want) {
 		t.Errorf("steps %q, want %q", j.steps, want)
 	}
-	if token.GetToken() != "touched" {
-		t.Errorf("token %q, want the touch's", token.GetToken())
+	if token != "touched" {
+		t.Errorf("token %q, want the touch's", token)
 	}
-	assertLink(t, a.links)
+	assertLink(t, w.writes, access.Touch)
 }
 
-func assertLink(t *testing.T, links []*v1.Relationship) {
+func assertLink(t *testing.T, writes []access.Write, operation access.Operation) {
 	t.Helper()
-	if len(links) != 1 {
-		t.Fatalf("%d relationships written, want 1", len(links))
-	}
-	l := links[0]
-	if l.Resource.ObjectType != "directory" || l.Resource.ObjectId != childID || l.Relation != "access_parent" ||
-		l.Subject.Object.ObjectType != "directory" || l.Subject.Object.ObjectId != parentID || l.Subject.OptionalRelation != "" {
-		t.Errorf("wrote %v, want the directory's access_parent to its parent", l)
+	want := []access.Write{{Updates: []access.Update{{
+		Operation: operation,
+		Relationship: access.Relationship{
+			Resource: access.Resource{Type: "directory", ID: childID},
+			Relation: "access_parent",
+			Subject:  access.Subject{Type: "directory", ID: parentID},
+		},
+	}}}}
+	if !reflect.DeepEqual(writes, want) {
+		t.Errorf("wrote %+v, want %+v", writes, want)
 	}
 }
 
@@ -114,7 +118,7 @@ func TestAChangeStoppedAtItsFirstStepTakesNoSecond(t *testing.T) {
 	for _, c := range []struct {
 		name    string
 		failing string
-		run     func(*changes.Service, context.Context, string) (*v1.ZedToken, error)
+		run     func(*changes.Service, context.Context, string) (string, error)
 	}{
 		{"restrict", "delete access_parent", (*changes.Service).Restrict},
 		{"unrestrict", "remove the restriction", (*changes.Service).Unrestrict},
@@ -132,7 +136,7 @@ func TestAChangeStoppedAtItsFirstStepTakesNoSecond(t *testing.T) {
 }
 
 func TestTheRootIsRefused(t *testing.T) {
-	for name, run := range map[string]func(*changes.Service, context.Context, string) (*v1.ZedToken, error){
+	for name, run := range map[string]func(*changes.Service, context.Context, string) (string, error){
 		"restrict":   (*changes.Service).Restrict,
 		"unrestrict": (*changes.Service).Unrestrict,
 	} {
@@ -161,8 +165,8 @@ func TestNewRequiresBoth(t *testing.T) {
 		new  func()
 		want string
 	}{
-		{"tree", func() { changes.New(nil, &authority{}) }, "changes: New requires a Tree"},
-		{"authority", func() { changes.New(tree{}, nil) }, "changes: New requires an Authority"},
+		{"tree", func() { changes.New(nil, access.NewRelationships(&writer{})) }, "changes: New requires a Tree"},
+		{"relationships", func() { changes.New(tree{}, nil) }, "changes: New requires a Relationships"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			defer func() {

@@ -2,9 +2,9 @@
 // relationships in SpiceDB, which share no transaction, each in the order
 // that leaves less access, never more, when it stops partway:
 //
-//   - Service restricts and unrestricts a directory, built by New.
-//   - Tree is the record of the tree the Service reads and writes, and
-//     Authority the access authority it writes.
+//   - Service restricts and unrestricts a directory, built by New over a
+//     Tree and go-access's Relationships.
+//   - Tree is the record of the tree the Service reads and writes.
 //   - ErrRoot is the refusal to restrict or unrestrict the root.
 //
 // A restrict removes the directory's access_parent in SpiceDB first, then

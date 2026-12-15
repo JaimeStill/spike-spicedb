@@ -12,7 +12,7 @@ import (
 	v1 "github.com/authzed/authzed-go/proto/authzed/api/v1"
 	"github.com/standards-lab/blobfs"
 
-	"github.com/JaimeStill/spike-spicedb/internal/access"
+	access "github.com/JaimeStill/spike-spicedb/go-access"
 	"github.com/JaimeStill/spike-spicedb/internal/changes"
 	"github.com/JaimeStill/spike-spicedb/internal/tree"
 )
@@ -84,19 +84,21 @@ func (r observedTree) Unrestrict(ctx context.Context, id string) error {
 	return r.Service.Unrestrict(ctx, id)
 }
 
-type observedAuthority struct {
-	*access.Service
+type observedWriter struct {
+	access.Writer
 	o *observer
 }
 
-func (a observedAuthority) Touch(ctx context.Context, rs []*v1.Relationship) (*v1.ZedToken, error) {
-	a.o.observe(ctx, "SpiceDB adds access_parent")
-	return a.Service.Touch(ctx, rs)
-}
-
-func (a observedAuthority) Delete(ctx context.Context, rs []*v1.Relationship) (*v1.ZedToken, error) {
-	a.o.observe(ctx, "SpiceDB removes access_parent")
-	return a.Service.Delete(ctx, rs)
+func (w observedWriter) Write(ctx context.Context, write access.Write) (string, error) {
+	w.o.t.Helper()
+	for _, u := range write.Updates {
+		verb := "adds"
+		if u.Operation == access.Delete {
+			verb = "removes"
+		}
+		w.o.observe(ctx, "SpiceDB "+verb+" "+u.Relationship.Relation)
+	}
+	return w.Writer.Write(ctx, write)
 }
 
 func TestRestrictThenUnrestrictInTheDocumentedOrder(t *testing.T) {
@@ -115,14 +117,14 @@ func TestRestrictThenUnrestrictInTheDocumentedOrder(t *testing.T) {
 	token := write(t, slices.Concat(inheriting(p, root), inheriting(d, p),
 		[]*v1.Relationship{relate(root, "viewer", reader.ref)})...)
 	o := &observer{t: t, directory: d}
-	s := changes.New(observedTree{records, o}, observedAuthority{authority, o})
+	s := changes.New(observedTree{records, o}, access.NewRelationships(observedWriter{provider, o}))
 
 	expect(t, token, reader, "view", allowed, p, d)
 	if o.recorded(ctx) || !o.linked(ctx) {
 		t.Fatalf("before: recorded %v, linked %v; want an inheriting directory", o.recorded(ctx), o.linked(ctx))
 	}
 
-	token, err = s.Restrict(ctx, below.ID)
+	restricted, err := s.Restrict(ctx, below.ID)
 	if err != nil {
 		t.Fatalf("restrict: %v", err)
 	}
@@ -136,12 +138,13 @@ func TestRestrictThenUnrestrictInTheDocumentedOrder(t *testing.T) {
 		if !slices.Equal(o.states, want) {
 			t.Errorf("states\n%v\nwant\n%v", o.states, want)
 		}
+		token := &v1.ZedToken{Token: restricted}
 		expect(t, token, reader, "view", refused, d)
 		expect(t, token, reader, "view", allowed, p)
 	})
 
 	o.states = nil
-	token, err = s.Unrestrict(ctx, below.ID)
+	unrestricted, err := s.Unrestrict(ctx, below.ID)
 	if err != nil {
 		t.Fatalf("unrestrict: %v", err)
 	}
@@ -155,6 +158,7 @@ func TestRestrictThenUnrestrictInTheDocumentedOrder(t *testing.T) {
 		if !slices.Equal(o.states, want) {
 			t.Errorf("states\n%v\nwant\n%v", o.states, want)
 		}
+		token := &v1.ZedToken{Token: unrestricted}
 		expect(t, token, reader, "view", allowed, p, d)
 	})
 }
