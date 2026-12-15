@@ -204,22 +204,31 @@ type page struct {
 	Next  string
 }
 
-func expectPage(t *testing.T, s *servedTree, caller, path string, want ...map[string]any) {
+func expectLists(t *testing.T, what string, read func() (matched bool, got string)) {
 	t.Helper()
 	deadline := time.Now().Add(failsafe)
 	poll := time.NewTicker(100 * time.Millisecond)
 	defer poll.Stop()
 	for {
-		got := webtest.Decode[page](t, s.as(t, caller, path), http.StatusOK)
-		if len(got.Items) == len(want) && got.Total == len(want) && !got.More &&
-			(len(want) == 0 || reflect.DeepEqual(got.Items, want)) {
+		matched, got := read()
+		if matched {
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("GET %s: %+v\nwant the entries %v", path, got, want)
+			t.Fatalf("%s: %s", what, got)
 		}
 		<-poll.C
 	}
+}
+
+func expectPage(t *testing.T, s *servedTree, caller, path string, want ...map[string]any) {
+	t.Helper()
+	expectLists(t, "GET "+path, func() (bool, string) {
+		got := webtest.Decode[page](t, s.as(t, caller, path), http.StatusOK)
+		matched := len(got.Items) == len(want) && got.Total == len(want) && !got.More &&
+			(len(want) == 0 || reflect.DeepEqual(got.Items, want))
+		return matched, fmt.Sprintf("%+v\nwant the entries %v", got, want)
+	})
 }
 
 func TestTheServiceOpensAndListsWhatEachCallerMay(t *testing.T) {
@@ -307,13 +316,15 @@ func TestTheServiceOpensAndListsWhatEachCallerMay(t *testing.T) {
 	}
 
 	t.Run("a cursor walks a list and no other", func(t *testing.T) {
-		path := s.paths["/"] + "/entries?size=1"
-		first := webtest.Decode[page](t, s.as(t, s.owner, path), ok)
-		second := webtest.Decode[page](t, s.as(t, s.owner, path+"&cursor="+first.Next), ok)
-		if !first.More || second.More || first.Total != 2 || second.Total != 2 ||
-			!reflect.DeepEqual(append(first.Items, second.Items...), []map[string]any{named, projects}) {
-			t.Errorf("the pages are\n%+v\n%+v\nwant %v", first, second, []map[string]any{named, projects})
-		}
+		path, want := s.paths["/"]+"/entries?size=1", []map[string]any{named, projects}
+		var first, second page
+		expectLists(t, "the walk of "+path, func() (bool, string) {
+			first = webtest.Decode[page](t, s.as(t, s.owner, path), ok)
+			second = webtest.Decode[page](t, s.as(t, s.owner, path+"&cursor="+first.Next), ok)
+			matched := first.More && !second.More && first.Total == 2 && second.Total == 2 &&
+				reflect.DeepEqual(append(first.Items, second.Items...), want)
+			return matched, fmt.Sprintf("the pages are\n%+v\n%+v\nwant %v", first, second, want)
+		})
 		_ = s.as(t, s.owner, s.paths["/projects"]+"/entries?cursor="+first.Next).Problem(t, http.StatusBadRequest)
 	})
 }
