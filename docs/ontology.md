@@ -76,12 +76,14 @@ Each operation has a permission of its own, defined from one base permission:
 ## The write order for each change
 
 The service keeps its tree in PostgreSQL and its relationships in SpiceDB, and the two share no
-transaction. [Package changes](../internal/changes/doc.go) runs the restrict and the unrestrict.
-Each commits to PostgreSQL first, with an event that names it, then writes SpiceDB [from what
-PostgreSQL records](libraries.md#derived-relationships). [The service](service.md#changes) serves
-both. A change that stops between the two leaves
-SpiceDB as it was:
+transaction. [Package changes](../internal/changes/doc.go) runs the create, the restrict, and the
+unrestrict. Each commits to PostgreSQL first, with an event that names it, then writes SpiceDB [from
+what PostgreSQL records](libraries.md#derived-relationships). [The service](service.md#changes)
+serves all three. A change that stops between the two leaves SpiceDB as it was:
 
+- **Create** commits the new item, then writes its `parent` and, for a directory, its
+  `access_parent`, in one SpiceDB write. A new directory always inherits. Stopped partway, it leaves
+  less access: no one can do anything with the new item.
 - **Restrict** commits the restriction, then writes `parent` and removes `access_parent` in one
   SpiceDB write. Stopped partway, it leaves more access: the readers above can still read the
   directory.
@@ -89,14 +91,12 @@ SpiceDB as it was:
   write. Stopped partway, it leaves less access: the readers above are still refused.
 
 A failed SpiceDB write is an error that says the change is recorded and not yet applied. The relay
-over the outbox, which runs in the service, applies it later, once SpiceDB answers, and running the
-change again finishes it sooner.
+over the outbox, which runs in the service, applies it later, once SpiceDB answers. Running a
+restrict or an unrestrict again finishes it sooner; a create can't be run again, because its name is
+taken.
 
-The create and the move aren't built. `service` will build them on the same path:
-
-- **Create** will write `parent` and, for an inheriting directory, `access_parent`, in one SpiceDB
-  write.
-- **Move** will replace both links in one SpiceDB write.
+The move isn't built. `service` will build it on the same path: it will replace both links in one
+SpiceDB write.
 
 Grants and groups live in SpiceDB alone, so these changes write nothing to PostgreSQL:
 
@@ -105,6 +105,11 @@ Grants and groups live in SpiceDB alone, so these changes write nothing to Postg
 
 The integration suite checks the state these changes leave, finished or stopped partway:
 
+- **Observed:** `TestTheServiceCreatesDirectoriesAndFiles` creates both kinds through the service, in
+  the root, an inheriting directory, a restricted one, and a directory inside that. SpiceDB then
+  holds the new item's links to its parent and nothing else, so no grant. The viewers, editors, and
+  owners of the root and of the restricted directory may do with the item what they may do with the
+  directory it is in.
 - **Observed:** `TestRestrictAndUnrestrictCommitBeforeSpiceDBIsWritten` runs a restrict, then an
   unrestrict, through package changes, and reads both stores before each SpiceDB write. PostgreSQL
   already holds the change, and SpiceDB doesn't. A check at the returned token reflects it.
@@ -169,9 +174,15 @@ the item checked, or the groups nested between a grant and its member.
 
 - **Observed:** past the boundary, a check fails with `FailedPrecondition` and the reason
   `ERROR_REASON_MAXIMUM_DEPTH_EXCEEDED`. It is an error, not a refusal.
-- The caps are 32 levels and 10 nested groups, 42 together, 4 below the boundary. The later task
-  `service` enforces them, and refuses an 11th nested group and a group inside itself.
-  **Observed:** at the caps, every operation answers correctly (`TestEveryOperationAtTheCaps`).
+- The caps are 32 levels and 10 nested groups, 42 together, 4 below the boundary. **Observed:** at
+  the caps, every operation answers correctly (`TestEveryOperationAtTheCaps`).
+- Package changes enforces the cap on levels when a directory is created: a directory at level 32
+  holds files and no directory. [A setting](service.md#creating) lowers it. The move, once built,
+  will enforce it too. **Observed:** a chain created through the service stops at level 32, and at
+  the limit a lower setting gives (`TestTheServiceRefusesA33rdLevel`,
+  `TestTheServiceTakesALowerLevelLimit`).
+- Nothing enforces the cap on groups yet. The later task `sharing` will refuse an 11th nested group
+  and a group inside itself.
 - **Documented:** `zed validate`, which the check runs, stops a check at 25 steps
   ([assertions.go][zed-depth]), so depth is tested only in the integration suite. zed 1.2.1 embeds
   a SpiceDB from just after v1.56.0 ([go.mod][zed-mod]), while the stack runs v1.58.0.

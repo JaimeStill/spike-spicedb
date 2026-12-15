@@ -25,7 +25,10 @@ import (
 // of any other type means that nothing was recorded.
 const NotAppliedType = "https://github.com/JaimeStill/spike-spicedb/blob/main/docs/service.md#recorded-not-yet-applied"
 
-const termParam = "q"
+const (
+	termParam       = "q"
+	maxCommandBytes = 16 << 10
+)
 
 var pageLimits = web.Limits{DefaultSize: lists.DefaultPageSize, MaxSize: lists.MaxPageSize, Cursor: true}
 
@@ -39,6 +42,10 @@ type handler struct {
 //   - GET /directories/{id} opens a directory, and GET /files/{id} a file.
 //     The ETag is the record's version, as If-Match takes it.
 //   - GET /directories/{id}/entries is one page of a directory.
+//   - POST /directories/{id}/directories creates a directory in the directory,
+//     and POST /directories/{id}/files a file. Each takes a JSON object, a
+//     [CreateDirectory] or a [CreateFile], and answers 201 with the new item's
+//     record, its ETag, and its Location.
 //   - POST /directories/{id}/restrict restricts a directory, and POST
 //     /directories/{id}/unrestrict lets it inherit again. Each takes no body
 //     and answers 204.
@@ -63,6 +70,8 @@ func Routes(service *Service, logger *slog.Logger) []*web.Group {
 	directories, files, shared, search := group("/directories"), group("/files"), group("/shared"), group("/search")
 	directories.HandleErr("GET", "/{id}", h.openDirectory)
 	directories.HandleErr("GET", "/{id}/entries", h.directoryPage)
+	directories.HandleErr("POST", "/{id}/directories", h.createDirectory)
+	directories.HandleErr("POST", "/{id}/files", h.createFile)
 	directories.HandleErr("POST", "/{id}/restrict", h.change(service.Restrict))
 	directories.HandleErr("POST", "/{id}/unrestrict", h.change(service.Unrestrict))
 	files.HandleErr("GET", "/{id}", h.openFile)
@@ -80,7 +89,7 @@ func (h *handler) openDirectory(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	return writeRecord(w, d.Version, d)
+	return writeRecord(w, http.StatusOK, d.Version, d)
 }
 
 func (h *handler) openFile(w http.ResponseWriter, r *http.Request) error {
@@ -92,12 +101,51 @@ func (h *handler) openFile(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	return writeRecord(w, f.Version, f)
+	return writeRecord(w, http.StatusOK, f.Version, f)
 }
 
-func writeRecord(w http.ResponseWriter, version int64, record any) error {
+func (h *handler) createDirectory(w http.ResponseWriter, r *http.Request) error {
+	parentID, command, err := parseCreate[CreateDirectory](w, r)
+	if err != nil {
+		return err
+	}
+	d, err := h.service.CreateDirectory(r.Context(), identity.Caller(r.Context()), parentID, command)
+	if err != nil {
+		return err
+	}
+	w.Header().Set("Location", locate(r, "/directories/", d.ID))
+	return writeRecord(w, http.StatusCreated, d.Version, d)
+}
+
+func (h *handler) createFile(w http.ResponseWriter, r *http.Request) error {
+	parentID, command, err := parseCreate[CreateFile](w, r)
+	if err != nil {
+		return err
+	}
+	f, err := h.service.CreateFile(r.Context(), identity.Caller(r.Context()), parentID, command)
+	if err != nil {
+		return err
+	}
+	w.Header().Set("Location", locate(r, "/files/", f.ID))
+	return writeRecord(w, http.StatusCreated, f.Version, f)
+}
+
+func parseCreate[T any](w http.ResponseWriter, r *http.Request) (parentID string, command T, err error) {
+	if parentID, err = web.PathUUID(r, "id"); err != nil {
+		return "", command, err
+	}
+	command, err = web.DecodeJSON[T](w, r, maxCommandBytes)
+	return parentID, command, err
+}
+
+func locate(r *http.Request, collection, id string) string {
+	mount, _, _ := strings.Cut(r.URL.Path, "/directories/")
+	return mount + collection + id
+}
+
+func writeRecord(w http.ResponseWriter, status int, version int64, record any) error {
 	w.Header().Set("ETag", fmt.Sprintf(`"%d"`, version))
-	return web.WriteJSON(w, http.StatusOK, record)
+	return web.WriteJSON(w, status, record)
 }
 
 func (h *handler) directoryPage(w http.ResponseWriter, r *http.Request) error {
@@ -236,6 +284,9 @@ func problem(err error) (web.Problem, bool) {
 			Extras: map[string]any{"id": e.ID},
 		}, true
 	}
+	if e, ok := errors.AsType[*InvalidError](err); ok {
+		return web.Problem{Status: http.StatusBadRequest, Detail: "the " + e.Field + " " + e.Reason}, true
+	}
 	switch {
 	case errors.Is(err, changes.ErrUncertain):
 		return web.Problem{Status: http.StatusInternalServerError, Detail: "the change may be recorded; making it again is safe"}, true
@@ -243,6 +294,10 @@ func problem(err error) (web.Problem, bool) {
 		return web.Problem{Status: http.StatusBadRequest, Detail: "the root directory can't be restricted or unrestricted"}, true
 	case errors.Is(err, tree.ErrStale):
 		return web.Problem{Status: http.StatusConflict, Detail: "the directory changed while the request was being checked"}, true
+	case errors.Is(err, changes.ErrTooDeep):
+		return web.Problem{Status: http.StatusConflict, Detail: "the directory would be below the level limit"}, true
+	case errors.Is(err, blobfs.ErrNameTaken), errors.Is(err, blobfs.ErrDeleting):
+		return web.Problem{Status: http.StatusConflict, Detail: "the name is taken in that directory"}, true
 	case errors.Is(err, ErrNotFound), errors.Is(err, blobfs.ErrNotFound):
 		return web.Problem{Status: http.StatusNotFound}, true
 	case errors.Is(err, ErrForbidden):

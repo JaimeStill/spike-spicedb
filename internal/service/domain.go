@@ -57,7 +57,7 @@ func (n *Nodes) newApplier(s *graph.Scope) (*accesspg.Applier, error) {
 
 func (n *Nodes) newChanges(s *graph.Scope) (*changes.Service, error) {
 	records := s.Use(n.Tree)
-	return changes.New(records.DB(), records, s.Use(n.Recorder), s.Use(n.Applier)), nil
+	return changes.New(records.DB(), records, s.Use(n.Recorder), s.Use(n.Applier), changes.Options{LevelLimit: s.Use(n.Config).LevelLimit}), nil
 }
 
 func (n *Nodes) newLists(s *graph.Scope) (*lists.Service, error) {

@@ -26,7 +26,13 @@ const (
 
 	readVersion = int64(3)
 
+	fileID = "01a275db-9d15-7737-aab5-8b148338e9ff"
+
+	lockTree          = "lock the tree"
 	holdDirectory     = "hold the directory"
+	readLevel         = "read the level"
+	createDirectory   = "create the directory"
+	createFile        = "create the file"
 	recordRestriction = "record the restriction"
 	removeRestriction = "remove the restriction"
 	recordEvent       = "record the event"
@@ -85,6 +91,7 @@ func (j *journal) steps() []string {
 type records struct {
 	*journal
 	restricted bool
+	level      int
 	err        error
 }
 
@@ -100,6 +107,42 @@ func (r *records) Placement(_ context.Context, _ sqlate.Session, id string) (tre
 		return tree.Placement{ID: childID, ParentID: &parent, Restricted: r.restricted}, nil
 	}
 	return tree.Placement{}, blobfs.ErrNotFound
+}
+
+func (r *records) FilePlacement(_ context.Context, _ sqlate.Session, id string) (tree.Placement, error) {
+	if r.err != nil {
+		return tree.Placement{}, r.err
+	}
+	if id != fileID {
+		return tree.Placement{}, blobfs.ErrNotFound
+	}
+	parent := parentID
+	return tree.Placement{ID: fileID, ParentID: &parent}, nil
+}
+
+func (r *records) LockTree(ctx context.Context, tx *sqlate.Tx) error {
+	return r.step(ctx, tx, lockTree)
+}
+
+func (r *records) Level(ctx context.Context, session sqlate.Session, _ string) (int, error) {
+	r.inTransaction(session, readLevel)
+	return r.level, r.step(ctx, session, readLevel)
+}
+
+func (r *records) CreateDirectory(ctx context.Context, session sqlate.Session, parentID, name string) (blobfs.Directory, error) {
+	r.inTransaction(session, createDirectory)
+	if err := r.step(ctx, session, createDirectory); err != nil {
+		return blobfs.Directory{}, err
+	}
+	return blobfs.Directory{ID: childID, ParentID: &parentID, Name: name}, nil
+}
+
+func (r *records) CreateFile(ctx context.Context, session sqlate.Session, directoryID, name, contentType string) (blobfs.File, error) {
+	r.inTransaction(session, createFile)
+	if err := r.step(ctx, session, createFile); err != nil {
+		return blobfs.File{}, err
+	}
+	return blobfs.File{ID: fileID, DirectoryID: directoryID, Name: name, ContentType: contentType}, nil
 }
 
 func (r *records) Hold(ctx context.Context, session sqlate.Session, _ string, version int64) error {
@@ -156,7 +199,7 @@ func newFixture(t *testing.T) *fixture {
 	pool, log := sqltest.Open(t)
 	j := &journal{t: t, db: sqlate.Wrap(pool, sqltest.Dialect{}), log: log}
 	f := &fixture{journal: j, sink: &sink{journal: j}, applier: &applier{journal: j, token: "written"}}
-	f.service = changes.New(j.db, &records{journal: j}, newRecorder(f.sink), f.applier)
+	f.service = changes.New(j.db, &records{journal: j}, newRecorder(f.sink), f.applier, changes.Options{})
 	return f
 }
 
@@ -347,13 +390,35 @@ func TestStateRequiresTheLinksOfTheRecord(t *testing.T) {
 	}
 }
 
+func TestStateRequiresAFilesParentAlone(t *testing.T) {
+	state := changes.State(&records{})
+	got, err := state(t.Context(), nil, access.Resource{Type: "file", ID: fileID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []access.Update{{Operation: access.Touch, Relationship: access.Relationship{
+		Resource: access.Resource{Type: "file", ID: fileID},
+		Relation: "parent",
+		Subject:  access.Subject{Type: "directory", ID: parentID},
+	}}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("updates %+v, want %+v", got, want)
+	}
+	if got, err := state(t.Context(), nil, access.Resource{Type: "file", ID: childID}); err != nil || got != nil {
+		t.Errorf("a missing file: %+v, %v, want nothing", got, err)
+	}
+}
+
 func TestStateFails(t *testing.T) {
 	unreachable := errors.New("the database is unreachable")
 	if _, err := changes.State(&records{err: unreachable})(t.Context(), nil, child); !errors.Is(err, unreachable) {
 		t.Errorf("error %v, want %v", err, unreachable)
 	}
-	if updates, err := changes.State(&records{})(t.Context(), nil, access.Resource{Type: "file", ID: childID}); err == nil {
-		t.Errorf("a file's state is %+v, want an error", updates)
+	if _, err := changes.State(&records{err: unreachable})(t.Context(), nil, access.Resource{Type: "file", ID: fileID}); !errors.Is(err, unreachable) {
+		t.Errorf("a file: error %v, want %v", err, unreachable)
+	}
+	if updates, err := changes.State(&records{})(t.Context(), nil, access.Resource{Type: "group", ID: childID}); err == nil {
+		t.Errorf("a group's state is %+v, want an error", updates)
 	}
 }
 
@@ -365,10 +430,10 @@ func TestConstructorsRequireEachDependency(t *testing.T) {
 		new  func()
 		want string
 	}{
-		{"database", func() { changes.New(nil, r, recorder, f.applier) }, "changes: New requires a Beginner"},
-		{"tree", func() { changes.New(f.db, nil, recorder, f.applier) }, "changes: New requires a Tree"},
-		{"recorder", func() { changes.New(f.db, r, nil, f.applier) }, "changes: New requires a Recorder"},
-		{"applier", func() { changes.New(f.db, r, recorder, nil) }, "changes: New requires an Applier"},
+		{"database", func() { changes.New(nil, r, recorder, f.applier, changes.Options{}) }, "changes: New requires a Beginner"},
+		{"tree", func() { changes.New(f.db, nil, recorder, f.applier, changes.Options{}) }, "changes: New requires a Tree"},
+		{"recorder", func() { changes.New(f.db, r, nil, f.applier, changes.Options{}) }, "changes: New requires a Recorder"},
+		{"applier", func() { changes.New(f.db, r, recorder, nil, changes.Options{}) }, "changes: New requires an Applier"},
 		{"state's tree", func() { changes.State(nil) }, "changes: State requires a Tree"},
 	} {
 		t.Run(c.name, func(t *testing.T) {

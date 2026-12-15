@@ -109,7 +109,7 @@ func withoutTheGuard(a *service.App) {
 	n := a.Nodes()
 	a.Graph().Replace(n.Changes, func(s *graph.Scope) (*changes.Service, error) {
 		records := s.Use(n.Tree)
-		return changes.New(records.DB(), unguarded{records}, s.Use(n.Recorder), s.Use(n.Applier)), nil
+		return changes.New(records.DB(), unguarded{records}, s.Use(n.Recorder), s.Use(n.Applier), changes.Options{}), nil
 	})
 }
 
@@ -177,7 +177,7 @@ func TestAnEditWaitsForAChangeToCommit(t *testing.T) {
 				}
 				committing := newGate(t)
 				recorder := event.NewRecorder(heldSink{s.box.Sink(), committing.hold}, "integration", event.Options{Clock: longAgo})
-				unrestricted := unrestricting.start(s, changes.New(s.records.DB(), c.over(s.records), recorder, s.applier(provider)))
+				unrestricted := unrestricting.start(s, changes.New(s.records.DB(), c.over(s.records), recorder, s.applier(provider), changes.Options{}))
 				receive(t, "recorded unrestrict", committing.arrived)
 
 				edited := make(chan error, 1)

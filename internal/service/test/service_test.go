@@ -199,7 +199,7 @@ func TestEveryRouteButTheProbesNeedsACaller(t *testing.T) {
 			t.Errorf("GET %s without a caller: %d, want 401", path, w.Code)
 		}
 	}
-	for _, operation := range []string{"/restrict", "/unrestrict"} {
+	for _, operation := range []string{"/restrict", "/unrestrict", "/directories", "/files"} {
 		if w := send(t, handler, http.MethodPost, "/api/directories"+id+operation, ""); w.Code != http.StatusUnauthorized {
 			t.Errorf("POST %s without a caller: %d, want 401", operation, w.Code)
 		}

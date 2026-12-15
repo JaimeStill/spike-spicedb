@@ -7,7 +7,7 @@
 //   - LoadService reads and checks the service's whole configuration, and
 //     returns it as a Service.
 //   - Service is Settings with the server's address and timeouts, the log,
-//     and the shutdown's bound.
+//     the shutdown's bound, and the level limit.
 //   - AllowDevelopmentCallers names the variable without which the service
 //     refuses to start.
 package settings

@@ -162,7 +162,7 @@ func TestTheServiceRecordsNothingWhenItCannotCheck(t *testing.T) {
 	}
 }
 
-func (s *servedTree) changeAsSpiceDBFails(t *testing.T, spice *processtest.Forwarder, path, operation string) {
+func (s *servedTree) sendAsSpiceDBFails(t *testing.T, spice *processtest.Forwarder, path, what string, send func(requests running) *webtest.Response) web.Problem {
 	t.Helper()
 	blocking, err := s.pool.BeginTx(t.Context(), nil)
 	if err != nil {
@@ -175,8 +175,8 @@ func (s *servedTree) changeAsSpiceDBFails(t *testing.T, spice *processtest.Forwa
 
 	answered := make(chan *webtest.Response, 1)
 	requests := running{Client: webtest.NewClient(s.base)}
-	go func() { answered <- requests.post(t, s.owner, s.paths[path]+"/"+operation) }()
-	processtest.WaitFor(t, "the checked "+operation+" to wait for the directory", func() bool {
+	go func() { answered <- send(requests) }()
+	processtest.WaitFor(t, "the checked "+what+" to wait for the directory", func() bool {
 		return lockAwaited(t.Context(), t, s.pool)
 	})
 	spice.Sever()
@@ -184,7 +184,14 @@ func (s *servedTree) changeAsSpiceDBFails(t *testing.T, spice *processtest.Forwa
 		t.Fatal(err)
 	}
 
-	p := receive(t, "answer to the "+operation, answered).Problem(t, http.StatusServiceUnavailable)
+	return receive(t, "answer to the "+what, answered).Problem(t, http.StatusServiceUnavailable)
+}
+
+func (s *servedTree) changeAsSpiceDBFails(t *testing.T, spice *processtest.Forwarder, path, operation string) {
+	t.Helper()
+	p := s.sendAsSpiceDBFails(t, spice, path, operation, func(requests running) *webtest.Response {
+		return requests.post(t, s.owner, s.paths[path]+"/"+operation)
+	})
 	if p.Type != items.NotAppliedType || p.Extras["id"] != s.id(path) {
 		t.Errorf("%s %s: %+v, want %s about %s", operation, path, p, items.NotAppliedType, s.id(path))
 	}
@@ -226,15 +233,15 @@ func TestTheServicesRelayAppliesAChangeSpiceDBMissed(t *testing.T) {
 	}
 }
 
-func launchService(t *testing.T, stores settings.Settings) (*processtest.Process, running) {
+func launchService(t *testing.T, stores settings.Settings, variables ...string) (*processtest.Process, running) {
 	t.Helper()
 	port := processtest.FreePort(t)
-	p := processtest.Launch(t,
+	p := processtest.Launch(t, append(slices.Clone(variables),
 		"SPIKE_DATABASE_NAME="+stores.Database.Name,
 		"SPICEDB_ENDPOINT="+stores.SpiceDBEndpoint,
 		"SPIKE_SERVER_HOST=127.0.0.1",
 		fmt.Sprintf("SPIKE_SERVER_PORT=%d", port),
-		settings.AllowDevelopmentCallers+"=true")
+		settings.AllowDevelopmentCallers+"=true")...)
 	base := fmt.Sprintf("http://127.0.0.1:%d", port)
 	p.Await(t, "the service to answer its liveness probe", func() bool { return webtest.Live(base) })
 	client := webtest.NewClient(base)

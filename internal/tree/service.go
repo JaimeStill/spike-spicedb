@@ -97,6 +97,30 @@ func (s *Service) EnsureFile(ctx context.Context, id, directoryID, name string) 
 	return file, err
 }
 
+// CreateDirectory creates the directory named name in the directory with
+// parentID, through session, and returns it. It inherits access. A name that
+// blobfs refuses is blobfs.ErrInvalidName, and one that another directory
+// there holds is blobfs.ErrNameTaken, or blobfs.ErrDeleting while that
+// directory is being deleted. A missing parent is blobfs.ErrNotFound, and one
+// being deleted blobfs.ErrDeleting.
+func (s *Service) CreateDirectory(ctx context.Context, session sqlate.Session, parentID, name string) (blobfs.Directory, error) {
+	return s.blobs.Directories.Create(ctx, session, parentID, name, data.CreateOptions{})
+}
+
+// CreateFile creates the file named name, of the media type contentType, in
+// the directory with directoryID, through session, and returns it. The file
+// is available at once, with no contents, so session must be a transaction:
+// outside one, a failure can leave it pending. Its errors are
+// [Service.CreateDirectory]'s, with the name compared among files.
+func (s *Service) CreateFile(ctx context.Context, session sqlate.Session, directoryID, name, contentType string) (blobfs.File, error) {
+	spec := data.FileSpec{DirectoryID: directoryID, Name: name, ContentType: contentType}
+	pending, err := s.blobs.Files.Create(ctx, session, discardStore{}, spec, data.CreateOptions{})
+	if err != nil {
+		return blobfs.File{}, err
+	}
+	return s.blobs.Files.Complete(ctx, session, pending.ID, pending.Version, blobfs.Object{ContentType: contentType, ETag: pending.Key})
+}
+
 // Placement returns the placement of the directory with directoryID, read
 // through session. A missing directory is blobfs.ErrNotFound.
 func (s *Service) Placement(ctx context.Context, session sqlate.Session, directoryID string) (Placement, error) {
@@ -108,6 +132,39 @@ func (s *Service) Placement(ctx context.Context, session sqlate.Session, directo
 		return Placement{}, fmt.Errorf("tree: placement of %s: %w", directoryID, err)
 	}
 	return p, nil
+}
+
+// FilePlacement returns the placement of the file with fileID, read through
+// session. A missing file is blobfs.ErrNotFound.
+func (s *Service) FilePlacement(ctx context.Context, session sqlate.Session, fileID string) (Placement, error) {
+	f, err := s.blobs.Files.Find(ctx, session, fileID)
+	if err != nil {
+		return Placement{}, fmt.Errorf("tree: placement of file %s: %w", fileID, err)
+	}
+	return Placement{ID: f.ID, ParentID: &f.DirectoryID}, nil
+}
+
+// LockTree takes blobfs's tree lock until tx ends, so no directory is moved
+// or marked for deletion meanwhile, and no other holder of the lock runs.
+// blobfs's own moves take it before they change a row, so a transaction that
+// also calls Hold takes this lock first.
+func (s *Service) LockTree(ctx context.Context, tx *sqlate.Tx) error {
+	return s.blobs.Directories.LockTree(ctx, tx)
+}
+
+// Level returns how many directories below the root the directory with
+// directoryID is, read through session: 0 for the root. It stays true only
+// while the session's transaction holds the tree lock. A missing directory is
+// blobfs.ErrNotFound.
+func (s *Service) Level(ctx context.Context, session sqlate.Session, directoryID string) (int, error) {
+	level, err := s.store.level(ctx, session, directoryID)
+	if err == nil && level < 0 {
+		err = blobfs.ErrNotFound
+	}
+	if err != nil {
+		return 0, fmt.Errorf("tree: level of %s: %w", directoryID, err)
+	}
+	return int(level), nil
 }
 
 // Hold keeps the directory with directoryID from being moved, renamed, or

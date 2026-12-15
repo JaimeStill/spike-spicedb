@@ -11,8 +11,15 @@ import (
 // makes the change.
 type Recorder = event.Recorder[*sqlate.Tx]
 
-var changed = event.Define[accesspg.Change]("spike.directory.changed")
+var (
+	directoryChanged = event.Define[accesspg.Change]("spike.directory.changed")
+	fileChanged      = event.Define[accesspg.Change]("spike.file.changed")
+)
 
 func raiseChanged(q *event.Queue, change accesspg.Change) {
+	changed := directoryChanged
+	if change.Item.Type == file {
+		changed = fileChanged
+	}
 	changed.Raise(q, change.Item.ID, change, event.RaiseOptions{})
 }

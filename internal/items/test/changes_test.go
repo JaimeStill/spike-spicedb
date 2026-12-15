@@ -28,11 +28,13 @@ type store struct {
 	commitErr error
 	applyErr  error
 	gone      bool
+	level     int
+	createErr error
 	done      []string
 }
 
 func (s *store) changes(db *sqlate.DB) *changes.Service {
-	return changes.New(db, s, event.NewRecorder(s, "test", event.Options{}), s)
+	return changes.New(db, s, event.NewRecorder(s, "test", event.Options{}), s, changes.Options{})
 }
 
 func (s *store) step(name, id string) {
@@ -50,6 +52,31 @@ func (s *store) Placement(_ context.Context, _ sqlate.Session, id string) (tree.
 	}
 	parent := parentID
 	return tree.Placement{ID: id, ParentID: &parent}, nil
+}
+
+func (s *store) FilePlacement(_ context.Context, _ sqlate.Session, id string) (tree.Placement, error) {
+	parent := directoryID
+	return tree.Placement{ID: id, ParentID: &parent}, nil
+}
+
+func (s *store) LockTree(context.Context, *sqlate.Tx) error { return nil }
+
+func (s *store) Level(context.Context, sqlate.Session, string) (int, error) { return s.level, nil }
+
+func (s *store) CreateDirectory(_ context.Context, _ sqlate.Session, parentID, name string) (blobfs.Directory, error) {
+	if s.createErr != nil {
+		return blobfs.Directory{}, s.createErr
+	}
+	s.step("create "+name+" in", parentID)
+	return blobfs.Directory{ID: childID, ParentID: &parentID, Name: name, Version: 1}, nil
+}
+
+func (s *store) CreateFile(_ context.Context, _ sqlate.Session, parentID, name, contentType string) (blobfs.File, error) {
+	if s.createErr != nil {
+		return blobfs.File{}, s.createErr
+	}
+	s.step("create "+name+" as "+contentType+" in", parentID)
+	return blobfs.File{ID: fileID, DirectoryID: parentID, Name: name, ContentType: contentType, Version: 2, Size: new(int64)}, nil
 }
 
 func (s *store) Restrict(_ context.Context, _ sqlate.Session, id string) error {

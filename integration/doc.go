@@ -70,6 +70,14 @@
 //     once, look for items that are missing, pending, or being deleted, and
 //     cut the service off from SpiceDB. They also fail each startup step and
 //     check that the service names it and never listens.
+//   - the service create tests create directories and files over HTTP, allowed
+//     and refused, in inheriting and restricted directories, and compare what
+//     each reader, editor, and owner may do with the new item. They check that
+//     the create writes no grant, refuse a taken name, and cut the service off
+//     from SpiceDB before a create's check and between its check and its
+//     SpiceDB write. They create down to the level limit, at its default and at
+//     a lower setting, create beside a move that hasn't committed, and refuse a
+//     create's event to show that no item stays without one.
 //   - the service change tests restrict and unrestrict directories over HTTP,
 //     allowed and refused, and cut the service off from SpiceDB before a
 //     change's check, when nothing is recorded, and between its check and its
@@ -78,8 +86,9 @@
 //     the event is applied before the program exits.
 //   - the guard tests rename, move, and mark a directory for deletion between
 //     a change's check and its commit, and check that the service refuses the
-//     change, and that an edit waits for a change that has compared versions to
-//     commit. Each has a counterpart without the guard or its lock.
+//     change, and a create in that directory, and that an edit waits for a
+//     change that has compared versions to commit. Each has a counterpart
+//     without the guard or its lock.
 //
 // The suite writes the schema before any test, then each test writes
 // relationships of its own, under UUIDs no other test uses, and checks at

@@ -24,14 +24,16 @@ A refusal never reveals an item to a caller who can't already see it. A caller r
 gets a `403` if it may open or manage the item, and otherwise a `404`, the same answer as for an
 item that doesn't exist. So an owner above a restricted directory gets a `403` on opening it, or
 anything in it, because it manages them; everyone else without access gets a `404`.
-[Package items](../internal/items/doc.go) applies the rule to opening an item and to a directory's
-page.
+[Package items](../internal/items/doc.go) applies the rule to every operation on an item. A create is
+an operation on the directory it creates in.
+
+One refusal does reveal an item. `blobfs` keeps names unique in a directory, so a create under a name
+that a hidden item holds is refused as taken.
 
 Planned beyond them:
 
 - An owner above a restricted directory may grant itself access, and the grant is a recorded
   change.
-- A name conflict can still reveal an item, because `blobfs` keeps names unique in a directory.
 
 ## Lists
 
@@ -46,12 +48,14 @@ and how long it takes. Planned beyond it:
 ## The API rules
 
 From SpiceDB's [best practices](https://authzed.com/docs/spicedb/best-practices). Each is to be
-enforced in code or proven by a conformance test. `service` will enforce rule 1, and
-[the conformance suite](../docs/libraries.md#the-conformance-suite) records what holds the others:
+enforced in code or proven by a conformance test.
+[The conformance suite](../docs/libraries.md#the-conformance-suite) records what holds the rules
+after the first:
 
 1. A create or a move past 32 directory levels is refused, as are an 11th nested group and a group
-   inside itself. The limits are configurable; [the ontology](../docs/ontology.md#depth) measures
-   the depth behind them.
+   inside itself. [The ontology](../docs/ontology.md#depth) measures the depth behind the limits.
+   [Package changes](../internal/changes/doc.go) refuses the create, at a level limit that a setting
+   can lower. `service` will refuse the move, and `sharing` the groups.
 2. Relationships are written with `TOUCH`, with preconditions where order matters.
 3. Callers check permissions, never relations, and each operation names its own permission.
 4. Every write returns a freshness token, and every check accepts one.

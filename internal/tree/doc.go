@@ -7,16 +7,18 @@
 //     spike's own to their latest migrations, and its DB is the session other
 //     packages' statements read the tree through and its changes begin
 //     transactions on.
-//   - Placement is where a directory is and whether it is restricted.
+//   - Placement is where a directory or a file is and whether it is
+//     restricted.
 //   - ErrStale refuses to hold a directory that changed after its version was
 //     read.
 //   - Source and Table name the spike's migration set and its history table,
 //     which sit above blobfs's set and go-messaging's.
 //
-// Placement, Hold, Restrict, and Unrestrict run on the session the caller
-// passes, so a change guards the directory and records its event in one
-// transaction. go-messaging's tables
-// hold those events; the package creates them and never writes them.
+// CreateDirectory, CreateFile, Placement, FilePlacement, LockTree, Level, Hold,
+// Restrict, and Unrestrict run on the session the caller passes, so a change
+// guards the directory and records its event in one transaction.
+// go-messaging's tables hold those events; the package creates them and never
+// writes them.
 //
 // blobfs's tables are blobfs's: the package writes them only through
 // blobfs's store, never alters them, and keys its one table,
@@ -24,5 +26,6 @@
 // there inherits access. The record holds no SpiceDB relationship; the
 // changes package derives a directory's from its Placement.
 //
-// A file's contents are discarded, since no check reads them.
+// EnsureFile discards a file's contents, since no check reads them, and
+// CreateFile takes none.
 package tree

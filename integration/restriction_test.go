@@ -123,7 +123,7 @@ func (s *subject) applierWith(writer access.Writer, opts accesspg.Options) appli
 }
 
 func (s *subject) service(applier changes.Applier) *changes.Service {
-	return changes.New(s.records.DB(), s.records, s.recorder, applier)
+	return changes.New(s.records.DB(), s.records, s.recorder, applier, changes.Options{})
 }
 
 func (s *subject) links() links {

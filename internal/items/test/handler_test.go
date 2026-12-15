@@ -85,6 +85,11 @@ func serve(t *testing.T, e *engine, target string, responses ...sqltest.Response
 
 func send(t *testing.T, e *engine, st *store, method, target string, responses ...sqltest.Response) (*httptest.ResponseRecorder, *sqltest.Recorder) {
 	t.Helper()
+	return sendRequest(t, e, st, httptest.NewRequestWithContext(t.Context(), method, target, nil), responses...)
+}
+
+func sendRequest(t *testing.T, e *engine, st *store, r *http.Request, responses ...sqltest.Response) (*httptest.ResponseRecorder, *sqltest.Recorder) {
+	t.Helper()
 	pool, recorder := sqltest.Open(t, responses...)
 	recorder.FailCommit = st.commitErr
 	db := sqlate.Wrap(pool, sqltest.Dialect{})
@@ -105,7 +110,6 @@ func send(t *testing.T, e *engine, st *store, method, target string, responses .
 	}
 	router := web.NewRouter()
 	router.Mount(web.NewModule(api))
-	r := httptest.NewRequestWithContext(t.Context(), method, target, nil)
 	r.Header.Set(identity.Header, callerID)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, r)
@@ -150,8 +154,13 @@ var (
 
 func expectJSON(t *testing.T, w *httptest.ResponseRecorder, want string) {
 	t.Helper()
-	if w.Code != http.StatusOK {
-		t.Fatalf("status %d, want 200: %s", w.Code, w.Body)
+	expectStatusJSON(t, w, http.StatusOK, want)
+}
+
+func expectStatusJSON(t *testing.T, w *httptest.ResponseRecorder, status int, want string) {
+	t.Helper()
+	if w.Code != status {
+		t.Fatalf("status %d, want %d: %s", w.Code, status, w.Body)
 	}
 	var got, expected any
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {

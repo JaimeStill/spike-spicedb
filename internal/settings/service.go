@@ -13,6 +13,8 @@ import (
 	"github.com/standards-lab/go-core/logging"
 	"github.com/standards-lab/go-database"
 	"github.com/standards-lab/go-web-sdk"
+
+	"github.com/JaimeStill/spike-spicedb/internal/changes"
 )
 
 // AllowDevelopmentCallers is the variable that must be true for the service
@@ -20,6 +22,7 @@ import (
 const AllowDevelopmentCallers = "SPIKE_ALLOW_DEVELOPMENT_CALLERS"
 
 const (
+	levelLimit      = "SPIKE_LEVEL_LIMIT"
 	loopback        = "127.0.0.1"
 	shutdownTimeout = 20 * time.Second
 )
@@ -31,13 +34,18 @@ type Service struct {
 	Lifecycle lifecycle.Config
 	Log       logging.Config
 	Server    web.Config
+
+	// LevelLimit is the deepest level a directory may be created at, from 1 to
+	// changes.MaxLevelLimit.
+	LevelLimit int
 }
 
 // LoadService reads the service's configuration: what [Load] requires, with
 // task naming the mise task that sets it, and go-database's default pool. It
 // also reads the overrides of go-web-sdk's SPIKE_SERVER variables, go-core's
-// SPIKE_LOG variables, and SPIKE_SHUTDOWN_TIMEOUT, which is 20 seconds when
-// unset. These are optional.
+// SPIKE_LOG variables, SPIKE_SHUTDOWN_TIMEOUT, which is 20 seconds when unset,
+// and SPIKE_LEVEL_LIMIT, which is changes.MaxLevelLimit when unset and from 1
+// to that when set. These are optional.
 //
 // The service doesn't authenticate its callers, so LoadService refuses to let
 // it start unless [AllowDevelopmentCallers] is true and SPIKE_SERVER_HOST is a
@@ -45,13 +53,16 @@ type Service struct {
 // refusal.
 func LoadService(task string) (Service, error) {
 	stores, err := Load(task, database.Config{})
+	limit, limitErr := readLevelLimit()
 	cfg := Service{
-		Settings:  stores,
-		Lifecycle: lifecycle.Config{ShutdownTimeout: config.Duration(shutdownTimeout)},
-		Server:    web.Config{Host: loopback},
+		Settings:   stores,
+		Lifecycle:  lifecycle.Config{ShutdownTimeout: config.Duration(shutdownTimeout)},
+		Server:     web.Config{Host: loopback},
+		LevelLimit: limit,
 	}
 	err = errors.Join(
 		err,
+		limitErr,
 		developmentCallers(),
 		labelled("lifecycle", cfg.Lifecycle.Finalize(prefix)),
 		labelled("log", cfg.Log.Finalize(prefix)),
@@ -62,6 +73,18 @@ func LoadService(task string) (Service, error) {
 		return Service{}, err
 	}
 	return cfg, nil
+}
+
+func readLevelLimit() (int, error) {
+	value := os.Getenv(levelLimit)
+	if value == "" {
+		return changes.MaxLevelLimit, nil
+	}
+	limit, err := strconv.Atoi(value)
+	if err != nil || limit < 1 || limit > changes.MaxLevelLimit {
+		return 0, fmt.Errorf("%s is %q, not a whole number from 1 to %d", levelLimit, value, changes.MaxLevelLimit)
+	}
+	return limit, nil
 }
 
 func labelled(block string, err error) error {

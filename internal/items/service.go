@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/standards-lab/blobfs"
 	"github.com/standards-lab/sqlate"
 
 	access "github.com/JaimeStill/spike-spicedb/go-access"
@@ -20,6 +21,7 @@ const (
 const (
 	openPermission       = "open"
 	managePermission     = "manage"
+	createPermission     = "create"
 	restrictPermission   = "restrict"
 	unrestrictPermission = "unrestrict"
 )
@@ -114,6 +116,67 @@ func (s *Service) SharedWithMe(ctx context.Context, caller string, page lists.Pa
 // grants.
 func (s *Service) Search(ctx context.Context, caller, term string, page lists.Page) (lists.Listing, error) {
 	return s.lists.Search(ctx, caller, term, page, lists.ListOptions{})
+}
+
+// CreateDirectory creates a directory in the directory with parentID, for a
+// caller who may create in it, and returns its record. It inherits access, and
+// no one is granted any on it, the caller included.
+//
+// A command that doesn't validate is an [InvalidError], before any check. A
+// parent moved, renamed, or marked for deletion while the caller was being
+// checked is tree.ErrStale, a directory below the level limit
+// changes.ErrTooDeep, and a taken name blobfs.ErrNameTaken, or
+// blobfs.ErrDeleting while the item that holds it is being deleted. None of
+// them records anything. A [NotAppliedError] means the directory is recorded,
+// and a changes.ErrUncertain that it may be.
+func (s *Service) CreateDirectory(ctx context.Context, caller, parentID string, c CreateDirectory) (Directory, error) {
+	var created blobfs.Directory
+	err := s.createIn(ctx, caller, parentID, c, func(parent Directory) (id string, err error) {
+		created, _, err = s.changes.CreateDirectory(ctx, parent.ID, parent.Version, c.Name)
+		return created.ID, err
+	})
+	if err != nil {
+		return Directory{}, fmt.Errorf("items: create directory in %s: %w", parentID, err)
+	}
+	return Directory{ID: created.ID, ParentID: created.ParentID, Name: created.Name, Version: created.Version}, nil
+}
+
+// CreateFile creates a file with no contents in the directory with parentID,
+// for a caller who may create in it, and returns its record. Its access and
+// its errors are [Service.CreateDirectory]'s, except that a file adds no
+// level, so it is never changes.ErrTooDeep.
+func (s *Service) CreateFile(ctx context.Context, caller, parentID string, c CreateFile) (File, error) {
+	var created blobfs.File
+	err := s.createIn(ctx, caller, parentID, c, func(parent Directory) (id string, err error) {
+		created, _, err = s.changes.CreateFile(ctx, parent.ID, parent.Version, c.Name, c.Type)
+		return created.ID, err
+	})
+	if err != nil {
+		return File{}, fmt.Errorf("items: create file in %s: %w", parentID, err)
+	}
+	return File{ID: created.ID, ParentID: created.DirectoryID, Name: created.Name, Version: created.Version, Type: created.ContentType, Size: *created.Size}, nil
+}
+
+type command interface {
+	Validate() error
+}
+
+func (s *Service) createIn(ctx context.Context, caller, parentID string, c command, run func(parent Directory) (id string, err error)) error {
+	if err := c.Validate(); err != nil {
+		return err
+	}
+	parent, err := s.store.openDirectory(ctx, s.db, parentID)
+	if err != nil {
+		return err
+	}
+	if err := s.authorize(ctx, caller, createPermission, access.Resource{Type: directoryType, ID: parent.ID}); err != nil {
+		return err
+	}
+	id, err := run(parent)
+	if errors.Is(err, changes.ErrNotApplied) {
+		return &NotAppliedError{ID: id, Err: err}
+	}
+	return err
 }
 
 // Restrict restricts the directory with id, so it uses its own grants alone,

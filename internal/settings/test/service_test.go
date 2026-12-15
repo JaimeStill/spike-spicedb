@@ -15,6 +15,7 @@ func setService(t *testing.T, variables map[string]string) {
 	set(t, complete)
 	for _, name := range []string{
 		"SPIKE_SERVER_HOST", "SPIKE_SERVER_PORT", "SPIKE_LOG_LEVEL", "SPIKE_LOG_FORMAT", "SPIKE_SHUTDOWN_TIMEOUT",
+		"SPIKE_LEVEL_LIMIT",
 	} {
 		t.Setenv(name, variables[name])
 	}
@@ -28,6 +29,7 @@ func setService(t *testing.T, variables map[string]string) {
 func TestLoadServiceReadsEverySetting(t *testing.T) {
 	setService(t, map[string]string{
 		"SPIKE_SERVER_HOST": "::1", "SPIKE_SERVER_PORT": "0", "SPIKE_LOG_LEVEL": "debug", "SPIKE_SHUTDOWN_TIMEOUT": "7s",
+		"SPIKE_LEVEL_LIMIT": "5",
 	})
 	got, err := settings.LoadService("task")
 	if err != nil {
@@ -42,6 +44,9 @@ func TestLoadServiceReadsEverySetting(t *testing.T) {
 	if got.Log.Level != logging.LevelDebug || got.Lifecycle.ShutdownTimeout.Duration() != 7*time.Second {
 		t.Errorf("level %s and shutdown %s, want debug and 7s", got.Log.Level, got.Lifecycle.ShutdownTimeout.Duration())
 	}
+	if got.LevelLimit != 5 {
+		t.Errorf("the level limit is %d, want 5", got.LevelLimit)
+	}
 }
 
 func TestLoadServiceDefaults(t *testing.T) {
@@ -55,6 +60,22 @@ func TestLoadServiceDefaults(t *testing.T) {
 	}
 	if got.Lifecycle.ShutdownTimeout.Duration() != 20*time.Second {
 		t.Errorf("the shutdown has %v, want 20s", got.Lifecycle.ShutdownTimeout)
+	}
+	if got.LevelLimit != 32 {
+		t.Errorf("the level limit is %d, want 32", got.LevelLimit)
+	}
+}
+
+func TestLoadServiceTakesALevelLimitFrom1To32(t *testing.T) {
+	for value, accepted := range map[string]bool{"1": true, "32": true, "0": false, "33": false, "-1": false, "8.5": false, "deep": false} {
+		t.Run(value, func(t *testing.T) {
+			setService(t, map[string]string{"SPIKE_LEVEL_LIMIT": value})
+			_, err := settings.LoadService("task")
+			refused := err != nil && strings.Contains(err.Error(), `SPIKE_LEVEL_LIMIT is "`+value+`", not a whole number from 1 to 32`)
+			if accepted && err != nil || !accepted && !refused {
+				t.Errorf("LoadService: %v, want the limit accepted: %v", err, accepted)
+			}
+		})
 	}
 }
 
@@ -83,14 +104,16 @@ func TestLoadServiceRequiresThatDevelopmentCallersAreAllowed(t *testing.T) {
 func TestLoadServiceJoinsEveryRefusal(t *testing.T) {
 	setService(t, map[string]string{
 		settings.AllowDevelopmentCallers: "", "SPIKE_SERVER_HOST": "0.0.0.0", "SPIKE_LOG_LEVEL": "loud", "SPIKE_SHUTDOWN_TIMEOUT": "-1s",
+		"SPIKE_LEVEL_LIMIT": "33",
 	})
 	t.Setenv("SPICEDB_KEY", "")
 	_, err := settings.LoadService("task")
 	if err == nil {
-		t.Fatal("LoadService accepted five bad settings")
+		t.Fatal("LoadService accepted six bad settings")
 	}
 	for _, want := range []string{
 		"SPICEDB_KEY is not set; run through `mise run task`", settings.AllowDevelopmentCallers, "SPIKE_SERVER_HOST", "log settings", "lifecycle settings",
+		"SPIKE_LEVEL_LIMIT",
 	} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("the error lacks %q:\n%v", want, err)
