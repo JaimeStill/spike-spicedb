@@ -10,9 +10,9 @@
 //     beside a group chain that is too deep.
 //   - the change tests restrict and unrestrict a directory, move an item in
 //     one write and show the leak of an access_parent left behind, stop
-//     restrict, unrestrict, and move after their first write, grant and
-//     revoke, and delete a file, a directory, a user, and a group; each
-//     checks who is allowed and refused before and after its writes.
+//     restrict, unrestrict, and move partway, grant and revoke, and delete a
+//     file, a directory, a user, and a group; each checks who is allowed and
+//     refused before and after its writes.
 //   - the dataset test loads one seed's dataset twice, 2,000 items with named
 //     readers of 1, 10, 100, and 1,000 grants, and checks that the second
 //     load touches what the first imported, that PostgreSQL records each
@@ -46,8 +46,15 @@
 //     children than one bulk check takes, two checks each, for an owner above
 //     them, who sees those it may not open by name alone, and for a viewer
 //     above them, from whom those are hidden.
-//   - the restriction test restricts, then unrestricts, a directory through
-//     the changes package, and observes both stores before each write.
+//   - the restriction tests restrict and unrestrict a directory through the
+//     changes package, each in a database of its own. They observe both
+//     stores before each SpiceDB write and the events in the outbox, repeat a
+//     change already made, refuse the root and a missing directory, fail the
+//     SpiceDB write, and delete the directory before the apply.
+//   - the stall tests hold an unrestrict after its commit, or inside its
+//     SpiceDB write, while a restrict of the same directory runs, and check
+//     that the directory ends closed. The same stalls, with each request
+//     writing the change it recorded, leave it open.
 //
 // The suite writes the schema before any test, then each test writes
 // relationships of its own, under UUIDs no other test uses, and checks at

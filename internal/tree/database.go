@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	blobfspg "github.com/standards-lab/blobfs/postgres"
+	messagingpg "github.com/standards-lab/go-messaging/postgres"
 	"github.com/standards-lab/sqlate"
 	"github.com/standards-lab/sqlate/migrate"
 	"github.com/standards-lab/sqlate/query"
@@ -17,7 +18,7 @@ const (
 	Source = "spike"
 
 	// Table is the history table the spike's migrations are recorded in,
-	// apart from blobfs's.
+	// apart from blobfs's and go-messaging's.
 	Table = "spike_schema_version"
 )
 
@@ -32,6 +33,7 @@ type store struct {
 	recordRestrictionStmt query.Statement
 	liftRestrictionStmt   query.Statement
 	restrictedStmt        query.Rows[string]
+	placementStmt         query.Rows[Placement]
 }
 
 func newStore(catalog *query.Catalog, dialect sqlate.Dialect) (*store, error) {
@@ -44,11 +46,22 @@ func newStore(catalog *query.Catalog, dialect sqlate.Dialect) (*store, error) {
 		recordRestrictionStmt: stmts.Statement("record_restriction"),
 		liftRestrictionStmt:   stmts.Statement("lift_restriction"),
 		restrictedStmt:        stmts.Statement("restricted_directories").Scan(query.Scalar[string]),
+		placementStmt:         stmts.Statement("directory_placement").Scan(scanPlacement),
 	}, nil
+}
+
+func scanPlacement(row query.Row) (Placement, error) {
+	var p Placement
+	err := row.Scan(&p.ID, &p.ParentID, &p.Restricted)
+	return p, err
 }
 
 func (st *store) migrate(ctx context.Context, db *sqlate.DB) error {
 	blobfsSet, err := blobfspg.Migrations()
+	if err != nil {
+		return err
+	}
+	messagingSet, err := messagingpg.Migrations()
 	if err != nil {
 		return err
 	}
@@ -57,7 +70,7 @@ func (st *store) migrate(ctx context.Context, db *sqlate.DB) error {
 		return fmt.Errorf("tree: %w", err)
 	}
 	own := migrate.Set{Name: Source, Table: Table, Migrations: files}
-	migrator, err := migrate.New(db, []migrate.Set{blobfsSet, own}, migrate.Options{})
+	migrator, err := migrate.New(db, []migrate.Set{blobfsSet, messagingSet, own}, migrate.Options{})
 	if err != nil {
 		return err
 	}
@@ -80,4 +93,8 @@ func (st *store) liftRestriction(ctx context.Context, sess sqlate.Session, direc
 
 func (st *store) restricted(ctx context.Context, sess sqlate.Session) ([]string, error) {
 	return st.restrictedStmt.All(ctx, sess, query.Args{})
+}
+
+func (st *store) placement(ctx context.Context, sess sqlate.Session, directoryID string) (Placement, error) {
+	return st.placementStmt.One(ctx, sess, query.Args{"id": directoryID})
 }

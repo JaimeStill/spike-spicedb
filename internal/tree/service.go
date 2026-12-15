@@ -3,12 +3,14 @@ package tree
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/standards-lab/blobfs"
 	"github.com/standards-lab/blobfs/data"
 	blobfspg "github.com/standards-lab/blobfs/postgres"
+	messagingpg "github.com/standards-lab/go-messaging/postgres"
 	"github.com/standards-lab/sqlate"
 	sqlatepg "github.com/standards-lab/sqlate/postgres"
 	"github.com/standards-lab/sqlate/query"
@@ -22,10 +24,10 @@ type Service struct {
 	store *store
 }
 
-// New applies blobfs's migrations and then the spike's to the PostgreSQL
-// that pool reaches, and verifies every statement against the schema. The
-// caller sizes pool, and closes it once done with the Service, or when New
-// fails. A nil pool panics.
+// New applies blobfs's migrations, then go-messaging's, then the spike's to
+// the PostgreSQL that pool reaches, and verifies every statement of the three
+// against the schema. The caller sizes pool, and closes it once done with the
+// Service, or when New fails. A nil pool panics.
 func New(ctx context.Context, pool *sql.DB) (*Service, error) {
 	dialect := sqlatepg.Dialect{}
 	catalog, err := query.NewCatalog(sqlatepg.Patterns(), data.Patterns())
@@ -48,13 +50,16 @@ func New(ctx context.Context, pool *sql.DB) (*Service, error) {
 }
 
 // DB returns the session over the tree's database, for the statements of
-// packages that read the tree.
+// packages that read the tree and for the transactions of its changes.
 func (s *Service) DB() *sqlate.DB {
 	return s.db
 }
 
 func (s *Service) migrate(ctx context.Context) error {
 	if err := s.store.migrate(ctx, s.db); err != nil {
+		return err
+	}
+	if err := messagingpg.Verify(ctx, s.db); err != nil {
 		return err
 	}
 	return query.Verify(ctx, s.db, s.blobs, s.store)
@@ -90,19 +95,37 @@ func (s *Service) EnsureFile(ctx context.Context, id, directoryID, name string) 
 	return file, err
 }
 
-// Restrict records the directory with directoryID as restricted. Recording
-// one already recorded changes nothing.
-func (s *Service) Restrict(ctx context.Context, directoryID string) error {
-	if err := s.store.recordRestriction(ctx, s.db, directoryID); err != nil {
+// Placement returns the placement of the directory with directoryID, read
+// through session. A missing directory is blobfs.ErrNotFound.
+func (s *Service) Placement(ctx context.Context, session sqlate.Session, directoryID string) (Placement, error) {
+	p, err := s.store.placement(ctx, session, directoryID)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = blobfs.ErrNotFound
+	}
+	if err != nil {
+		return Placement{}, fmt.Errorf("tree: placement of %s: %w", directoryID, err)
+	}
+	return p, nil
+}
+
+// Restrict records the directory with directoryID as restricted, through
+// session. Recording one already recorded changes nothing. A missing
+// directory is blobfs.ErrNotFound.
+func (s *Service) Restrict(ctx context.Context, session sqlate.Session, directoryID string) error {
+	err := s.store.recordRestriction(ctx, session, directoryID)
+	if errors.Is(err, sqlate.ErrForeignKeyViolation) {
+		err = blobfs.ErrNotFound
+	}
+	if err != nil {
 		return fmt.Errorf("tree: restrict %s: %w", directoryID, err)
 	}
 	return nil
 }
 
-// Unrestrict removes the directory's restriction, so it inherits. A
-// directory that isn't restricted is left as it is.
-func (s *Service) Unrestrict(ctx context.Context, directoryID string) error {
-	if err := s.store.liftRestriction(ctx, s.db, directoryID); err != nil {
+// Unrestrict removes the directory's restriction through session, so it
+// inherits. A directory that isn't restricted is left as it is.
+func (s *Service) Unrestrict(ctx context.Context, session sqlate.Session, directoryID string) error {
+	if err := s.store.liftRestriction(ctx, session, directoryID); err != nil {
 		return fmt.Errorf("tree: unrestrict %s: %w", directoryID, err)
 	}
 	return nil

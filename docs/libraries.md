@@ -5,8 +5,9 @@ This page records the design of the three libraries the service reaches SpiceDB 
 provider; and `go-access/postgres`, the reliable writes.
 
 `go-access`, its conformance suite, and the SpiceDB provider are built, and the spike's code runs on
-them. `go-access/postgres` applies one change, and no program uses it yet: the task
-`reliable-writes`, which comes before `service`, builds the rest. The package documentation of
+them. `go-access/postgres` applies one change, and the spike's restrict and unrestrict run on it. No
+program runs those yet, and the task `reliable-writes`, which comes before `service`, builds the
+rest. The package documentation of
 [go-access](../go-access/doc.go), [accesstest](../go-access/accesstest/doc.go),
 [spicedb](../go-access/spicedb/doc.go), and [postgres](../go-access/postgres/doc.go) lists what each
 exports.
@@ -75,42 +76,47 @@ Each section states its decisions and the alternatives they reject, and marks it
 
 ## Derived relationships
 
-This section is the design `reliable-writes` starts from. Neither the outbox nor the relay is built.
+The restrict and the unrestrict are built this way, in
+[package changes](../internal/changes/doc.go). The relay isn't built.
 
 - `parent` and `access_parent` derive from the tree. The transaction that changes the tree also
-  inserts their updates into go-messaging's outbox. The request that made the change applies the
-  updates to SpiceDB right after the commit. One relay also applies every outbox row, in sequence
-  order, in case a request stopped before it applied its own.
-- There is one relay, because two relays taking rows with `SKIP LOCKED` could apply one item's
-  updates out of order.
-- The updates converge when the last one applied to an item is its latest, because applying one
-  again changes nothing: `TOUCH` writes a relationship whether or not it exists, and **Observed:**
-  deleting a relationship that is already gone succeeds ([A missed write can leave a directory
-  open](spicedb-setup.md#a-missed-write-can-leave-a-directory-open)). This is the design that
-  evidence item 3 tests ([the evidence](../context/README.md#the-evidence)).
-- **Open:** the design has four gaps, which `reliable-writes` settles. Each was found by reading the
-  code, this repository's or go-messaging's, and none is tested:
-  - **A stalled request can overwrite a later change for good.** Request A commits an unrestrict and
-    stalls. Request B commits a restrict of the same directory and applies it. The relay applies
-    both and marks them done. Then A writes `access_parent`, and nothing corrects it: PostgreSQL
-    records the directory as restricted, while SpiceDB leaves it open to the readers above it. The
-    write order the code follows today has the same gap: an unrestrict that stalls between its two
-    writes can undo a later restrict.
+  inserts one event into go-messaging's outbox. Right after the commit, the request that made the
+  change applies it to SpiceDB through `go-access/postgres`.
+- The event names the directory and the relationships the change ended, and never what SpiceDB
+  should hold. A restrict ends the directory's `access_parent`; an unrestrict ends nothing. Both are
+  recorded and applied even when the directory is already as asked.
+- An apply locks the item, reads its record, and makes at most one SpiceDB write from what it read
+  ([package postgres](../go-access/postgres/doc.go)). The function that turns a directory's record
+  into relationships is the spike's, [`changes.State`](../internal/changes/service.go), never the
+  library's.
+- go-messaging's migrations run between blobfs's and the spike's, in every database
+  ([package tree](../internal/tree/doc.go)).
+- A change that commits and isn't applied returns `changes.ErrNotApplied`, which wraps the cause. A
+  directory deleted between an unrestrict's commit and its apply leaves nothing to write, so the
+  unrestrict returns `blobfs.ErrNotFound` (`TestADirectoryDeletedBeforeTheApply`).
+- **A stalled request can't overwrite a later change.** **Observed:** an unrestrict commits and
+  stalls, before its apply or inside its SpiceDB write, while a restrict of the same directory
+  commits. When both finish, the directory is closed
+  (`TestAStalledRequestLeavesALaterChangeInPlace`). With the same stalls and each request writing
+  the change it recorded, PostgreSQL records the directory as restricted and SpiceDB leaves it open
+  (`TestAStalledRequestThatAppliesItsRecordedChangeReopensTheDirectory`).
+- One relay will also apply every outbox row, in sequence order, in case a request stopped before it
+  applied its own.
+- **Open:** three gaps concern the relay, which `reliable-writes` builds next. Each was found by
+  reading the code, this repository's or go-messaging's, and none is tested. An apply writes what
+  PostgreSQL records at that moment, which should make the first two harmless:
   - **The relay can apply two changes in the wrong order.** It takes committed rows in the order
     they were inserted, so a long transaction can commit a row after the relay has published a later
-    one. A restrict and an unrestrict need a shared lock, blobfs's tree lock or the item's row,
-    taken before the outbox insert.
-  - **The relay can briefly reopen a directory.** Request A unrestricts a directory, then request B
-    restricts it, and each applies its own change. When the relay applies A's change again, the
-    directory is open until the relay applies B's.
+    one.
+  - **The relay can apply a change again after a later one.** Request A unrestricts a directory,
+    then request B restricts it, and each applies its own change before the relay applies A's again.
   - **The relay never applies a quarantined change.** go-messaging quarantines a row whose
     handler returns a permanent error, and never claims it again. So the relay's handler must not
     mark a SpiceDB error permanent.
 - `context/auth-strategy.md` §9, in standards-lab/org, already plans for grant writes to emit events
   through go-messaging's outbox.
-- The code still follows the write order that
-  [the access model as tested](ontology.md#the-write-order-for-each-change) records, until
-  `reliable-writes` replaces it with this one.
+- Rejected: applying the change each request recorded. It converges only when the last one applied
+  is the latest, which a stalled request breaks.
 - Rejected: the ordered writes plus a repair. Each change needs its own order, and a change stopped
   partway stays wrong, with too much access after a missed delete, until someone runs the repair.
 

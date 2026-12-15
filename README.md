@@ -8,8 +8,9 @@ The repository starts SpiceDB and PostgreSQL, tests the SpiceDB schema, runs a s
 who may do what in a tree kept by [blobfs](https://github.com/standards-lab/blobfs), and measures
 the lists on a generated tree. Its code reaches SpiceDB through [go-access](go-access), the common
 interface, and [go-access/spicedb](go-access/spicedb), its SpiceDB provider. A third library,
-[go-access/postgres](go-access/postgres), applies a change to SpiceDB from PostgreSQL's record; no
-program uses it yet. Each is a module of its own, and
+[go-access/postgres](go-access/postgres), applies a change to SpiceDB from PostgreSQL's record. The
+restrict and the unrestrict in [internal/changes](internal/changes) run on it; no program runs them
+yet. Each is a module of its own, and
 [the libraries as designed](docs/libraries.md) records why they are shaped as they are.
 
 ## Run the stack
@@ -108,9 +109,11 @@ mise run test:integration
 - The integration suite, [integration](integration), checks the schema, the changes, and the lists.
   It checks permissions at 32 directory levels and 10 nested groups, at SpiceDB's depth limit, and
   past it. It checks them again as directories are restricted and moved, grants change, and items,
-  users, and groups are deleted. It compares each list with SpiceDB's own checks. It prints the
-  depth it measured and how a shallow grant beside a chain too deep answered, which
-  [the ontology](docs/ontology.md) records.
+  users, and groups are deleted. It restricts and unrestricts directories through
+  [internal/changes](internal/changes), each test in a database of its own, and stalls one request
+  while a later one changes the same directory. It compares each list with SpiceDB's own checks. It
+  prints the depth it measured and how a shallow grant beside a chain too deep answered, which [the
+  ontology](docs/ontology.md) records.
 
 The mise task builds and starts two stacks of PostgreSQL and SpiceDB, because the conformance and
 integration suites each write a schema, and one replaces the other. The reliable writes' suite

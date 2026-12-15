@@ -6,14 +6,19 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
+	"strconv"
 	"testing"
+	"time"
 	"uuid"
 
 	v1 "github.com/authzed/authzed-go/proto/authzed/api/v1"
 	authzed "github.com/authzed/authzed-go/v1"
 	"github.com/standards-lab/go-database"
 	"github.com/standards-lab/go-database/postgres"
+	"github.com/standards-lab/sqlate/postgres/pgtest"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -26,6 +31,12 @@ import (
 	"github.com/JaimeStill/spike-spicedb/internal/settings"
 	"github.com/JaimeStill/spike-spicedb/internal/tree"
 	"github.com/JaimeStill/spike-spicedb/schema"
+)
+
+const (
+	task     = "test:integration"
+	adminDSN = "SPIKE_DATABASE_ADMIN_DSN"
+	failsafe = 30 * time.Second
 )
 
 var (
@@ -49,8 +60,11 @@ func TestMain(m *testing.M) {
 }
 
 func open(ctx context.Context) error {
-	cfg, err := settings.Load("test:integration", database.Config{})
+	cfg, err := settings.Load(task, database.Config{})
 	if err != nil {
+		return err
+	}
+	if err := os.Setenv(adminDSN, dsn(cfg.Database)); err != nil {
 		return err
 	}
 	if provider, err = spicedb.New(cfg.SpiceDBEndpoint, cfg.SpiceDBKey); err != nil {
@@ -86,6 +100,49 @@ func closeAll() error {
 		errs = append(errs, provider.Close())
 	}
 	return errors.Join(errs...)
+}
+
+func dsn(cfg database.Config) string {
+	query := url.Values{}
+	for name, value := range cfg.Options {
+		query.Set(name, value)
+	}
+	return (&url.URL{
+		Scheme:   "postgres",
+		User:     url.UserPassword(cfg.User, cfg.Password),
+		Host:     net.JoinHostPort(cfg.Host, strconv.Itoa(*cfg.Port)),
+		Path:     "/" + cfg.Name,
+		RawQuery: query.Encode(),
+	}).String()
+}
+
+func openTree(t *testing.T) *tree.Service {
+	t.Helper()
+	cfg, err := settings.Load(task, database.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	created := pgtest.Create(t, adminDSN, "spike")
+	if err := created.Pool.QueryRowContext(t.Context(), "SELECT current_database()").Scan(&cfg.Database.Name); err != nil {
+		t.Fatalf("read the database's name: %v", err)
+	}
+	pool, err := postgres.New(cfg.Database)
+	if err != nil {
+		t.Fatalf("open PostgreSQL: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := pool.Shutdown(context.Background()); err != nil {
+			t.Errorf("close PostgreSQL: %v", err)
+		}
+	})
+	if err := pool.Start(t.Context()); err != nil {
+		t.Fatalf("start PostgreSQL: %v", err)
+	}
+	opened, err := tree.New(t.Context(), pool.Conn())
+	if err != nil {
+		t.Fatalf("open the tree: %v", err)
+	}
+	return opened
 }
 
 func connect(endpoint, key string) (*authzed.Client, error) {

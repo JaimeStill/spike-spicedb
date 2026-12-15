@@ -124,7 +124,7 @@ func TestMoveLeavingTheOldAccessParentLeaks(t *testing.T) {
 	})
 }
 
-func TestChangesStoppedPartwayLeaveLessAccess(t *testing.T) {
+func TestChangesStoppedPartway(t *testing.T) {
 	t.Parallel()
 	t.Run("restrict", func(t *testing.T) {
 		t.Parallel()
@@ -134,12 +134,12 @@ func TestChangesStoppedPartwayLeaveLessAccess(t *testing.T) {
 			relate(root, "viewer", reader.ref),
 			relate(d, "viewer", grantee.ref),
 		})...)
-		t.Run("start", func(t *testing.T) {
+		t.Run("start, and partway with PostgreSQL's half alone, still open to the readers above", func(t *testing.T) {
 			expect(t, token, reader, "view", allowed, d)
 			expect(t, token, grantee, "view", allowed, d)
 		})
 		token = remove(t, relate(d, "access_parent", itself(root)))
-		t.Run("partway, the link removed in SpiceDB alone, which is SpiceDB's end state", func(t *testing.T) {
+		t.Run("end", func(t *testing.T) {
 			expect(t, token, reader, "view", refused, d)
 			expect(t, token, grantee, "view", allowed, d)
 		})
@@ -152,7 +152,7 @@ func TestChangesStoppedPartwayLeaveLessAccess(t *testing.T) {
 			relate(root, "viewer", reader.ref),
 			relate(d, "viewer", grantee.ref),
 		})...)
-		t.Run("start, and partway with PostgreSQL's half alone", func(t *testing.T) {
+		t.Run("start, and partway with PostgreSQL's half alone, still closed to the readers above", func(t *testing.T) {
 			expect(t, token, reader, "view", refused, d)
 			expect(t, token, grantee, "view", allowed, d)
 		})

@@ -76,38 +76,51 @@ Each operation has a permission of its own, defined from one base permission:
 ## The write order for each change
 
 The service keeps its tree in PostgreSQL and its relationships in SpiceDB, and the two share no
-transaction. Each change that spans both stores is ordered so that, if it stops partway, it leaves
-less access, never more. [Package changes](../internal/changes/doc.go) runs the restrict and the
-unrestrict in this order. The task `reliable-writes`, which comes before `service`, replaces the
-order with [writes through an outbox](libraries.md#derived-relationships), and `service` builds the
-create and the move as operations.
+transaction. [Package changes](../internal/changes/doc.go) runs the restrict and the unrestrict.
+Each commits to PostgreSQL first, with an event that names it, then writes SpiceDB [from what
+PostgreSQL records](libraries.md#derived-relationships). A change that stops between the two leaves
+SpiceDB as it was:
+
+- **Restrict** commits the restriction, then writes `parent` and removes `access_parent` in one
+  SpiceDB write. Stopped partway, it leaves more access: the readers above can still read the
+  directory.
+- **Unrestrict** removes the restriction, then writes `parent` and `access_parent` in one SpiceDB
+  write. Stopped partway, it leaves less access: the readers above are still refused.
+
+A failed SpiceDB write is an error that says the change is recorded and not yet applied. Nothing
+applies it later today, so running the change again finishes it.
+
+The create and the move aren't built: `service` builds them on the same path. A grant and a group's
+deletion have no half in PostgreSQL:
 
 - **Create** writes `parent` and, for an inheriting directory, `access_parent`, in one SpiceDB
   write.
-- **Restrict** removes `access_parent` in SpiceDB first, then commits the restriction in PostgreSQL.
-- **Unrestrict** commits in PostgreSQL first, then adds `access_parent` in SpiceDB last.
-- **Move** removes the old `parent` and `access_parent` in one SpiceDB write, commits in PostgreSQL,
-  then adds the new pair in one SpiceDB write.
+- **Move** replaces both links in one SpiceDB write.
 - **A grant or a revoke** is one SpiceDB write.
 - **Deleting a group** removes its members first, then its grants.
 
-- **Observed:** `TestRestrictThenUnrestrictInTheDocumentedOrder` runs a restrict, then an
-  unrestrict, through package changes, and reads both stores before each write. Each writes in the
-  order above.
+- **Observed:** `TestRestrictAndUnrestrictCommitBeforeSpiceDBIsWritten` runs a restrict, then an
+  unrestrict, through package changes, and reads both stores before each SpiceDB write. PostgreSQL
+  already holds the change, and SpiceDB doesn't. A check at the returned token reflects it.
+- **Observed:** `TestAChangeSpiceDBRefusesIsRecordedNotYetApplied` fails each change's SpiceDB
+  write. After the restrict, the root's viewer still reads the directory; after the unrestrict, it
+  is still refused. Running the change again brings SpiceDB in line.
+- **Observed:** `TestAChangeAlreadyMadeIsRecordedAndAppliedAgain` restricts a restricted directory
+  whose `access_parent` was put back, and unrestricts an inheriting one whose `access_parent` was
+  removed. Each corrects SpiceDB.
 - **Observed:** `TestRestrictAndUnrestrict` removes a directory's `access_parent` alone. The root's
   viewer, and the root's owner's view, are refused on the directory, its subdirectory, and the file
   there, while the directory's own viewer reads and the root's owner manages. Writing the same link
   back allows them again.
-- **Observed:** `TestChangesStoppedPartwayLeaveLessAccess` checks the state after each change's
-  first write alone. A restrict stopped there refuses the readers above, which is also its end
-  state in SpiceDB. An unrestrict stopped before its SpiceDB write still refuses them. A move
-  stopped after removing the old links refuses the readers and the owners of both places, while the
-  directory's own viewer keeps access.
-- **Observed:** `TestMoveInOneWrite` checks the state a move ends in. It replaces an item's links
-  in one SpiceDB write, which reaches the same state as the move's two writes above: both links of
-  an inheriting directory, and the `parent` of a restricted directory and of a file. Afterward the
-  old place's viewer and owner are refused, the new place's owner manages, and the new place's
-  viewer reads the item unless it is restricted.
+- **Observed:** `TestChangesStoppedPartway` checks the state SpiceDB is in partway through each
+  change. A restrict stopped before its SpiceDB write still allows the readers above, and an
+  unrestrict stopped there still refuses them. A move split into two writes, and stopped after
+  removing the old links, refuses the readers and the owners of both places, while the directory's
+  own viewer keeps access.
+- **Observed:** `TestMoveInOneWrite` checks the state a move ends in. It replaces an item's links in
+  one SpiceDB write: both links of an inheriting directory, and the `parent` of a restricted
+  directory and of a file. Afterward the old place's viewer and owner are refused, the new place's
+  owner manages, and the new place's viewer reads the item unless it is restricted.
 - **Observed:** `TestGrantAndRevokeAtTheNextCheck` grants and revokes on a directory and a file, to
   a user and to a group's members. Each takes effect at the next check that carries the write's
   token.
@@ -117,17 +130,15 @@ create and the move as operations.
   everywhere it was allowed. A group stopped after its members are removed refuses its members,
   nested ones included, and once its grants are removed, a user added under its ID gets nothing.
 
-When the stores disagree, PostgreSQL decides where an item is and whether a directory is
-restricted. `parent` and `access_parent` are derived from it. Nothing rebuilds them today, so a
-change stopped partway is finished by running it again. Grants and memberships live in SpiceDB
-alone.
+When the stores disagree, PostgreSQL decides where an item is and whether a directory is restricted.
+`parent` and `access_parent` are derived from it. Grants and memberships live in SpiceDB alone.
 
 One leftover `access_parent` leaks access. **Observed:** `TestMoveLeavingTheOldAccessParentLeaks`
 moves a directory by replacing its `parent` and adding the new `access_parent`, and leaves the old
 one. The old place's viewer still reads the directory, beside the new place's viewer, while the old
 place's owner can no longer manage it. Removing the leftover link closes it. SpiceDB accepted an
 `access_parent` that differs from `parent`: the schema can't require them to match, so only writing
-both links together, in a create and in each of a move's two writes, keeps them matched.
+both links together, in a create and in a move, keeps them matched.
 
 ## Depth
 

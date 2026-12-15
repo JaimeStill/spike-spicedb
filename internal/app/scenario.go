@@ -214,7 +214,7 @@ func (s *scenario) buildTree(ctx context.Context) (map[string]access.Resource, [
 		objects[d.path] = directory
 		structure = append(structure, access.Relationship{Resource: directory, Relation: "parent", Subject: itself(parent)})
 		if d.restricted {
-			if err := s.tree.Restrict(ctx, row.ID); err != nil {
+			if err := s.tree.Restrict(ctx, s.tree.DB(), row.ID); err != nil {
 				return nil, nil, fmt.Errorf("directory %s: %w", d.path, err)
 			}
 		} else {
