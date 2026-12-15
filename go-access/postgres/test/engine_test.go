@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"slices"
 	"sync"
 	"testing"
 
@@ -55,7 +56,7 @@ func (e *engine) Limits() access.Limits {
 func (e *engine) written() []access.Write {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return append([]access.Write(nil), e.writes...)
+	return slices.Clone(e.writes)
 }
 
 func (e *engine) holds(links ...access.Relationship) bool {

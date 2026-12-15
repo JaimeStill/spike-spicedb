@@ -227,25 +227,30 @@ func TestApply_ReleasesTheItemAfterAFailure(t *testing.T) {
 	failure := errors.New("engine down")
 	item := document("plan")
 	for name, test := range map[string]struct {
-		state  func(postgres.State) postgres.State
-		before func(context.Context) error
-		want   error
+		timeout time.Duration
+		state   func(postgres.State) postgres.State
+		before  func(context.Context) error
+		want    error
 	}{
 		"the write fails": {
-			before: func(context.Context) error { return failure },
-			want:   failure,
+			timeout: failsafe,
+			before:  func(context.Context) error { return failure },
+			want:    failure,
 		},
 		"the write times out": {
-			before: func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() },
-			want:   context.DeadlineExceeded,
+			timeout: time.Second,
+			before:  func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() },
+			want:    context.DeadlineExceeded,
 		},
 		"the read fails": {
+			timeout: failsafe,
 			state: func(postgres.State) postgres.State {
 				return func(context.Context, sqlate.Session, access.Resource) ([]access.Update, error) { return nil, failure }
 			},
 			want: failure,
 		},
 		"the read times out": {
+			timeout: time.Second,
 			state: func(read postgres.State) postgres.State {
 				return func(ctx context.Context, session sqlate.Session, item access.Resource) ([]access.Update, error) {
 					<-ctx.Done()
@@ -264,7 +269,7 @@ func TestApply_ReleasesTheItemAfterAFailure(t *testing.T) {
 			if test.state != nil {
 				state = test.state(r.state)
 			}
-			got, err := postgres.New(r.db, access.NewRelationships(e), state, postgres.Options{Timeout: 100 * time.Millisecond}).
+			got, err := postgres.New(r.db, access.NewRelationships(e), state, postgres.Options{Timeout: test.timeout}).
 				Apply(t.Context(), postgres.Change{Item: item})
 			if !errors.Is(err, test.want) || got != "" {
 				t.Errorf("Apply: %q, %v, want no token and an error that wraps %v", got, err, test.want)

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -403,16 +404,9 @@ func (w lateWriter) Write(ctx context.Context, write access.Write) (string, erro
 	return "", fmt.Errorf("no answer from SpiceDB: %w", ctx.Err())
 }
 
-func (w lateWriter) land(t *testing.T) {
-	t.Helper()
-	if _, err := w.Writer.Write(t.Context(), receive(t, "timed-out write", w.late)); err != nil {
-		t.Fatalf("land the timed-out write: %v", err)
-	}
-}
-
 func timedOutWriteLandsAfterANewerOne(t *testing.T, recorded func() time.Time) *subject {
 	t.Helper()
-	const writeTimeout = 2 * time.Second
+	const landsAfter = 4 * time.Second
 	s := newSubject(t)
 	s.recorder = event.NewRecorder(s.box.Sink(), "integration", event.Options{Clock: recorded})
 	if err := restricting.on(s, s.applier(provider)); err != nil {
@@ -424,23 +418,31 @@ func timedOutWriteLandsAfterANewerOne(t *testing.T, recorded func() time.Time) *
 	if !errors.Is(err, changes.ErrNotApplied) || !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("unrestrict: %v, want changes.ErrNotApplied for its deadline", err)
 	}
+	timedOut := receive(t, "timed-out write", writer.late)
+	land := sync.OnceValue(func() error {
+		_, err := provider.Write(t.Context(), timedOut)
+		return err
+	})
+
+	newer := time.Now()
 	if err := restricting.on(s, s.applier(provider)); err != nil {
 		t.Fatal(err)
 	}
-	newer := time.Now()
 	s.expectLinks(restricted)
 
-	pass := s.relay(s.applierWith(provider, accesspg.Options{}), 0)
-	done := make(chan []error, 1)
-	go func() { done <- pass() }()
-	s.await("pass finished or newer event older than the write's timeout", func(context.Context) bool {
-		return len(done) > 0 || time.Since(newer) > writeTimeout
-	})
-	writer.land(t)
-	if reported := receive(t, "relay's pass", done); len(reported) != 0 {
+	relayWriter := hookedWriter{provider, func() error {
+		if time.Since(newer) < landsAfter {
+			return nil
+		}
+		return land()
+	}}
+	if reported := s.relay(s.applierWith(relayWriter, accesspg.Options{}), 0)(); len(reported) != 0 {
 		t.Fatalf("the relay's pass reported %v", reported)
 	}
 	s.expectOutbox(outboxRows{published: 3})
+	if err := land(); err != nil {
+		t.Fatalf("land the timed-out write: %v", err)
+	}
 	return s
 }
 
