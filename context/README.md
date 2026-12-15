@@ -28,6 +28,7 @@ development-only header names the caller, and the spike writes its own users and
 Each item's result gets its own page under `docs/`, linked here when it lands.
 [SpiceDB: limits and setup findings](../docs/spicedb-setup.md) is background for them and answers
 none: it covers missed writes (item 3) and the delay after a revoke (item 4).
+[The libraries as designed](../docs/libraries.md) records the design that items 3 to 6 test.
 
 1. The schema answers every scenario correctly, nested groups and restricted directories included:
    [the access model as tested](../docs/ontology.md).
@@ -53,7 +54,8 @@ none: it covers missed writes (item 3) and the delay after a revoke (item 4).
 - **lists** (built): exact pages and totals from the caller's grants and the tree in SQL, in
   [package lists](../internal/lists/doc.go), and [the lists at 100,000 items](../docs/lists.md)
 - **go-access** (planned): the interface, its conformance suite, and the `spicedb` and `postgres`
-  sub-modules, each a nested module
+  sub-modules, each a nested module; the base module's [interfaces](../go-access/doc.go) are built,
+  and [the libraries as designed](../docs/libraries.md) records the design
 - **service** (planned): the small service over directories and files, built on those libraries
 - **proof** (planned): the independent evaluator, the 1M-item run, failures, delay, and operating
   cost
