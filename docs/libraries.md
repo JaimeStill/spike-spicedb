@@ -1,11 +1,12 @@
 # The libraries as designed
 
 This page records the design of the three libraries the service reaches SpiceDB through:
-`go-access`, the standard tier; `go-access/spicedb`, its SpiceDB provider; and `go-access/postgres`,
-the reliable writes and the list filter. `go-access`'s interfaces and types are built, and its
-[package documentation](../go-access/doc.go) is their inventory. The later task `libraries` builds
-the rest: both providers, the conformance suite, and the move of the service's code onto them. Each
-entry states a decision and the alternatives it rejected, and its evidence is marked:
+`go-access`, the common interface, called the standard tier; `go-access/spicedb`, its SpiceDB
+provider; and `go-access/postgres`, the reliable writes and the list filter. `go-access`'s
+interfaces and types are built, and its [package documentation](../go-access/doc.go) lists them.
+The later task `libraries` builds both providers and the conformance suite, and moves the spike's
+code onto them. Each section states its decisions and the alternatives they reject, and marks its
+evidence:
 
 - **Documented**: a specification, or SpiceDB's documentation or source, says so, at the link.
 - **Observed**: a page of this repository records it, at the link.
@@ -14,18 +15,18 @@ entry states a decision and the alternatives it rejected, and its evidence is ma
 
 - `go-access` follows [OpenID AuthZEN Authorization API 1.0][authzen], Final since 11 January
   2026, in Go types, not its HTTP wire. A subject asks to take an action on a resource, and the
-  answer is a decision. The tier offers Evaluate, Evaluations, answered in their request order, and
-  Resource Search, paged by a limit and an opaque token. Every read carries a freshness choice,
-  which AuthZEN leaves out. Subject Search and Action Search are left out, because nothing here
-  uses them.
-- Writes are a second interface, since AuthZEN has none. A write is `TOUCH` and `DELETE` updates
-  under preconditions, applied atomically, and returns the provider's token. A write over the
+  answer is a decision. The tier offers three reads: Evaluate; Evaluations, which answers in
+  request order; and Resource Search, which pages by a limit and an opaque token. Every read
+  carries a freshness choice, which AuthZEN lacks. Subject Search and Action Search are left out,
+  because nothing here uses them.
+- Writes are a second interface, since AuthZEN has none. A write applies `TOUCH` and `DELETE`
+  updates atomically under preconditions and returns the provider's token. A write over the
   provider's per-call maximum of updates or preconditions is refused, never split, so a caller
   never sees half of one applied.
 - Typed operations, such as a move or a restrict, and the caps on depth and group nesting are the
   service's, built on the tier.
-- Rejected: SpiceDB's own vocabulary, made neutral. It would carry one engine's shape into every
-  consumer; AuthZEN is an engine-neutral standard.
+- Rejected: SpiceDB's own vocabulary, renamed to be neutral. It would carry one engine's shape
+  into every consumer; AuthZEN is an engine-neutral standard.
 
 ## The schema
 
@@ -57,15 +58,15 @@ entry states a decision and the alternatives it rejected, and its evidence is ma
 ## Derived relationships
 
 - `parent` and `access_parent` derive from the tree. They are written through go-messaging's
-  outbox, in the same transaction as the tree's change. The request applies them right after the
-  commit, and one relay, applying them in sequence order, is the backstop for a request that stops
-  first.
+  outbox, in the same transaction as the tree's change. The request that made the change applies
+  them right after the commit. One relay applies them in sequence order as the backstop for a
+  request that stops before it does.
 - The updates converge, because applying one again changes nothing: `TOUCH` writes a relationship
   whether or not it exists, and **Observed:** deleting a relationship that is already gone succeeds
   ([A missed write can leave a directory open](spicedb-setup.md#a-missed-write-can-leave-a-directory-open)).
   This is the design that evidence item 3 tests ([the evidence](../context/README.md#the-evidence)).
-- The relay is one. Two relays taking rows with `SKIP LOCKED` could apply one item's updates out of
-  order.
+- There is one relay, because two relays taking rows with `SKIP LOCKED` could apply one item's
+  updates out of order.
 - `context/auth-strategy.md` §9, in standards-lab/org, already commits grant writes to the same
   outbox.
 - This supersedes the SpiceDB-first write order in
@@ -100,9 +101,9 @@ entry states a decision and the alternatives it rejected, and its evidence is ma
 
 - The libraries take a sqlate session and open no pool. The composition root sizes the pool through
   go-database's `Config`, whose defaults are 25 open and 5 idle.
-- The load sets at least 32 idle and 32 open. **Observed:** in the measure program's load of
-  [the lists at 100,000 items](lists.md#the-run), database/sql's default of 2 idle opened a
-  connection for each write and ran out of local ports at about 80,000 files (commit `a8d76cf`).
+- The load sets at least 32 idle and 32 open connections. **Observed:** in the measure program's
+  load of [the lists at 100,000 items](lists.md#the-run), database/sql's default of 2 idle opened
+  a connection for each write and ran out of local ports at about 80,000 files (commit `a8d76cf`).
 - Today [package tree](../internal/tree/service.go) hard-codes 32 idle.
 - Rejected: the constant in the library, which no composition root could size.
 
@@ -126,8 +127,8 @@ entry states a decision and the alternatives it rejected, and its evidence is ma
 - The last two have no rule. **Observed:** SpiceDB refuses a mistyped id and fails a wrong
   preshared key with `PermissionDenied`
   ([Errors and refused checks](spicedb-setup.md#errors-and-refused-checks)).
-- Rule 1 is the service's, rule 5 holds in code (the tier has no relationship read), and rule 7 is
-  the service's IDs and the check's schema validation.
+- The suite proves no other rule. The service enforces rule 1; the tier holds rule 5 by offering
+  no relationship read; and the service's UUIDs and the check's schema validation hold rule 7.
 
 ## Left out of the tier
 

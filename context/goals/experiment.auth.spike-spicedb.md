@@ -106,7 +106,7 @@ Two-way. The module is unpublished and nothing depends on it, so `libraries` can
 
 ## Progress
 
-slices 4/4 committed · standards done · spec done · editor —
+slices 4/4 committed · standards done · spec done · editor done
 
 ## Decisions
 
@@ -119,18 +119,5 @@ slices 4/4 committed · standards done · spec done · editor —
 - lists: the seeded tree-and-grants generator here replaces spike-access-model's `dataset`, which models units and documents and has no tag; `proof` reuses it.
 - lists: exactness here is checked against SpiceDB's own bulk checks; the independent evaluator and the 1M-item scale are left to `proof`.
 - lists: the stop is exactness or an error or truncation at 10,000 grants, never latency.
-- lists: a directory page's bulk check stays unbatched, failing past 5,000 restricted children (SpiceDB's 10,000-item cap); `library-design` decides batching, and the tree's idle-pool size.
-- library-design: the design ships as a page plus the `go-access` base module (interfaces, types, validation, unit-tested). `libraries` adds the providers, the suite, and the migration.
-- library-design: `go-access` reads follow AuthZEN 1.0 (Evaluate, Evaluations, Resource Search by limit and opaque token) in Go types, with a freshness field. Rejected: SpiceDB's own vocabulary, and Subject and Action Search.
-- library-design: relationship writes (TOUCH, DELETE, preconditions, token returned) are in the standard tier. A write over the provider's per-call maximum is refused, never split. Typed operations and group-nesting limits are the service's.
-- library-design: the SpiceDB schema is a provider step that the composition root runs like a migration. The standard tier has no schema operation.
-- library-design: opening or changing an item checks fully consistent, and lists use `minimize_latency`. Rejected: per-item and latest-write stored tokens.
-- library-design: derived `parent` and `access_parent` go through go-messaging's outbox in the tree's transaction, applied after commit, with one relay as the backstop. Rejected: ordered writes plus a repair.
-- library-design: the gather (a capped id set along a cursor) lives in `go-access`. `go-access/postgres` publishes the array-binding pattern, and the hierarchy walk stays the service's. Rejected: SpiceDB's Postgres FDW (experimental).
-- library-design: the spicedb provider splits bulk checks past 10,000 items into ordered batches at the first batch's exact snapshot.
-- library-design: the libraries open no pool. The composition root sizes it through go-database's `Config`, with at least 32 idle for the load.
-- library-design: the conformance suite is `accesstest.Run(t, ctor)` over a small model in each provider's schema language, one case per API rule, in the integration tier.
-- library-design: there is no in-memory provider. Consumers stub the interfaces, and the independent evaluator stays `proof`'s.
-- library-design: the internal client, the lists' gathering, and the changes move onto the libraries in `libraries`, which also rewrites the ontology's write order.
 
 ## Pending edits
