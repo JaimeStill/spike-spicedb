@@ -87,9 +87,9 @@ stops so OpenFGA can be reconsidered.
   cover every behavior that a fixed set of relationships can show (1–6).
 - A Go integration suite behind its own build tag. It reaches the running SpiceDB through
   authzed-go, and covers what needs writes or more than 25 steps (7–12). The check vets, fixes,
-  and lints it with its tag. A mise task runs it against the stack `mise run db:up` started, and
-  fails with that fix when the stack isn't up; it never starts, stops, or resets the stack. The
-  suite writes UUIDs unique to each test, so it never collides with the scenario program's data.
+  and lints it with its tag. A mise task starts a stack of its own, under a second compose project
+  name and on ports of its own, runs the suite, and removes that stack and its data whatever the
+  result; it never touches the development stack. The suite writes UUIDs unique to each test.
 
 **Slices**
 
@@ -134,7 +134,7 @@ revisiting that task.
 ## Progress
 
 slices 1/4 committed · standards — · spec — · editor —
-- escalation, before slice 2: the suite's mise task, development stack or its own? awaiting the architect
+- escalation, before slice 2: the suite's mise task, development stack or its own? its own, under a second compose project, removed after each run
 
 ## Decisions
 
