@@ -67,9 +67,9 @@ Start from an empty stack, with `mise run db:reset` and then `mise run db:up`, i
 
 - You removed a grant or changed the tree in that file. The program deletes the one grant it revokes
   and nothing else.
-- You renamed, moved, or restricted part of its tree through [the service](#run-the-service). The
-  program writes the links of its own tree without reading what the service recorded, so it would let
-  the readers above back into a directory that the service restricted.
+- You renamed, moved, restricted, or unrestricted part of its tree through
+  [the service](#run-the-service). The program writes its own tree's links without reading what the
+  service changed, so it can let the readers above into a directory recorded as restricted.
 
 ## Run the service
 
