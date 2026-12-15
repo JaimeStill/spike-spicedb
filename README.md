@@ -6,7 +6,9 @@ lists exact. [context/README.md](context/README.md) has the question and the evi
 
 The repository starts SpiceDB and PostgreSQL, tests the SpiceDB schema, runs a scenario that checks
 who may do what in a tree kept by [blobfs](https://github.com/standards-lab/blobfs), and measures
-the lists on a generated tree.
+the lists on a generated tree. Its code reaches SpiceDB through [go-access](go-access), the common
+interface, and [go-access/spicedb](go-access/spicedb), its SpiceDB provider, each a module of its
+own. [The libraries as designed](docs/libraries.md) records why they are shaped as they are.
 
 ## Run the stack
 
@@ -70,8 +72,9 @@ that size. It exits nonzero if one doesn't. A run takes about five minutes;
 
 ## Run the check
 
-The check tests the SpiceDB schema, builds, vets, and lints the Go code, and lints the repository's
-notes and references. It needs no running service:
+The check tests the SpiceDB schema, then builds, vets, tests, and lints each Go module, and lints
+the repository's notes and references. It fails on an import of SpiceDB's client outside the
+provider and the integration suite. It needs no running service:
 
 ```sh
 mise run check
@@ -82,20 +85,32 @@ file, as [the access model as tested](docs/ontology.md) records.
 [schema/assertions.yaml](schema/assertions.yaml) holds an example tree and the answers the schema
 must give for it, allowed and refused.
 
-## Run the integration suite
+## Run the integration suites
 
-The suite in [integration](integration) checks the schema against a running SpiceDB: at 32 directory
-levels and 10 nested groups, at SpiceDB's depth limit, and past it, and as directories are
-restricted and moved, grants change, and items, users, and groups are deleted. It runs on a
-developer's machine with Docker; there is no CI. It needs no running stack:
+Two suites run against a real SpiceDB, on a developer's machine with Docker; there is no CI. They
+need no running stack:
 
 ```sh
 mise run test:integration
 ```
 
-The mise task builds and starts a second PostgreSQL and SpiceDB, as the compose project
-`spike-spicedb-test` on ports 5447 and 50052 (`INTEGRATION_POSTGRES_PORT` and
-`INTEGRATION_SPICEDB_PORT` change them), runs the suite, and removes that stack and its data
-whatever the result. It never touches the development stack. The suite prints the depth it measured
-and how a shallow grant beside a chain too deep answered; [the ontology](docs/ontology.md) records
-them.
+- The conformance suite, [go-access/accesstest](go-access/accesstest), checks that the SpiceDB
+  provider behaves as `go-access` says. The provider's other tests against a real SpiceDB, in
+  [go-access/spicedb/test](go-access/spicedb/test), run with it.
+- The suite in [integration](integration) checks the schema, the lists, and the changes: at 32
+  directory levels and 10 nested groups, at SpiceDB's depth limit, and past it; as directories are
+  restricted and moved, grants change, and items, users, and groups are deleted; and each list
+  against SpiceDB's own checks. It prints the depth it measured and how a shallow grant beside a
+  chain too deep answered; [the ontology](docs/ontology.md) records them.
+
+The mise task builds and starts a PostgreSQL and SpiceDB for each suite, because writing one suite's
+schema replaces the other's:
+
+| Suite | Compose project | PostgreSQL port | SpiceDB port |
+|---|---|---|---|
+| conformance | `spike-spicedb-conformance` | 5449, `CONFORMANCE_POSTGRES_PORT` | 50054, `CONFORMANCE_SPICEDB_PORT` |
+| integration | `spike-spicedb-test` | 5447, `INTEGRATION_POSTGRES_PORT` | 50052, `INTEGRATION_SPICEDB_PORT` |
+
+The second suite runs even when the first fails. The task removes both stacks and their data
+whatever the result, and exits nonzero if either suite fails. It never touches the development
+stack.
