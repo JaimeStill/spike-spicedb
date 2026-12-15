@@ -1,0 +1,164 @@
+# The access model as tested
+
+This page records the access model that [schema/schema.zed][schema] expresses: its types and
+permissions, the rules they give, the order of the writes for each change, and how deep a check can
+reach. Each entry is marked:
+
+- **Documented**: SpiceDB's or zed's source says so, at the link.
+- **Observed**: the [assertions][assertions], which `mise run check` validates, or a named test of
+  the [integration suite](../integration), which `mise run test:integration` runs against SpiceDB
+  v1.57.2. The suite's figures are from its run on 2026-12-14.
+
+## Types, relations, and permissions
+
+- A `user` is a person. A `group` has one relation, `member`, which holds users and the members of
+  other groups, so groups nest.
+- A `directory` has two links to the directory above it. `parent` is always there. `access_parent`
+  names the same directory, and is present only when the directory inherits access; a directory
+  without it is restricted. A `file` has `parent` alone, so a file can't be restricted. The root
+  directory has neither.
+- A directory and a file each have three grants, `owner`, `editor`, and `viewer`, each held by a
+  user or by a group's members. `granted` is any of the three on the item itself.
+- Three base permissions decide everything. `view` is any grant on the item, or `view` through
+  `access_parent` (through `parent`, for a file). `edit` is `editor` or `owner`, or `edit` through
+  the same link. `manage` is `owner`, or `manage` through `parent`, which every directory and file
+  has, so `manage` never stops at a restricted directory.
+
+Each operation has a permission of its own, defined from one base permission:
+
+| Operation | Permission | Defined from | On |
+|---|---|---|---|
+| Open | `open` | `view` | directories and files |
+| Create inside | `create` | `edit` | directories |
+| Rename | `rename` | `edit` | directories and files |
+| Change contents | `change` | `edit` | directories and files |
+| Share | `share` | `manage` | directories and files |
+| Restrict | `restrict` | `manage` | directories |
+| Unrestrict | `unrestrict` | `manage` | directories |
+| Move | `move` | `manage` | directories and files |
+| Delete | `delete` | `manage` | directories and files |
+
+- **Observed:** the assertions check each operation's permission, allowed and refused, on an
+  inheriting directory, a restricted one, and files in each. Each gives the answer its base
+  permission gives.
+- **Observed:** `TestEveryOperationAtTheCaps` checks every operation's permission on a directory 32
+  levels below the root and on a file in it, for a viewer, an editor, and an owner of the root
+  reached through 10 nested groups. Each answers as its base permission does.
+- A move takes two checks: `move` on the item and `create` on the destination. The schema can't
+  join them into one permission, because the destination isn't a relation of the item.
+
+## Rules
+
+- Access only adds. A grant on a directory reaches everything beneath it, until a restricted
+  directory, which uses its own grants alone. **Observed:** in the assertions, the root's viewer
+  reads `projects`, which inherits, and is refused on `payroll` and `legal`, which are restricted.
+  Inside `payroll`, `audits` is restricted again: `payroll`'s viewer is refused there, and `audits`'
+  own viewer reads it and is refused on `payroll`. A file grant inside `audits` gives that file
+  alone.
+- An owner above a restricted directory manages it and everything in it, and reads nothing in it
+  until it grants itself access. **Observed:** in the assertions, the root's owner shares,
+  restricts, unrestricts, moves, and deletes `payroll`, and manages everything beneath it, but can't
+  open, create in, rename, or change `payroll` or the file in it, nor view anything deeper. In
+  `legal`, where it granted itself `viewer`, it reads and can't edit.
+- Service-wide access is a grant on the root. No role reaches inside a restricted directory except
+  through a grant there. **Observed:** in the assertions, the root's viewer and editor are refused
+  in `payroll` and `legal` and on what they hold, and `payroll`'s owner reads nothing in `audits`.
+- A member of a group nested inside others gets what the outermost group was granted.
+  **Observed:** in the assertions, a member of `engineering`, inside `staff`, inside `company`,
+  reads a file granted to `company`. `TestEveryOperationAtTheCaps` does the same through 10 nested
+  groups.
+
+## The write order for each change
+
+The service keeps its tree in PostgreSQL and its relationships in SpiceDB, and the two share no
+transaction. Each change that spans both stores is ordered so that, if it stops partway, it leaves
+less access, never more:
+
+- **Create** writes `parent` and, for an inheriting directory, `access_parent`, in one SpiceDB
+  write.
+- **Restrict** removes `access_parent` in SpiceDB first, then commits the restriction in PostgreSQL.
+- **Unrestrict** commits in PostgreSQL first, then adds `access_parent` in SpiceDB last.
+- **Move** removes the old `parent` and `access_parent` in one SpiceDB write, commits in PostgreSQL,
+  then adds the new pair in one SpiceDB write.
+- **A grant or a revoke** is one SpiceDB write.
+- **Deleting a group** removes its members first, then its grants.
+
+- **Observed:** `TestRestrictAndUnrestrict` removes a directory's `access_parent` alone. The root's
+  viewer, and the root's owner's view, are refused on the directory, its subdirectory, and the file
+  there, while the directory's own viewer reads and the root's owner manages. Writing the same link
+  back allows them again.
+- **Observed:** `TestChangesStoppedPartwayLeaveLessAccess` checks the state after each change's
+  first write alone. A restrict stopped there refuses the readers above, which is also its end
+  state in SpiceDB. An unrestrict stopped before its SpiceDB write still refuses them. A move
+  stopped after removing the old links refuses the readers and the owners of both places, while the
+  directory's own viewer keeps access.
+- **Observed:** `TestMoveInOneWrite` replaces an item's links in one write: both links of an
+  inheriting directory, and the `parent` of a restricted directory and of a file. Afterward the old
+  place's viewer and owner are refused, the new place's owner manages, and the new place's viewer
+  reads the item unless it is restricted.
+- **Observed:** `TestGrantAndRevokeAtTheNextCheck` grants and revokes on a directory and a file, to
+  a user and to a group's members. Each takes effect at the next check that carries the write's
+  token.
+- **Observed:** `TestDeletionLeavesNoAccess` removes the relationships of a file, then of a
+  directory with its children's links to it: every operation on them is refused to everyone, and the
+  files beneath lose what they inherited. Removing a user's grants and memberships refuses it
+  everywhere it was allowed. A group stopped after its members are removed refuses its members,
+  nested ones included, and once its grants are removed, a user added under its ID gets nothing.
+
+When the stores disagree, PostgreSQL decides where an item is and whether a directory is
+restricted. `parent` and `access_parent` are derived data that a repair can rebuild from it; the
+later task `libraries` builds that repair. Grants and memberships live in SpiceDB alone.
+
+One leftover `access_parent` leaks access. **Observed:** `TestMoveLeavingTheOldAccessParentLeaks`
+moves a directory by replacing its `parent` and adding the new `access_parent`, and leaves the old
+one. The old place's viewer still reads the directory, beside the new place's viewer, while the old
+place's owner can no longer manage it. Removing the leftover link closes it. SpiceDB accepted an
+`access_parent` that differs from `parent`: the schema can't require them to match, so only writing
+both links together, in create and in each write of a move, keeps them matched.
+
+## Depth
+
+A level is a directory below the root, which is level 0. A chain is the levels between a grant and
+the item checked, or the groups nested between a grant and its member.
+
+- **Documented:** SpiceDB stops a check at 50 dispatch steps by default, set by
+  `--dispatch-max-depth` ([serve.go][serve]).
+- **Observed:** `TestDepthBoundaryOfViewingAFile` grants `viewer` on the root and checks `view` on a
+  file in the deepest directory, adding one level or one group at a time. Each level costs 1 step,
+  each group 1, and viewing a file 4 more, so levels plus groups reach 46. The boundary is 46 in all
+  four scans:
+
+  | Scan | Allowed up to | Levels plus groups |
+  |---|---|---|
+  | levels, with 1 group | 45 levels | 46 |
+  | levels, with 10 groups | 36 levels | 46 |
+  | groups, at 1 level | 45 groups | 46 |
+  | groups, at 32 levels | 14 groups | 46 |
+
+- **Observed:** past the boundary, a check fails with `FailedPrecondition` and the reason
+  `ERROR_REASON_MAXIMUM_DEPTH_EXCEEDED`. It is an error, not a refusal.
+- The caps are 32 levels and 10 nested groups, 42 together, 4 below the boundary. The later task
+  `service` enforces them, and refuses an 11th nested group and a group inside itself.
+  **Observed:** at the caps, every operation answers correctly (`TestEveryOperationAtTheCaps`).
+- **Documented:** `zed validate`, which the check runs, stops a check at 25 steps
+  ([assertions.go][zed-depth]), so depth is tested only in the integration suite. zed 1.2.1 embeds
+  a SpiceDB from just after v1.56.0 ([go.mod][zed-mod]), while the stack runs v1.57.2.
+
+## What the depth test observed
+
+- **Observed:** `TestDepthErrors` checks a user outside a chain too deep, 32 levels and 20 groups,
+  and a user outside two groups that contain each other. Both get the depth error, not a refusal.
+- **Observed:** `TestShallowGrantBesideAChainTooDeep` gives a user a direct `viewer` grant on a
+  directory that also holds a grant through 60 nested groups, where the same user, before its
+  grant, gets the depth error. The grant was allowed in 200 of 200 checks, each on a fresh tree,
+  and in 200 of 200 on one tree with one token: 0 refused, 0 errors.
+- **Documented:** SpiceDB v1.57.2 answers a union, such as `view`'s grants, with the first of its
+  branches to decide: an error, or a branch that allows ([check.go][union]). A depth error beside a
+  valid shallow grant is possible, so the 400 allowed checks are evidence, not a guarantee.
+
+[schema]: ../schema/schema.zed
+[assertions]: ../schema/assertions.yaml
+[serve]: https://github.com/authzed/spicedb/blob/v1.57.2/pkg/cmd/serve.go#L165
+[zed-depth]: https://github.com/authzed/spicedb/blob/bb9e61b5f956/pkg/development/assertions.go#L14
+[zed-mod]: https://github.com/authzed/zed/blob/v1.2.1/go.mod#L20
+[union]: https://github.com/authzed/spicedb/blob/v1.57.2/internal/graph/check.go#L1083-L1127
