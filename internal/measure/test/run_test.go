@@ -5,31 +5,15 @@ import (
 	"testing"
 
 	"github.com/JaimeStill/spike-spicedb/internal/measure"
+	"github.com/JaimeStill/spike-spicedb/internal/settings/settingstest"
 )
 
-var required = []string{
-	"SPIKE_DATABASE_HOST", "SPIKE_DATABASE_PORT", "SPIKE_DATABASE_NAME", "SPIKE_DATABASE_USER", "SPIKE_DATABASE_PASSWORD",
-	"SPICEDB_ENDPOINT", "SPICEDB_KEY",
-}
-
-func refusal(t *testing.T) string {
-	t.Helper()
-	var stdout, stderr strings.Builder
-	if code := measure.Run(t.Context(), &stdout, &stderr); code != 1 {
-		t.Errorf("Run returned %d, want 1", code)
-	}
-	if stdout.Len() > 0 {
-		t.Errorf("Run wrote to stdout:\n%s", stdout.String())
-	}
-	return stderr.String()
-}
-
 func TestRunNamesEveryMissingSetting(t *testing.T) {
-	for _, name := range required {
+	for _, name := range settingstest.Required() {
 		t.Setenv(name, "")
 	}
-	got := refusal(t)
-	for _, name := range required {
+	got := settingstest.Refusal(t, measure.Run)
+	for _, name := range settingstest.Required() {
 		if want := name + " is not set; run through `mise run measure`"; !strings.Contains(got, want) {
 			t.Errorf("stderr lacks %q:\n%s", want, got)
 		}
@@ -37,7 +21,7 @@ func TestRunNamesEveryMissingSetting(t *testing.T) {
 }
 
 func TestRunLimitsItsConnections(t *testing.T) {
-	for _, name := range required {
+	for _, name := range settingstest.Required() {
 		t.Setenv(name, "1")
 	}
 	for _, c := range []struct {
@@ -49,7 +33,7 @@ func TestRunLimitsItsConnections(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Setenv("SPIKE_DATABASE_MAX_OPEN_CONNS", c.open)
 			t.Setenv("SPIKE_DATABASE_MAX_IDLE_CONNS", c.idle)
-			if got := refusal(t); !strings.Contains(got, c.want) {
+			if got := settingstest.Refusal(t, measure.Run); !strings.Contains(got, c.want) {
 				t.Errorf("stderr lacks %q:\n%s", c.want, got)
 			}
 		})
