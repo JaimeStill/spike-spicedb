@@ -127,7 +127,7 @@ Two-way. Nothing is tagged or released, and only this repository uses the module
 
 ## Progress
 
-slices 5/5 committed · standards done · spec — · editor —
+slices 5/5 committed · standards done · spec done, no gaps · editor —
 
 ## Decisions
 
