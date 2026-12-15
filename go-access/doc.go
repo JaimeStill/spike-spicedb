@@ -9,9 +9,11 @@
 //
 // # Reads
 //
-// [Authority] offers three reads: Evaluate decides one evaluation,
-// Evaluations decides many in their order, and Search returns the ids of one
-// resource type on which a subject may take an action, a page at a time.
+// [Authority] offers four reads: Evaluate decides one evaluation,
+// Evaluations decides many in their order, Search returns the ids of one
+// resource type on which a subject may take an action, a page at a time, and
+// [Authority.Gather] follows a Search to its last page and returns its ids
+// once each, up to a cap.
 // [Authority.Limits] returns the provider's bounds. The reads exchange these
 // types:
 //
@@ -47,7 +49,8 @@
 //
 // An [Authority] refuses a malformed read before any provider call, each
 // with its own sentinel: [ErrNoEvaluations], [ErrLimit], [ErrTokenMismatch],
-// and [ErrInvalidToken]. A [Relationships] refuses a malformed write the
+// and [ErrInvalidToken]; a gather that passes its cap is refused with
+// [ErrOverCap]. A [Relationships] refuses a malformed write the
 // same way, and never splits one: [ErrNoUpdates],
 // [ErrDuplicateRelationship], [ErrTooManyUpdates], and
 // [ErrTooManyPreconditions].
