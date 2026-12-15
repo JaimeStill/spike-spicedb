@@ -4,10 +4,11 @@
 // from what PostgreSQL records:
 //
 //   - Service restricts and unrestricts a directory, built by New over the
-//     tree's database, a Tree, an event recorder, and an Applier.
+//     tree's database, a Tree, a Recorder, and an Applier.
 //   - Tree is the record of the tree the Service reads and writes.
 //   - Applier is what brings a directory's relationships to its record,
 //     go-access/postgres's Applier in a running program.
+//   - Recorder is the event recorder each change emits its event through.
 //   - State is the state function that Applier reads the record with: the
 //     parent and access_parent a directory must and must not have.
 //   - ErrRoot is the refusal to restrict or unrestrict the root.
@@ -22,5 +23,6 @@
 // restrict, the readers above are still allowed, and after an unrestrict,
 // still refused. The relay finishes it from its event, and since each repeats
 // safely, so does running it again.
+//
 // See docs/ontology.md
 package changes

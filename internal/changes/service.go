@@ -16,8 +16,6 @@ import (
 
 const directory = "directory"
 
-var changed = event.Define[accesspg.Change]("spike.directory.changed")
-
 // Tree is the record of the tree in PostgreSQL that a change reads and
 // writes, through the session it is given. A missing directory's Placement
 // is blobfs.ErrNotFound.
@@ -39,7 +37,7 @@ type Applier interface {
 type Service struct {
 	db       sqlate.Beginner
 	tree     Tree
-	recorder *event.Recorder[*sqlate.Tx]
+	recorder *Recorder
 	applier  Applier
 }
 
@@ -47,7 +45,7 @@ type Service struct {
 // both tree and the sink recorder writes through, and applies each change
 // through applier, whose state function is [State] over the same tree. It
 // panics when any is nil.
-func New(db sqlate.Beginner, tree Tree, recorder *event.Recorder[*sqlate.Tx], applier Applier) *Service {
+func New(db sqlate.Beginner, tree Tree, recorder *Recorder, applier Applier) *Service {
 	if db == nil {
 		panic("changes: New requires a Beginner")
 	}
@@ -114,7 +112,7 @@ func (s *Service) change(ctx context.Context, id string, record record) (string,
 			return accesspg.Change{}, err
 		}
 		change := accesspg.Change{Item: item, Left: left}
-		changed.Raise(q, item.ID, change, event.RaiseOptions{})
+		raiseChanged(q, change)
 		return change, nil
 	}), nil)
 	if err != nil {

@@ -46,7 +46,7 @@ func newStore(catalog *query.Catalog, dialect sqlate.Dialect) (*store, error) {
 		recordRestrictionStmt: stmts.Statement("record_restriction"),
 		liftRestrictionStmt:   stmts.Statement("lift_restriction"),
 		restrictedStmt:        stmts.Statement("restricted_directories").Scan(query.Scalar[string]),
-		placementStmt:         stmts.Statement("directory_placement").Scan(scanPlacement),
+		placementStmt:         stmts.Statement("placement").Scan(scanPlacement),
 	}, nil
 }
 
