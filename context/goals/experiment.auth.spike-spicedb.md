@@ -1,8 +1,8 @@
 # goal · experiment.auth.spike-spicedb
 
-- **State:** brief ready
-- **Task:** service
-- **Branch:** service
+- **State:** idle
+- **Task:** none
+- **Branch:** none
 
 ## Tasks
 
@@ -12,7 +12,7 @@
 4. [x] library-design
 5. [x] libraries
 6. [x] reliable-writes
-7. [ ] service
+7. [x] service
 8. [ ] proof
 9. [ ] answer
 
@@ -133,10 +133,6 @@ Documentation:
 **Door**
 
 Two-way. Nothing is released, and the databases can be rebuilt.
-
-## Progress
-
-slices 4/4 committed · standards done · spec done, 4 gaps: 3 closed, 1 kept as built · editor done
 
 ## Decisions
 
