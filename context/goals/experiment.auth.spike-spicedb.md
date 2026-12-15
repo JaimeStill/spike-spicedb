@@ -1,6 +1,6 @@
 # goal · experiment.auth.spike-spicedb
 
-- **State:** building
+- **State:** brief ready
 - **Task:** access-model
 - **Branch:** access-model
 
