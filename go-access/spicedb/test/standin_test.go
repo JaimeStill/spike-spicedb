@@ -2,7 +2,9 @@ package spicedb_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"strings"
 	"sync"
@@ -30,6 +32,7 @@ type standIn struct {
 	failures  map[string]*rpcstatus.Status
 	dropPairs int
 	found     []*v1.LookupResourcesResponse
+	importErr error
 
 	mu      sync.Mutex
 	keys    []string
@@ -38,6 +41,7 @@ type standIn struct {
 	lookups []*v1.LookupResourcesRequest
 	writes  []*v1.WriteRelationshipsRequest
 	schemas []string
+	imports []*v1.ImportBulkRelationshipsRequest
 }
 
 func (s *standIn) record(ctx context.Context, keep func()) error {
@@ -106,10 +110,30 @@ func (s *standIn) LookupResources(request *v1.LookupResourcesRequest, stream v1.
 }
 
 func (s *standIn) WriteRelationships(ctx context.Context, request *v1.WriteRelationshipsRequest) (*v1.WriteRelationshipsResponse, error) {
-	if err := s.record(ctx, func() { s.writes = append(s.writes, request) }); err != nil {
+	var call int
+	if err := s.record(ctx, func() { s.writes = append(s.writes, request); call = len(s.writes) }); err != nil {
 		return nil, err
 	}
-	return &v1.WriteRelationshipsResponse{WrittenAt: &v1.ZedToken{Token: "written"}}, nil
+	return &v1.WriteRelationshipsResponse{WrittenAt: &v1.ZedToken{Token: fmt.Sprint("written-", call)}}, nil
+}
+
+func (s *standIn) ImportBulkRelationships(stream v1.PermissionsService_ImportBulkRelationshipsServer) error {
+	for {
+		request, err := stream.Recv()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		if err := s.record(stream.Context(), func() { s.imports = append(s.imports, request) }); err != nil {
+			return err
+		}
+	}
+	if s.importErr != nil {
+		return s.importErr
+	}
+	return stream.SendAndClose(&v1.ImportBulkRelationshipsResponse{})
 }
 
 func (s *standIn) WriteSchema(ctx context.Context, request *v1.WriteSchemaRequest) (*v1.WriteSchemaResponse, error) {
@@ -128,7 +152,7 @@ func listen(t *testing.T) net.Listener {
 	return listener
 }
 
-func connect(t *testing.T, endpoint string) *spicedb.Client {
+func connect(t *testing.T, endpoint, key string) *spicedb.Client {
 	t.Helper()
 	client, err := spicedb.New(endpoint, key)
 	if err != nil {
@@ -156,7 +180,7 @@ func serve(t *testing.T, s *standIn) *spicedb.Client {
 			t.Errorf("Serve: %v", err)
 		}
 	})
-	return connect(t, listener.Addr().String())
+	return connect(t, listener.Addr().String(), key)
 }
 
 func refusal(t *testing.T, code codes.Code, reason v1.ErrorReason) error {

@@ -4,7 +4,8 @@
 // to take an action on a resource, and the answer is a decision. It depends
 // on the standard library alone. A provider implements [Reader] and [Writer]
 // over its access engine in a sub-module that a consumer imports once, at
-// the composition root.
+// the composition root, and proves it with the conformance suite in package
+// accesstest.
 //
 // # Reads
 //

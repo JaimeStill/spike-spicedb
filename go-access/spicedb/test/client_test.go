@@ -40,7 +40,7 @@ func TestNew_SucceedsWhileSpiceDBIsDown(t *testing.T) {
 	if err := listener.Close(); err != nil {
 		t.Fatalf("close the listener: %v", err)
 	}
-	client := connect(t, listener.Addr().String())
+	client := connect(t, listener.Addr().String(), key)
 	_, err := access.New(client).Evaluate(t.Context(), access.Freshness{}, evaluation("allowed"))
 	if status.Code(err) != codes.Unavailable {
 		t.Errorf("Evaluate: got %v, want Unavailable", err)

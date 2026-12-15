@@ -46,8 +46,8 @@ func TestWrite_SendsOneRequestAndReturnsItsToken(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Write: %v", err)
 	}
-	if token != "written" {
-		t.Errorf("token: got %q, want %q", token, "written")
+	if token != "written-1" {
+		t.Errorf("token: got %q, want %q", token, "written-1")
 	}
 	resource := &v1.ObjectReference{ObjectType: "document", ObjectId: "plan"}
 	user := &v1.SubjectReference{Object: &v1.ObjectReference{ObjectType: "user", ObjectId: "ana"}}

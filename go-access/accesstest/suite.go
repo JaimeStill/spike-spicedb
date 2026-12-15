@@ -1,0 +1,71 @@
+package accesstest
+
+import (
+	"testing"
+
+	access "github.com/JaimeStill/spike-spicedb/go-access"
+)
+
+// Provider is the provider under test, both interfaces over one engine.
+type Provider interface {
+	access.Reader
+	access.Writer
+}
+
+// Suite is what a provider's test supplies, which the suite can't know.
+// Every field is required.
+type Suite struct {
+	// New returns a provider over an engine that holds the package's model.
+	// Run calls it once for each case.
+	New func(t *testing.T) Provider
+
+	// NewWrongKey returns a provider over the same engine with a key the
+	// engine refuses.
+	NewWrongKey func(t *testing.T) Provider
+
+	// Bulk is how many evaluations the bulk case asks in one call: more than
+	// the provider sends its engine in one request.
+	Bulk int
+}
+
+// Run runs every case as a subtest named for what it proves. It reaches the
+// provider through [access.Authority] and [access.Relationships], as a
+// consumer does. Every object a case names has an id no other case or run
+// uses, and the suite leaves its relationships behind, so it can repeat on
+// one engine. Run panics when a required field is missing.
+func (s Suite) Run(t *testing.T) {
+	t.Helper()
+	switch {
+	case s.New == nil:
+		panic("accesstest: Suite requires New")
+	case s.NewWrongKey == nil:
+		panic("accesstest: Suite requires NewWrongKey")
+	case s.Bulk < 1:
+		panic("accesstest: Suite requires Bulk, at least 1")
+	}
+	for _, c := range []struct {
+		name string
+		run  func(*testing.T, fronts)
+	}{
+		{"writes use TOUCH, and a precondition decides a write", preconditionDecides},
+		{"every write returns a token, and a read at that token reflects it", tokenReflects},
+		{"a bulk check answers in order, split past the provider's cap", s.bulkInOrder},
+		{"a lookup keeps one limit along its cursor", lookupKeepsLimit},
+		{"an unknown permission is an error", unknownPermissionFails},
+		{"a mistyped id is refused, not an error", mistypedIDRefused},
+		{"a wrong key is an error, not a refusal", s.wrongKeyFails},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			c.run(t, front(s.New(t)))
+		})
+	}
+}
+
+type fronts struct {
+	authority     *access.Authority
+	relationships *access.Relationships
+}
+
+func front(p Provider) fronts {
+	return fronts{access.New(p), access.NewRelationships(p)}
+}

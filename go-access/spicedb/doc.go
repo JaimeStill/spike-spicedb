@@ -12,6 +12,8 @@
 //   - [Client.WriteSchema], the schema step the composition root runs
 //     before the first read or write.
 //   - [EvaluationBatch], the most evaluations one request carries.
+//   - [Client.Import], the native bulk import, outside access's standard
+//     tier, and [Imported], its outcome.
 //
 // # Construction
 //
