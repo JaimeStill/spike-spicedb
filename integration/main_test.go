@@ -12,6 +12,8 @@ import (
 
 	v1 "github.com/authzed/authzed-go/proto/authzed/api/v1"
 	authzed "github.com/authzed/authzed-go/v1"
+	"github.com/standards-lab/go-database"
+	"github.com/standards-lab/go-database/postgres"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -21,6 +23,7 @@ import (
 	access "github.com/JaimeStill/spike-spicedb/go-access"
 	"github.com/JaimeStill/spike-spicedb/go-access/spicedb"
 	"github.com/JaimeStill/spike-spicedb/internal/dataset"
+	"github.com/JaimeStill/spike-spicedb/internal/settings"
 	"github.com/JaimeStill/spike-spicedb/internal/tree"
 	"github.com/JaimeStill/spike-spicedb/schema"
 )
@@ -28,6 +31,7 @@ import (
 var (
 	client   *authzed.Client
 	provider *spicedb.Client
+	db       *database.DB
 	records  *tree.Service
 )
 
@@ -45,25 +49,26 @@ func TestMain(m *testing.M) {
 }
 
 func open(ctx context.Context) error {
-	dsn := os.Getenv("DATABASE_DSN")
-	if dsn == "" {
-		return errors.New("DATABASE_DSN is unset; run the suite with `mise run test:integration`")
+	cfg, err := settings.Load("test:integration", database.Config{})
+	if err != nil {
+		return err
 	}
-	endpoint, key := os.Getenv("SPICEDB_ENDPOINT"), os.Getenv("SPICEDB_KEY")
-	if endpoint == "" || key == "" {
-		return errors.New("SPICEDB_ENDPOINT and SPICEDB_KEY are unset; run the suite with `mise run test:integration`")
-	}
-	var err error
-	if provider, err = spicedb.New(endpoint, key); err != nil {
+	if provider, err = spicedb.New(cfg.SpiceDBEndpoint, cfg.SpiceDBKey); err != nil {
 		return err
 	}
 	if err := provider.WriteSchema(ctx, schema.Text); err != nil {
 		return errors.Join(err, closeAll())
 	}
-	if client, err = connect(endpoint, key); err != nil {
+	if client, err = connect(cfg.SpiceDBEndpoint, cfg.SpiceDBKey); err != nil {
 		return errors.Join(fmt.Errorf("open the direct client: %w", err), closeAll())
 	}
-	if records, err = tree.New(ctx, dsn); err != nil {
+	if db, err = postgres.New(cfg.Database); err != nil {
+		return errors.Join(fmt.Errorf("open PostgreSQL: %w", err), closeAll())
+	}
+	if err := db.Start(ctx); err != nil {
+		return errors.Join(fmt.Errorf("open PostgreSQL: %w", err), closeAll())
+	}
+	if records, err = tree.New(ctx, db.Conn()); err != nil {
 		return errors.Join(fmt.Errorf("open the tree: %w", err), closeAll())
 	}
 	return nil
@@ -71,8 +76,8 @@ func open(ctx context.Context) error {
 
 func closeAll() error {
 	var errs []error
-	if records != nil {
-		errs = append(errs, records.Close())
+	if db != nil {
+		errs = append(errs, db.Shutdown(context.Background()))
 	}
 	if client != nil {
 		errs = append(errs, client.Close())

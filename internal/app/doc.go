@@ -1,7 +1,8 @@
 // Package app is the composition root of the scenario program:
 //
-//   - Run opens the tree in PostgreSQL and the access authority in SpiceDB,
-//     writes the schema, runs the scenario over both, and returns the
+//   - Run opens PostgreSQL's connection pool, at go-database's default
+//     size, the tree over it, and the access authority in SpiceDB, writes
+//     the schema, runs the scenario over both, closes them, and returns the
 //     process's exit code.
 //
 // Run alone names the SpiceDB provider; the scenario reads and writes through

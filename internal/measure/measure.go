@@ -5,17 +5,19 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"runtime"
 	"strings"
 	"time"
 
 	"github.com/standards-lab/blobfs"
+	"github.com/standards-lab/go-database"
+	"github.com/standards-lab/go-database/postgres"
 
 	access "github.com/JaimeStill/spike-spicedb/go-access"
 	"github.com/JaimeStill/spike-spicedb/go-access/spicedb"
 	"github.com/JaimeStill/spike-spicedb/internal/dataset"
 	"github.com/JaimeStill/spike-spicedb/internal/lists"
+	"github.com/JaimeStill/spike-spicedb/internal/settings"
 	"github.com/JaimeStill/spike-spicedb/internal/tree"
 	"github.com/JaimeStill/spike-spicedb/schema"
 )
@@ -44,16 +46,23 @@ func Run(ctx context.Context, stdout, stderr io.Writer) int {
 }
 
 func run(ctx context.Context, stdout, progress io.Writer) (passed bool, err error) {
-	cfg, err := loadConfig()
+	cfg, err := settings.Load("measure", database.Config{MaxOpenConns: new(32), MaxIdleConns: new(32)})
 	if err != nil {
 		return false, err
 	}
-	records, err := tree.New(ctx, cfg.databaseDSN)
+	db, err := postgres.New(cfg.Database)
+	if err != nil {
+		return false, fmt.Errorf("open PostgreSQL: %w", err)
+	}
+	defer func() { err = errors.Join(err, db.Shutdown(context.WithoutCancel(ctx))) }()
+	if err := db.Start(ctx); err != nil {
+		return false, fmt.Errorf("open PostgreSQL: %w", err)
+	}
+	records, err := tree.New(ctx, db.Conn())
 	if err != nil {
 		return false, fmt.Errorf("open the tree: %w", err)
 	}
-	defer func() { err = errors.Join(err, records.Close()) }()
-	provider, err := spicedb.New(cfg.spicedbEndpoint, cfg.spicedbKey)
+	provider, err := spicedb.New(cfg.SpiceDBEndpoint, cfg.SpiceDBKey)
 	if err != nil {
 		return false, fmt.Errorf("open the access authority: %w", err)
 	}
@@ -187,29 +196,4 @@ func matching(d dataset.Dataset, term string) int {
 
 func baseName(p string) string {
 	return p[strings.LastIndex(p, "/")+1:]
-}
-
-type config struct {
-	databaseDSN     string
-	spicedbEndpoint string
-	spicedbKey      string
-}
-
-func loadConfig() (config, error) {
-	var cfg config
-	var errs []error
-	for _, v := range []struct {
-		name  string
-		value *string
-	}{
-		{"DATABASE_DSN", &cfg.databaseDSN},
-		{"SPICEDB_ENDPOINT", &cfg.spicedbEndpoint},
-		{"SPICEDB_KEY", &cfg.spicedbKey},
-	} {
-		*v.value = os.Getenv(v.name)
-		if *v.value == "" {
-			errs = append(errs, fmt.Errorf("%s is not set; run through `mise run measure`", v.name))
-		}
-	}
-	return cfg, errors.Join(errs...)
 }

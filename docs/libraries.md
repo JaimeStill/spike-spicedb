@@ -8,7 +8,7 @@ provider; and `go-access/postgres`, the reliable writes and the list filter.
 them. The package documentation of [go-access](../go-access/doc.go),
 [accesstest](../go-access/accesstest/doc.go), and [spicedb](../go-access/spicedb/doc.go) lists what
 each exports. `go-access/postgres` is planned: the task `reliable-writes`, which comes before
-`service`, builds it and sizes the connection pool through go-database.
+`service`, builds it.
 
 Each section states its decisions and the alternatives they reject, and marks its evidence:
 
@@ -151,16 +151,14 @@ This section is the design `reliable-writes` starts from. Neither the outbox nor
 
 ## Connection pools
 
-`reliable-writes` builds what this section describes. Today
-[package tree](../internal/tree/service.go) opens its own pool and hard-codes 32 idle connections.
-
-- `go-access/postgres` takes a sqlate session and opens no pool. The composition root sizes the pool
-  through go-database's `Config`, whose defaults are 25 open and 5 idle.
-- The measure program's load will set at least 32 idle and 32 open connections. **Observed:**
-  with database/sql's default of 2 idle, loading the tree of
-  [the lists at 100,000 items](lists.md#the-run) opened a connection for each write and ran out of
-  local ports at about 80,000 files (commit `a8d76cf`).
-- Rejected: the constant in the library, which no composition root could size.
+- Each program's composition root, and the integration suite, opens one pool through go-database and
+  closes it. [Package tree](../internal/tree/service.go) takes the pool and never closes it.
+- The pools take go-database's defaults, 25 open and 5 idle connections, except the measure
+  program's, which allows 32 open and 32 idle. **Observed:** with database/sql's default of 2 idle,
+  loading the tree of [the lists at 100,000 items](lists.md#the-run) opened a connection for each
+  write and ran out of local ports at about 80,000 files (commit `a8d76cf`).
+- `go-access/postgres`, which `reliable-writes` builds, will take a sqlate session and open no pool.
+- Rejected: a constant in the package that uses the pool, which no composition root could size.
 
 ## The conformance suite
 

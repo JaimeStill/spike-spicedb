@@ -18,8 +18,7 @@ run() {
   export POSTGRES_PORT=$4 SPICEDB_PORT=$5
   echo "integration: $project"
   docker compose -p "$project" up -d --wait --build &&
-    DATABASE_DSN="postgres://app:app@127.0.0.1:$POSTGRES_PORT/app?sslmode=disable" \
-      SPICEDB_ENDPOINT="127.0.0.1:$SPICEDB_PORT" SPICEDB_KEY=spike-spicedb \
+    SPICEDB_ENDPOINT="127.0.0.1:$SPICEDB_PORT" SPICEDB_KEY=spike-spicedb \
       go -C "$module" test -race -tags integration -count=1 -v "$packages"
 }
 
@@ -38,8 +37,11 @@ trap 'exit 143' TERM
 fail=0
 run spike-spicedb-conformance go-access/spicedb ./... \
   "${CONFORMANCE_POSTGRES_PORT:-5449}" "${CONFORMANCE_SPICEDB_PORT:-50054}" || fail=1
-run spike-spicedb-test . ./integration/... \
-  "${INTEGRATION_POSTGRES_PORT:-5447}" "${INTEGRATION_SPICEDB_PORT:-50052}" || fail=1
+integration_postgres_port=${INTEGRATION_POSTGRES_PORT:-5447}
+SPIKE_DATABASE_HOST=127.0.0.1 SPIKE_DATABASE_PORT=$integration_postgres_port \
+  SPIKE_DATABASE_NAME=app SPIKE_DATABASE_USER=app SPIKE_DATABASE_PASSWORD=app \
+  run spike-spicedb-test . ./integration/... \
+  "$integration_postgres_port" "${INTEGRATION_SPICEDB_PORT:-50052}" || fail=1
 if [ "$fail" -ne 0 ]; then
   echo "FAIL: a suite failed; its output is above" >&2
 fi

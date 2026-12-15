@@ -2,10 +2,10 @@
 // directories and files, and the spike's record of which directories are
 // restricted.
 //
-//   - Service opens the database, brings blobfs's schema and the spike's own
-//     to their latest migrations, and reads and writes both, built by New;
-//     its DB is the session other packages' statements read the tree
-//     through.
+//   - Service brings blobfs's schema and the spike's own to their latest
+//     migrations, and reads and writes both, built by New over the
+//     composition root's pool; its DB is the session other packages'
+//     statements read the tree through.
 //   - Source and Table name the spike's migration set and its history table,
 //     which sit above blobfs's set.
 //

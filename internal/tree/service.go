@@ -3,11 +3,9 @@ package tree
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"strings"
 
-	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/standards-lab/blobfs"
 	"github.com/standards-lab/blobfs/data"
 	blobfspg "github.com/standards-lab/blobfs/postgres"
@@ -16,23 +14,19 @@ import (
 	"github.com/standards-lab/sqlate/query"
 )
 
-const idleConnections = 32
-
 // Service is the tree in PostgreSQL: blobfs's directories and files and the
 // restricted directories. Its methods are safe for concurrent use.
 type Service struct {
-	pool  *sql.DB
 	db    *sqlate.DB
 	blobs *data.Store
 	store *store
 }
 
-// New opens the PostgreSQL that dsn names, applies blobfs's migrations and
-// then the spike's, and verifies every statement against the schema. Its
-// pool keeps up to 32 connections open between uses, so concurrent writers
-// reuse them rather than open one for each write. The caller closes the
-// Service.
-func New(ctx context.Context, dsn string) (*Service, error) {
+// New applies blobfs's migrations and then the spike's to the PostgreSQL
+// that pool reaches, and verifies every statement against the schema. The
+// caller sizes pool, and closes it once done with the Service, or when New
+// fails. A nil pool panics.
+func New(ctx context.Context, pool *sql.DB) (*Service, error) {
 	dialect := sqlatepg.Dialect{}
 	catalog, err := query.NewCatalog(sqlatepg.Patterns(), data.Patterns())
 	if err != nil {
@@ -46,21 +40,11 @@ func New(ctx context.Context, dsn string) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	pool, err := sql.Open("pgx", dsn)
-	if err != nil {
+	s := &Service{db: sqlate.Wrap(pool, dialect), blobs: blobs, store: st}
+	if err := s.migrate(ctx); err != nil {
 		return nil, err
 	}
-	pool.SetMaxIdleConns(idleConnections)
-	s := &Service{pool: pool, db: sqlate.Wrap(pool, dialect), blobs: blobs, store: st}
-	if err := s.migrate(ctx); err != nil {
-		return nil, errors.Join(err, s.Close())
-	}
 	return s, nil
-}
-
-// Close closes the database's connections.
-func (s *Service) Close() error {
-	return s.pool.Close()
 }
 
 // DB returns the session over the tree's database, for the statements of

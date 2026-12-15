@@ -1,9 +1,10 @@
 // Package measure is the composition root of the measure program:
 //
-//   - Run opens the tree in PostgreSQL and the access authority in SpiceDB,
+//   - Run opens PostgreSQL's connection pool, of at most 32 open and 32 idle
+//     connections, the tree over it, and the access authority in SpiceDB,
 //     writes the schema, loads the dataset of Seed with dataset's default
 //     Options, measures every reader, writes the results table and the
-//     verdict, and returns the process's exit code.
+//     verdict, closes both, and returns the process's exit code.
 //   - Seed is the dataset's seed, Runs how many timed runs each measure
 //     takes, and Term the search term timed.
 //   - Summarize gives a measure's Summary, its p50, p95, and max, and

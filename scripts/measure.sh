@@ -12,6 +12,7 @@ stack=(docker compose -p spike-spicedb-measure)
 
 trap '"${stack[@]}" down -v' EXIT
 "${stack[@]}" up -d --wait --build
-DATABASE_DSN="postgres://app:app@127.0.0.1:$POSTGRES_PORT/app?sslmode=disable" \
+SPIKE_DATABASE_HOST=127.0.0.1 SPIKE_DATABASE_PORT="$POSTGRES_PORT" SPIKE_DATABASE_NAME=app \
+  SPIKE_DATABASE_USER=app SPIKE_DATABASE_PASSWORD=app \
   SPICEDB_ENDPOINT="127.0.0.1:$SPICEDB_PORT" SPICEDB_KEY=spike-spicedb \
   go run ./cmd/measure

@@ -52,8 +52,7 @@
 // The suite writes the schema before any test, then each test writes
 // relationships of its own, under UUIDs no other test uses, and checks at
 // least as fresh as its write. The tests that write the tree add
-// directories under the root with names no other test uses. DATABASE_DSN
-// names the PostgreSQL, and SPICEDB_ENDPOINT and SPICEDB_KEY the SpiceDB;
+// directories under the root with names no other test uses.
 // `mise run test:integration` starts a stack of the suite's own and sets
-// them.
+// the variables that package settings reads to reach it.
 package integration

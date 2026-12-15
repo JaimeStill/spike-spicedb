@@ -39,6 +39,12 @@ github.com/standards-lab/blobfs v0.9.0 h1:KAkH7Yvdnb+0fOk6F8NcZgfyfMKaQqyp7wsTf9
 github.com/standards-lab/blobfs v0.9.0/go.mod h1:yXCwMkhxcj1UAKtctckG7wf/wD0J7VfpVejxAXkPS4g=
 github.com/standards-lab/blobfs/postgres v0.7.0 h1:3JcUcdIjWxW8q+TAXaE+ayPujC8U1Sh3kTOr8vEoSWs=
 github.com/standards-lab/blobfs/postgres v0.7.0/go.mod h1:FN7O8gaNqoHTpebEcYlOKV5dopzSdN0AT7F2sddo0XE=
+github.com/standards-lab/go-core v0.15.0 h1:yYjuUDlI7CupvtHJMT9Db7dAzNug3QJPGAEVruhIJI8=
+github.com/standards-lab/go-core v0.15.0/go.mod h1:Yl/R+gM9YWczsePBCKXdPGh3FSdZ/5i8SapLIh3BDHU=
+github.com/standards-lab/go-database v0.14.0 h1:/NLH6VXyjNMDsW5d8nODjpmp8j+/idaCgPfKafQY3uY=
+github.com/standards-lab/go-database v0.14.0/go.mod h1:NJN2ZwhLNeS9idZWGRSrVRh+8XzWc85MLrRo3IHhh+Y=
+github.com/standards-lab/go-database/postgres v0.8.0 h1:pnh7aGOH/a9lmV5vZbvk1Dv8Qn1BpG4sYgKFNpkN/zc=
+github.com/standards-lab/go-database/postgres v0.8.0/go.mod h1:p69PuBxYyqk5hBR1f33rg3fSjv+sxWkvrBs1/H0H4do=
 github.com/standards-lab/sqlate v0.9.0 h1:YTqnCzLm0yoXikJfy07Z2K/VG55nn/JNJQ+ke2Umu+Q=
 github.com/standards-lab/sqlate v0.9.0/go.mod h1:pikNmGf/z3x46SBWFXgt/xKIDZuquSgCoXy5OWBFFR4=
 github.com/standards-lab/sqlate/postgres v0.10.0 h1:SUQ0XHD3KtHZFGlikXaAm06lT8jT5B0VoKTXfzLSxhQ=
