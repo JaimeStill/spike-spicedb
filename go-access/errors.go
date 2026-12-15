@@ -4,8 +4,8 @@ import "errors"
 
 // Each sentinel names one read an [Authority], or one write a
 // [Relationships], refuses before any provider call, except [ErrOverCap],
-// which [Authority.Gather] returns once its pages pass its cap. A refusal
-// wraps its sentinel with the detail, so errors.Is matches it.
+// which [Authority.Gather] returns once its pages pass its cap. A refusal is
+// its sentinel or wraps it with the detail, so errors.Is matches it.
 var (
 	// ErrNoEvaluations refuses an Evaluations call with no evaluations.
 	ErrNoEvaluations = errors.New("access: no evaluations")
