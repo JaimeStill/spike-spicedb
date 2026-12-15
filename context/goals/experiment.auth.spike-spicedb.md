@@ -133,7 +133,8 @@ revisiting that task.
 
 ## Progress
 
-slices 0/4 committed · standards — · spec — · editor —
+slices 1/4 committed · standards — · spec — · editor —
+- escalation, before slice 2: the suite's mise task, development stack or its own? awaiting the architect
 
 ## Decisions
 
