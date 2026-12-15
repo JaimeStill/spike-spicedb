@@ -334,15 +334,18 @@ func TestSharedWithMeRefusesPastTheCap(t *testing.T) {
 
 func TestSharedWithMeDefaultsItsCap(t *testing.T) {
 	for _, maxGrants := range []int{0, -1} {
-		a := &authority{granted: map[string][]string{}}
-		s, _ := newService(t, a)
-		_, _ = s.SharedWithMe(t.Context(), callerID, lists.Page{}, lists.ListOptions{MaxGrants: maxGrants})
-		if len(a.lookups) != 2 {
-			t.Fatalf("MaxGrants %d: %d lookups, want 2", maxGrants, len(a.lookups))
-		}
-		for _, l := range a.lookups {
-			if l.page.Limit != access.LookupBatch {
-				t.Errorf("MaxGrants %d: a limit of %d, want %d", maxGrants, l.page.Limit, access.LookupBatch)
+		for _, tc := range []struct {
+			grants  int
+			refused bool
+		}{
+			{lists.DefaultMaxGrants, false},
+			{lists.DefaultMaxGrants + 1, true},
+		} {
+			a := &authority{granted: map[string][]string{"directory": ids("d", tc.grants)}}
+			s, _ := newService(t, a)
+			_, err := s.SharedWithMe(t.Context(), callerID, lists.Page{}, lists.ListOptions{MaxGrants: maxGrants})
+			if refused := errors.Is(err, lists.ErrTooManyGrants); refused != tc.refused {
+				t.Errorf("MaxGrants %d, %d grants: %v, want refused %t", maxGrants, tc.grants, err, tc.refused)
 			}
 		}
 	}
@@ -377,6 +380,9 @@ func TestSharedWithMePassesItsFreshness(t *testing.T) {
 		a := &authority{granted: map[string][]string{}}
 		s, _ := newService(t, a)
 		_, _ = s.SharedWithMe(t.Context(), callerID, lists.Page{}, opts)
+		if len(a.lookups) != 2 {
+			t.Fatalf("%d lookups, want 2", len(a.lookups))
+		}
 		for _, l := range a.lookups {
 			if l.freshness != opts.Freshness {
 				t.Errorf("a lookup carried %v, want %v", l.freshness, opts.Freshness)
