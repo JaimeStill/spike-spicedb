@@ -28,6 +28,20 @@
 //     directory's cursor on another, and polls a page without a token until
 //     it agrees. It runs before the parallel tests, so the root holds the
 //     dataset's directories alone.
+//   - the shared with me test walks every page of what is shared with each
+//     named reader, the root's viewer, and a caller with no grants, and
+//     compares the entries and totals with SpiceDB's own bulk checks of
+//     granted on every item. It counts SpiceDB's lookups on each page, lists
+//     or refuses a reader at and below the cap on its grants, follows a
+//     lookup along its cursor, refuses a cursor from another list or caller,
+//     and polls a list without a token until it agrees.
+//   - the search test walks every page of several terms' matches for the same
+//     callers, the root's owner, and an owner above a restricted directory,
+//     and compares them with SpiceDB's own bulk checks of open and manage on
+//     every item whose name holds the term. It counts SpiceDB's calls on each
+//     page, matches a term's wildcards literally, refuses a cap below the
+//     grants and a cursor from another search, and polls a search without a
+//     token until it agrees.
 //   - the large directory test lists a directory with more restricted
 //     children than one bulk check takes, two checks each, for an owner above
 //     them, who sees those it may not open by name alone, and for a viewer
