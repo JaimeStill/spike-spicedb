@@ -11,6 +11,7 @@ how a request names its caller.
 | `GET /api/directories/{id}` | a directory's id, parent, name, version, and whether it is restricted |
 | `GET /api/files/{id}` | a file's id, parent, name, version, type, and size |
 | `GET /api/directories/{id}/entries` | one page of what the caller may see in the directory |
+| `GET /api/directories/{id}/access`, `GET /api/files/{id}/access` | one page of the grants that give access to the item ([Who has access](#who-has-access)) |
 | `GET /api/shared` | one page of the items the caller holds a grant on |
 | `GET /api/search?q=` | one page of the items the caller may see whose names contain `q` |
 | `POST /api/directories/{id}/directories` | 201: the record of the directory created in the directory |
@@ -117,12 +118,55 @@ made again.
 ## Lists
 
 A list takes `size`, from 1 to 1,000 and 50 by default, and `cursor`, the `next` of the page before.
-Each page gives the exact `total` of the whole list. An entry with `name_only` true is a restricted
-directory that the caller manages but can't open.
+Each page but one of [who has access](#who-has-access) gives the exact `total` of the whole list. An
+entry with `name_only` true is a restricted directory that the caller manages but can't open.
 
-What a list holds can lag a change to a grant by a few seconds. Opening an item never does, and
-neither does the check on a directory before its page
-([Freshness](libraries.md#freshness)).
+What a list of items holds can lag a change to a grant by a few seconds. Opening an item never does,
+and neither does the check on a directory before its page ([Freshness](libraries.md#freshness)).
+
+### Who has access
+
+`GET /api/directories/{id}/access` and `GET /api/files/{id}/access` list the grants that give access
+to an item. Each checks `share` on the item, which an owner of it or of any directory above it has.
+
+```json
+{
+  "items": [
+    {
+      "holder": {"kind": "user", "id": "paula"},
+      "role": "owner",
+      "on": {"kind": "directory", "id": "01a275db-9cde-7661-b15d-b6ccfb021ce9"},
+      "manage_only": false
+    }
+  ],
+  "page": 1,
+  "size": 50,
+  "more": false
+}
+```
+
+- `holder` is a `user` or a `group`. A group is listed as the group, never as its members, so the
+  list doesn't name every person with access.
+- `role` is `viewer`, `editor`, or `owner`, and `on` is the item or the directory above it that the
+  grant was made on. `on` gives no name, because the caller may not be able to see that directory.
+- The item's own grants come first, then those of each directory above it, nearest first.
+- Above a restricted directory, only owners' grants reach the item. They have `manage_only` true:
+  the holder can manage the item, and this grant doesn't let it open the item. A viewer's or an
+  editor's grant there gives nothing on the item, so it isn't listed.
+- There is no `total`. An exact one would need reading every grant for each page.
+- PostgreSQL says which directories are above the item and which are restricted. So while a move, a
+  restrict, or an unrestrict is [recorded and not yet applied](#recorded-not-yet-applied), the list
+  already shows what it will give.
+
+The list shows an applied grant or revoke at once, and every page checks `share` again. These can
+change between two pages:
+
+- If the item, or a directory above it, has moved, been restricted, or been unrestricted in a way
+  that changes what the list holds, the next page is a 409. Start again without a cursor.
+- If a grant changes on the directory the list is partway through, later pages still show that
+  directory's grants as they were when the list reached it. So no page skips or repeats a grant.
+  Directories the list hasn't reached are read as they are by then. A list begun again shows the
+  change.
 
 ## Errors
 
@@ -134,7 +178,7 @@ Errors are [problem documents](https://www.rfc-editor.org/rfc/rfc9457):
 | 401 | the header is missing, repeated, or malformed |
 | 403 | the operation is refused to a caller who may open or manage the item ([What a refusal reveals](#what-a-refusal-reveals)) |
 | 404 | the item, or the directory it would move into, is missing, pending, or being deleted, or the caller may neither open nor manage it |
-| 409 | the caller holds more than 10,000 grants, so a list would be partial; a directory changed while a change to it, or a create in it or a move into it, was being checked; the name is taken; a directory would move into itself or beneath itself; or a directory would be below the level limit |
+| 409 | the caller holds more than 10,000 grants, so a list would be partial; a directory changed while a change to it, or a create in it or a move into it, was being checked; the name is taken; a directory would move into itself or beneath itself; a directory would be below the level limit; or the directories above an item changed between two pages of who has access to it |
 | 412 | the item to rename or move isn't at the version in `If-Match` |
 | 413 | the body is over 16 KiB |
 | 428 | a rename or a move has no `If-Match` |

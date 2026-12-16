@@ -27,6 +27,8 @@ Each section states its decisions and the alternatives they reject, and marks it
   request order; and Resource Search, which pages by a limit and an opaque token. Every read
   carries a freshness choice, which AuthZEN lacks. Subject Search and Action Search are left out,
   because nothing here uses them.
+- Reading relationships themselves is an interface of its own, `RelationshipReader`, behind a front
+  of its own, `Inspector`, described [below](#reading-relationships).
 - Writes are a second interface, since AuthZEN has none. A write applies `TOUCH` and `DELETE`
   updates atomically under preconditions and returns the provider's token. A write over the
   provider's per-call maximum of updates or preconditions is refused, never split, so a caller
@@ -40,6 +42,35 @@ Each section states its decisions and the alternatives they reject, and marks it
   service's, built on the tier.
 - Rejected: SpiceDB's own vocabulary, renamed to be neutral. It would carry one engine's shape
   into every consumer; AuthZEN is an engine-neutral standard.
+
+## Reading relationships
+
+A list of who has access shows grants as they were given, which no decision read returns. So the
+tier offers one paged read of the relationships written on one resource,
+[`Inspector.Relationships`](../go-access/inspector.go), and can narrow it to one relation.
+
+- It is apart from `Reader` and `Authority`, so a consumer of decisions never holds it. In the
+  service, only [package sharing](../internal/sharing/doc.go) does.
+- It returns only what is written on the resource, inherits nothing, and leaves a group as a group.
+- **SpiceDB binds a cursor to its limit.** **Observed:** continuing a cursor under another limit is
+  `InvalidArgument` (`TestSpiceDBRefusesACursorUnderAnotherLimit`). One page of an access list spans
+  several resources, so it asks each for only what the page still has room for. The provider
+  therefore sends every request at one limit, 1,000, and stops the stream once it has the page. So a
+  read can change its limit along its token, where a Resource Search can't.
+- **SpiceDB continues a cursor at its first page's revision, even when fully consistent.**
+  **Documented:** the [consistency middleware][middleware] always takes the cursor's revision.
+  **Observed:** a page read after every relationship was deleted still returns them, and a read
+  begun again returns none (`TestReadRelationships_ContinuesAtTheFirstPagesRevision`). The tier's contract
+  allows it: a later page is at least as fresh as the first. [The
+  service](service.md#who-has-access) says what that means for its list.
+- **Documented:** SpiceDB refuses a cursor once its revision is past the
+  [garbage collection window][gc]. The provider reports that, and a cursor SpiceDB can't read, as
+  `ErrInvalidToken`, which the service answers with a 400.
+- Rejected: reading each resource's grants again from the start for every page, which would show a
+  change on the next page. Each page would cost more than the one before, and it would depend on an
+  order SpiceDB doesn't promise.
+- Rejected: the read as a method of `Reader`, which would give relationships to every consumer of
+  decisions.
 
 ## The schema
 
@@ -289,8 +320,8 @@ caller last opened the item. blobfs compares that version as it updates the item
 ## The conformance suite
 
 - `accesstest.Suite` is a struct whose `Run` method runs every case against a provider, through
-  `Authority` and `Relationships`, as a consumer does. It is in the base module and imports only the
-  standard library beyond it.
+  `Authority`, `Inspector`, and `Relationships`, as a consumer does. It is in the base module and
+  imports only the standard library beyond it.
 - A provider's test fills the struct's three fields with what the suite can't know. `New` builds a
   provider whose engine holds the suite's model. `NewWrongKey` builds one with a key the engine
   refuses. `Bulk` is a count of evaluations past what the provider sends in one request.
@@ -313,18 +344,22 @@ caller last opened the item. blobfs compares that version as it updates the item
 | Every write returns a token, and a read at that token reflects it | 4 |
 | A bulk check answers in order, split past the provider's cap | 6 |
 | A lookup keeps one limit along its cursor | 6 |
+| A read of relationships pages through a resource's own, each once | none |
+| A read of relationships keeps to its limit, which can change along its token | 6 |
+| A read of relationships reflects the last write | none |
 | An unknown permission is an error | 3 |
 | A mistyped id is refused, not an error | none |
 | A wrong key is an error, not a refusal | none |
 
-- The last two cases prove behavior that no rule covers. **Observed:** SpiceDB refuses a mistyped id
-  and fails a wrong preshared key with `PermissionDenied`
-  ([Errors and refused checks](spicedb-setup.md#errors-and-refused-checks)).
+- Four cases prove behavior that no rule covers. Of the last two, **Observed:** SpiceDB refuses a
+  mistyped id and fails a wrong preshared key with `PermissionDenied` ([Errors and refused
+  checks](spicedb-setup.md#errors-and-refused-checks)).
 - The suite proves rule 3 only in part: neither it nor the tier refuses an action that names a
   relation.
 - The suite proves no other rule. The service enforces rule 1 for a directory's create and move, and
-  nothing enforces it for groups yet; the tier holds rule 5 by offering no relationship read; and
-  the service's UUIDs and the check's schema validation hold rule 7.
+  nothing enforces it for groups yet; the tier holds rule 5 by [keeping its one relationship
+  read](#reading-relationships) out of `Authority`; and the service's UUIDs and the check's schema
+  validation hold rule 7.
 
 ## Left out of the tier
 
@@ -369,6 +404,8 @@ caller last opened the item. blobfs compares that version as it updates the item
 [authzen]: https://openid.net/specs/authorization-api-1_0.html
 [best]: https://authzed.com/docs/spicedb/best-practices
 [consistency]: https://authzed.com/docs/spicedb/concepts/consistency
+[middleware]: https://github.com/authzed/spicedb/blob/v1.58.0/pkg/middleware/consistency/consistency.go
+[gc]: https://github.com/authzed/spicedb/blob/v1.58.0/pkg/cmd/datastore/datastore.go#L120
 [fdw]: https://authzed.com/docs/spicedb/ops/postgres-fdw
 [sqlate]: https://github.com/standards-lab/sqlate/blob/v0.9.0/docs/concepts.md#patterns-and-includes
 [page]: ../internal/lists/statements/directory_page.sql

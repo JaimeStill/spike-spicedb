@@ -20,6 +20,7 @@ import (
 	"github.com/JaimeStill/spike-spicedb/internal/items"
 	"github.com/JaimeStill/spike-spicedb/internal/lists"
 	"github.com/JaimeStill/spike-spicedb/internal/settings"
+	"github.com/JaimeStill/spike-spicedb/internal/sharing"
 	"github.com/JaimeStill/spike-spicedb/internal/tree"
 )
 
@@ -43,6 +44,7 @@ type Nodes struct {
 	Database        *graph.Node[*database.DB]
 	AccessProvider  *graph.Node[*AccessProvider]
 	Authority       *graph.Node[*access.Authority]
+	Inspector       *graph.Node[*access.Inspector]
 	Relationships   *graph.Node[*access.Relationships]
 	Outbox          *graph.Node[*outbox.Outbox]
 	Recorder        *graph.Node[*changes.Recorder]
@@ -51,6 +53,7 @@ type Nodes struct {
 	Applier    *graph.Node[*accesspg.Applier]
 	Changes    *graph.Node[*changes.Service]
 	Lists      *graph.Node[*lists.Service]
+	Sharing    *graph.Node[*sharing.Service]
 	Items      *graph.Node[*items.Service]
 	Statements *graph.Node[*Statements]
 

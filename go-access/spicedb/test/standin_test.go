@@ -32,6 +32,7 @@ type standIn struct {
 	failures  map[string]*rpcstatus.Status
 	dropPairs int
 	found     []*v1.LookupResourcesResponse
+	held      []*v1.ReadRelationshipsResponse
 	importErr error
 
 	mu      sync.Mutex
@@ -39,6 +40,7 @@ type standIn struct {
 	checks  []*v1.CheckPermissionRequest
 	bulks   []*v1.CheckBulkPermissionsRequest
 	lookups []*v1.LookupResourcesRequest
+	reads   []*v1.ReadRelationshipsRequest
 	writes  []*v1.WriteRelationshipsRequest
 	schemas []string
 	imports []*v1.ImportBulkRelationshipsRequest
@@ -102,6 +104,24 @@ func (s *standIn) LookupResources(request *v1.LookupResourcesRequest, stream v1.
 		}
 	}
 	for _, response := range s.found[start:min(start+int(request.OptionalLimit), len(s.found))] {
+		if err := stream.Send(response); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *standIn) ReadRelationships(request *v1.ReadRelationshipsRequest, stream v1.PermissionsService_ReadRelationshipsServer) error {
+	if err := s.record(stream.Context(), func() { s.reads = append(s.reads, request) }); err != nil {
+		return err
+	}
+	start := 0
+	for i, response := range s.held {
+		if request.OptionalCursor != nil && response.AfterResultCursor.GetToken() == request.OptionalCursor.Token {
+			start = i + 1
+		}
+	}
+	for _, response := range s.held[start:min(start+int(request.OptionalLimit), len(s.held))] {
 		if err := stream.Send(response); err != nil {
 			return err
 		}

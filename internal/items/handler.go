@@ -18,6 +18,7 @@ import (
 	"github.com/JaimeStill/spike-spicedb/internal/changes"
 	"github.com/JaimeStill/spike-spicedb/internal/identity"
 	"github.com/JaimeStill/spike-spicedb/internal/lists"
+	"github.com/JaimeStill/spike-spicedb/internal/sharing"
 	"github.com/JaimeStill/spike-spicedb/internal/tree"
 )
 
@@ -43,6 +44,8 @@ type handler struct {
 //   - GET /directories/{id} opens a directory, and GET /files/{id} a file.
 //     The ETag is the record's version, as If-Match takes it.
 //   - GET /directories/{id}/entries is one page of a directory.
+//   - GET /directories/{id}/access and GET /files/{id}/access are one page of
+//     the grants that give access to the item.
 //   - POST /directories/{id}/directories creates a directory in the directory,
 //     and POST /directories/{id}/files a file. Each takes a JSON object, a
 //     [CreateDirectory] or a [CreateFile], and answers 201 with the new item's
@@ -75,6 +78,7 @@ func Routes(service *Service, logger *slog.Logger) []*web.Group {
 	directories, files, shared, search := group("/directories"), group("/files"), group("/shared"), group("/search")
 	directories.HandleErr("GET", "/{id}", h.openDirectory)
 	directories.HandleErr("GET", "/{id}/entries", h.directoryPage)
+	directories.HandleErr("GET", "/{id}/access", h.accessList(directoryType))
 	directories.HandleErr("POST", "/{id}/directories", h.createDirectory)
 	directories.HandleErr("POST", "/{id}/files", h.createFile)
 	directories.HandleErr("POST", "/{id}/restrict", onDirectory(service.Restrict))
@@ -82,6 +86,7 @@ func Routes(service *Service, logger *slog.Logger) []*web.Group {
 	directories.HandleErr("POST", "/{id}/rename", atVersion(directoryType, service.Rename))
 	directories.HandleErr("POST", "/{id}/move", atVersion(directoryType, service.Move))
 	files.HandleErr("GET", "/{id}", h.openFile)
+	files.HandleErr("GET", "/{id}/access", h.accessList(fileType))
 	files.HandleErr("POST", "/{id}/rename", atVersion(fileType, service.Rename))
 	files.HandleErr("POST", "/{id}/move", atVersion(fileType, service.Move))
 	shared.HandleErr("GET", "", h.sharedWithMe)
@@ -178,6 +183,28 @@ func (h *handler) directoryPage(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	return writeListing(w, q, listing)
+}
+
+func (h *handler) accessList(itemType string) func(http.ResponseWriter, *http.Request) error {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		id, err := web.PathUUID(r, "id")
+		if err != nil {
+			return err
+		}
+		q, err := parsePage(r)
+		if err != nil {
+			return err
+		}
+		if err := refuseFilters(q.Filters); err != nil {
+			return err
+		}
+		item, page := access.Resource{Type: itemType, ID: id}, sharing.Page{Size: q.Size, After: sharing.Cursor(q.Cursor)}
+		list, err := h.service.AccessList(r.Context(), identity.Caller(r.Context()), item, page)
+		if err != nil {
+			return err
+		}
+		return writeAccessPage(w, q, list)
+	}
 }
 
 func onDirectory(run func(ctx context.Context, caller, id string) error) func(http.ResponseWriter, *http.Request) error {
@@ -311,6 +338,32 @@ func writeListing(w http.ResponseWriter, q web.Query, listing lists.Listing) err
 	return web.WriteJSON(w, http.StatusOK, web.NewPage(entries, q, web.Paging{Total: &listing.Total, More: next != "", Next: next}))
 }
 
+type reference struct {
+	Kind string `json:"kind"`
+	ID   string `json:"id"`
+}
+
+type grant struct {
+	Holder     reference    `json:"holder"`
+	Role       sharing.Role `json:"role"`
+	On         reference    `json:"on"`
+	ManageOnly bool         `json:"manage_only"`
+}
+
+func writeAccessPage(w http.ResponseWriter, q web.Query, list sharing.AccessPage) error {
+	grants := make([]grant, len(list.Grants))
+	for i, g := range list.Grants {
+		grants[i] = grant{
+			Holder:     reference{Kind: g.Holder.Type, ID: g.Holder.ID},
+			Role:       g.Role,
+			On:         reference{Kind: g.On.Type, ID: g.On.ID},
+			ManageOnly: g.ManageOnly,
+		}
+	}
+	next := string(list.Next)
+	return web.WriteJSON(w, http.StatusOK, web.NewPage(grants, q, web.Paging{More: next != "", Next: next}))
+}
+
 func problem(err error) (web.Problem, bool) {
 	if e, ok := errors.AsType[*NotAppliedError](err); ok {
 		return web.Problem{
@@ -341,16 +394,20 @@ func problem(err error) (web.Problem, bool) {
 		return web.Problem{Status: http.StatusConflict, Detail: "a directory would be below the level limit"}, true
 	case errors.Is(err, blobfs.ErrNameTaken), errors.Is(err, blobfs.ErrDeleting):
 		return web.Problem{Status: http.StatusConflict, Detail: "the name is taken in that directory"}, true
-	case errors.Is(err, ErrNotFound), errors.Is(err, blobfs.ErrNotFound):
+	case errors.Is(err, ErrNotFound), errors.Is(err, blobfs.ErrNotFound), errors.Is(err, sharing.ErrNotFound):
 		return web.Problem{Status: http.StatusNotFound}, true
 	case errors.Is(err, ErrForbidden):
 		return web.Problem{Status: http.StatusForbidden}, true
-	case errors.Is(err, lists.ErrCursor):
+	case errors.Is(err, sharing.ErrTreeChanged):
+		return web.Problem{Status: http.StatusConflict, Detail: "a directory above the item changed since the page before; list from the start again"}, true
+	case errors.Is(err, lists.ErrCursor), errors.Is(err, sharing.ErrCursor):
 		return web.Problem{Status: http.StatusBadRequest, Detail: "the cursor doesn't continue this list"}, true
 	case errors.Is(err, lists.ErrTooManyGrants):
 		return web.Problem{Status: http.StatusConflict, Detail: "the caller holds more grants than a list takes"}, true
 	case errors.Is(err, ErrUnanswered), errors.Is(err, lists.ErrUnanswered):
 		return web.Problem{Status: http.StatusServiceUnavailable, Detail: "the caller's access could not be checked"}, true
+	case errors.Is(err, sharing.ErrUnanswered):
+		return web.Problem{Status: http.StatusServiceUnavailable, Detail: "the item's grants could not be read"}, true
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, sqlate.ErrConnectionFailed):
 		return web.Problem{Status: http.StatusServiceUnavailable}, true
 	}

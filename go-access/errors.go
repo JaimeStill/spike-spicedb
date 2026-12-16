@@ -2,26 +2,31 @@ package access
 
 import "errors"
 
-// Each sentinel names one read an [Authority], or one write a
-// [Relationships], refuses before any provider call, except two:
+// Each sentinel names one read an [Authority] or an [Inspector], or one write
+// a [Relationships], refuses before any provider call, except three:
 // [ErrOverCap], which [Authority.Gather] returns once its pages pass its cap,
-// and [ErrPreconditionFailed], which a [Writer] returns. A refusal is its
-// sentinel or wraps it with the detail, so errors.Is matches it.
+// [ErrInvalidToken], which a [RelationshipReader] also returns, and
+// [ErrPreconditionFailed], which a [Writer] returns. A refusal is its sentinel
+// or wraps it with the detail, so errors.Is matches it.
 var (
 	// ErrNoEvaluations refuses an Evaluations call with no evaluations.
 	ErrNoEvaluations = errors.New("access: no evaluations")
 
 	// ErrLimit refuses a search whose limit is outside 1 to the provider's
-	// Limits.MaxSearch.
-	ErrLimit = errors.New("access: search limit out of range")
+	// Limits.MaxSearch, and a read of relationships whose limit is outside 1
+	// to its Limits.MaxRelationships.
+	ErrLimit = errors.New("access: limit out of range")
 
 	// ErrTokenMismatch refuses a search continued under a different subject,
-	// action, resource type, limit, or freshness than its first page used.
-	ErrTokenMismatch = errors.New("access: search token from a different search")
+	// action, resource type, limit, or freshness than its first page used, and
+	// a read of relationships continued under a different resource, relation,
+	// or freshness.
+	ErrTokenMismatch = errors.New("access: token from a different read")
 
-	// ErrInvalidToken refuses a search continued with a token no
-	// [Authority] issued.
-	ErrInvalidToken = errors.New("access: invalid search token")
+	// ErrInvalidToken refuses a search continued with a token no [Authority]
+	// issued, and a read of relationships continued with one no [Inspector]
+	// issued or its provider no longer continues.
+	ErrInvalidToken = errors.New("access: invalid token")
 
 	// ErrOverCap refuses a gather whose search finds more distinct ids than
 	// its cap.

@@ -12,6 +12,7 @@ import (
 	"github.com/JaimeStill/spike-spicedb/internal/changes"
 	"github.com/JaimeStill/spike-spicedb/internal/items"
 	"github.com/JaimeStill/spike-spicedb/internal/lists"
+	"github.com/JaimeStill/spike-spicedb/internal/sharing"
 	"github.com/JaimeStill/spike-spicedb/internal/tree"
 )
 
@@ -42,6 +43,7 @@ func defineDomain(g *graph.Graph, n *Nodes) {
 	n.Applier = g.Define("applier", n.newApplier)
 	n.Changes = g.Define("changes", n.newChanges)
 	n.Lists = g.Define("lists", n.newLists)
+	n.Sharing = g.Define("sharing", n.newSharing)
 	n.Items = g.Define("items", n.newItems)
 	n.Statements = g.Define("statements", n.newStatements)
 }
@@ -64,12 +66,22 @@ func (n *Nodes) newLists(s *graph.Scope) (*lists.Service, error) {
 	return lists.New(s.Use(n.Tree).DB(), s.Use(n.Authority))
 }
 
+func (n *Nodes) newSharing(s *graph.Scope) (*sharing.Service, error) {
+	return sharing.New(s.Use(n.Tree).DB(), s.Use(n.Inspector))
+}
+
 func (n *Nodes) newItems(s *graph.Scope) (*items.Service, error) {
-	return items.New(s.Use(n.Tree).DB(), s.Use(n.Authority), s.Use(n.Lists), s.Use(n.Changes))
+	return items.New(items.Dependencies{
+		DB:        s.Use(n.Tree).DB(),
+		Authority: s.Use(n.Authority),
+		Lists:     s.Use(n.Lists),
+		Changes:   s.Use(n.Changes),
+		Sharing:   s.Use(n.Sharing),
+	})
 }
 
 func (n *Nodes) newStatements(s *graph.Scope) (*Statements, error) {
-	return &Statements{verifiers: []verifier{s.Use(n.Applier), s.Use(n.Lists), s.Use(n.Items)}}, nil
+	return &Statements{verifiers: []verifier{s.Use(n.Applier), s.Use(n.Lists), s.Use(n.Sharing), s.Use(n.Items)}}, nil
 }
 
 func mountAPI(s *graph.Scope, n *Nodes) *web.Group {

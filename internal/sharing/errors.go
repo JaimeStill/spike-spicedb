@@ -1,0 +1,21 @@
+package sharing
+
+import "errors"
+
+var (
+	// ErrNotFound refuses an item that the tree doesn't hold.
+	ErrNotFound = errors.New("sharing: not found")
+
+	// ErrUnanswered reports that the access engine failed to answer, which is
+	// not an empty list. The error wraps the cause too.
+	ErrUnanswered = errors.New("sharing: the access engine did not answer")
+
+	// ErrCursor refuses a cursor that this item's access list did not issue, or
+	// that the access engine no longer continues.
+	ErrCursor = errors.New("sharing: the cursor does not continue this list")
+
+	// ErrTreeChanged refuses a cursor once the item, or a directory above it,
+	// has been moved, restricted, or unrestricted since the page that issued
+	// it, because the list is then another one.
+	ErrTreeChanged = errors.New("sharing: the directories above the item have changed since the page before")
+)

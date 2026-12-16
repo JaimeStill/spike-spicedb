@@ -73,11 +73,11 @@ Start from an empty stack, with `mise run db:reset` and then `mise run db:up`, i
 
 ## Run the service
 
-The service reads the tree over HTTP, creates, renames, and moves directories and files in it, and
-restricts and unrestricts its directories. In the same process, a relay applies each recorded change
-to SpiceDB again, so a change that SpiceDB missed still reaches it. The service writes no grant, so
-run the scenario first: it makes `olivia` the root's owner.
-Then, with the stack running:
+The service reads the tree over HTTP, lists who has access to its directories and files, creates,
+renames, and moves them, and restricts and unrestricts its directories. In the same process, a relay
+applies each recorded change to SpiceDB again, so a change that SpiceDB missed still reaches it. The
+service writes no grant, so run the scenario first: it makes `olivia` the root's owner. Then, with
+the stack running:
 
 ```sh
 mise run serve
@@ -162,7 +162,8 @@ mise run test:integration
   while a later one changes the same directory. It runs the relay one pass at a time: over events
   out of order or replayed, after SpiceDB was unreachable, and after a timed-out write lands late.
   It compares each list with SpiceDB's own checks. It runs the service and reads a tree through it
-  as callers who may and may not see each item, with SpiceDB reachable and cut off. It creates
+  as callers who may and may not see each item, with SpiceDB reachable and cut off. It lists who has
+  access to directories and files, and compares each list with SpiceDB's own checks. It creates
   directories and files through the service, down to the level limit, renames and moves them, races
   moves and creates at that limit, restricts and unrestricts directories, changes an item between a
   request's check and its commit, and interrupts the built program while its relay holds an event.

@@ -1,0 +1,164 @@
+package sharing
+
+import (
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"strconv"
+
+	access "github.com/JaimeStill/spike-spicedb/go-access"
+)
+
+// Role is what a grant gives its holder.
+type Role string
+
+const (
+	// RoleViewer may open.
+	RoleViewer Role = "viewer"
+
+	// RoleEditor may open and edit.
+	RoleEditor Role = "editor"
+
+	// RoleOwner may open, edit, and manage.
+	RoleOwner Role = "owner"
+)
+
+func (r Role) valid() bool {
+	return r == RoleViewer || r == RoleEditor || r == RoleOwner
+}
+
+// Grant is one grant that gives access to an item, as it was given.
+type Grant struct {
+	// Holder is the user who holds it, or the group whose members do, with the
+	// Relation that names them.
+	Holder access.Subject
+
+	Role Role
+
+	// On is what the grant was made on: the item, or a directory above it.
+	On access.Resource
+
+	// ManageOnly is whether the grant lets its holder manage the item and not
+	// open it: an owner's, made above a restricted directory.
+	ManageOnly bool
+}
+
+// Page asks for one page of an access list.
+type Page struct {
+	// Size is the most grants the page holds, at least 1.
+	Size int
+
+	// After is the position the page continues from; empty asks for the first
+	// page.
+	After Cursor
+}
+
+// AccessPage is one page of an access list.
+type AccessPage struct {
+	Grants []Grant
+
+	// Next continues past the page; empty means no grant follows.
+	Next Cursor
+}
+
+// Cursor is an opaque position in one item's access list, issued as
+// AccessPage.Next and accepted back only for the same item while the
+// directories above it and their restrictions stay as they were.
+type Cursor string
+
+type cursorBody struct {
+	Item  string `json:"i"`
+	Chain string `json:"c"`
+	position
+}
+
+type position struct {
+	Place int    `json:"p"`
+	Token string `json:"t,omitempty"`
+}
+
+func (p position) after(token string) position {
+	if token == "" {
+		return position{Place: p.Place + 1}
+	}
+	return position{Place: p.Place, Token: token}
+}
+
+type place struct {
+	access.Resource
+	manageOnly bool
+}
+
+func (p place) inspection(limit int, token string) access.Inspection {
+	inspection := access.Inspection{Resource: p.Resource, Limit: limit, Token: token}
+	if p.manageOnly {
+		inspection.Relation = string(RoleOwner)
+	}
+	return inspection
+}
+
+func (p place) grants(relationships []access.Relationship) []Grant {
+	var grants []Grant
+	for _, r := range relationships {
+		if role := Role(r.Relation); role.valid() {
+			grants = append(grants, Grant{Holder: r.Subject, Role: role, On: p.Resource, ManageOnly: p.manageOnly})
+		}
+	}
+	return grants
+}
+
+type chain []place
+
+func chainOf(item access.Resource, directories []directory) chain {
+	var c chain
+	if item.Type != directoryType {
+		c = append(c, place{Resource: item})
+	}
+	manageOnly := false
+	for _, d := range directories {
+		c = append(c, place{Type: directoryType, ID: d.id, manageOnly: manageOnly})
+		manageOnly = manageOnly || d.restricted
+	}
+	return c
+}
+
+func (c chain) digest() string {
+	h := sha256.New()
+	for _, p := range c {
+		h.Write([]byte(p.Type + ":" + p.ID + ":" + strconv.FormatBool(p.manageOnly) + "\n"))
+	}
+	return base64.RawURLEncoding.EncodeToString(h.Sum(nil))
+}
+
+func (c chain) encode(at position) Cursor {
+	body, err := json.Marshal(cursorBody{Item: c.item(), Chain: c.digest(), position: at})
+	if err != nil {
+		panic(err)
+	}
+	return Cursor(base64.RawURLEncoding.EncodeToString(body))
+}
+
+func (c chain) decode(after Cursor) (position, error) {
+	if after == "" {
+		return position{}, nil
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(string(after))
+	if err != nil {
+		return position{}, ErrCursor
+	}
+	var body cursorBody
+	if err := json.Unmarshal(raw, &body); err != nil || body.Item != c.item() {
+		return position{}, ErrCursor
+	}
+	if body.Chain != c.digest() {
+		return position{}, ErrTreeChanged
+	}
+	if body.Place < 0 || body.Place >= len(c) {
+		return position{}, ErrCursor
+	}
+	return body.position, nil
+}
+
+func (c chain) item() string {
+	return c[0].Type + ":" + c[0].ID
+}

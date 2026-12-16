@@ -70,6 +70,12 @@
 //     once, look for items that are missing, pending, or being deleted, and
 //     cut the service off from SpiceDB. They also fail each startup step and
 //     check that the service names it and never listens.
+//   - the service access tests list who has access to directories and files over
+//     HTTP, inheriting, restricted, and beneath one restriction or two, and
+//     compare each list with SpiceDB's own checks of open and manage. They
+//     refuse callers who may not share, walk a list at every page size, and list
+//     again right after each grant and revoke. Between two pages they take the
+//     caller's access away, move and restrict directories, and revoke a grant.
 //   - the service create tests create directories and files over HTTP, allowed
 //     and refused, in inheriting and restricted directories, and compare what
 //     each reader, editor, and owner may do with the new item. They check that

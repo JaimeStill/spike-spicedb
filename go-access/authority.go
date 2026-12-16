@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"fmt"
+	"strconv"
 )
 
 // Authority is the front callers read through. It refuses a malformed read
@@ -66,10 +67,11 @@ func (a *Authority) Evaluations(ctx context.Context, freshness Freshness, evalua
 // limit, or freshness than the first page used, or with [ErrInvalidToken]
 // when no Authority issued it. A Page's empty Token ends the search.
 func (a *Authority) Search(ctx context.Context, freshness Freshness, search Search) (Page, error) {
-	if search.Limit < 1 || search.Limit > a.limits.MaxSearch {
-		return Page{}, fmt.Errorf("%w: %d is outside 1 to %d", ErrLimit, search.Limit, a.limits.MaxSearch)
+	if err := checkLimit(search.Limit, a.limits.MaxSearch); err != nil {
+		return Page{}, err
 	}
-	mark := fingerprint(freshness, search)
+	mark := fingerprint(freshness, "search", search.Subject.Type, search.Subject.ID, search.Subject.Relation,
+		search.Action.Name, search.ResourceType, strconv.Itoa(search.Limit))
 	if search.Token != "" {
 		provider, err := unwrap(search.Token, mark)
 		if err != nil {
@@ -87,18 +89,23 @@ func (a *Authority) Search(ctx context.Context, freshness Freshness, search Sear
 	return page, nil
 }
 
-func fingerprint(freshness Freshness, search Search) [sha256.Size]byte {
+func checkLimit(limit, most int) error {
+	if limit < 1 || limit > most {
+		return fmt.Errorf("%w: %d is outside 1 to %d", ErrLimit, limit, most)
+	}
+	return nil
+}
+
+func fingerprint(freshness Freshness, read string, fields ...string) [sha256.Size]byte {
 	var b []byte
 	field := func(s string) {
 		b = binary.AppendUvarint(b, uint64(len(s)))
 		b = append(b, s...)
 	}
-	field(search.Subject.Type)
-	field(search.Subject.ID)
-	field(search.Subject.Relation)
-	field(search.Action.Name)
-	field(search.ResourceType)
-	b = binary.AppendVarint(b, int64(search.Limit))
+	field(read)
+	for _, f := range fields {
+		field(f)
+	}
 	b = binary.AppendVarint(b, int64(freshness.Consistency))
 	if freshness.Consistency == AtLeastAsFresh {
 		field(freshness.Token)

@@ -395,7 +395,7 @@ func TestTheServiceIsUnavailableWhileSpiceDBIs(t *testing.T) {
 	s.as(t, s.owner, s.paths["/projects"]).Expect(t, http.StatusOK)
 	spice.Sever()
 	for _, path := range []string{
-		s.paths["/projects"], s.paths["/projects"] + "/entries", s.paths["/projects/roadmap.md"], s.paths["/payroll"], "/api/shared", "/api/search",
+		s.paths["/projects"], s.paths["/projects"] + "/entries", s.paths["/projects"] + "/access", s.paths["/projects/roadmap.md"], s.paths["/payroll"], "/api/shared", "/api/search",
 	} {
 		_ = s.as(t, s.owner, path).Problem(t, http.StatusServiceUnavailable)
 	}

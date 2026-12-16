@@ -3,7 +3,8 @@
 // model of OpenID AuthZEN Authorization API 1.0 in Go types: a subject asks
 // to take an action on a resource, and the answer is a decision. It depends
 // on the standard library alone. A provider implements [Reader] and [Writer]
-// over its access engine in a sub-module that a consumer imports once, at
+// over its access engine, and [RelationshipReader] for programs that administer
+// access, in a sub-module that a consumer imports once, at
 // the composition root, and proves it with the conformance suite in package
 // accesstest.
 //
@@ -21,6 +22,19 @@
 //   - [Search] asks for one page of resource ids by a limit and a token.
 //   - [Page] is one page of ids and the token for the next.
 //   - [Limits] states the provider's bounds on reads and writes.
+//
+// # Administration
+//
+// An everyday consumer holds an Authority, which offers no relationship. A
+// program that shows who was granted what also holds an Inspector:
+//
+//   - [Inspector] is the front that reads relationships themselves, built by
+//     [NewInspector] over a RelationshipReader, with the read
+//     [Inspector.Relationships] and the provider's bounds from
+//     [Inspector.Limits].
+//   - [RelationshipReader] is the interface a provider implements for it.
+//   - [Inspection] asks for one page of one resource's own relationships.
+//   - [RelationshipPage] is one page of them and the token for the next.
 //
 // # Writes
 //

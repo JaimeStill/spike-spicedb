@@ -51,6 +51,8 @@ after the first:
 2. Relationships are written with `TOUCH`, with preconditions where order matters.
 3. Callers check permissions, never relations, and each operation names its own permission.
 4. Every write returns a freshness token, and every check accepts one.
-5. Raw relationship reads stay out of the everyday interface.
+5. Raw relationship reads stay out of the everyday interface. `go-access` offers one, through a
+   front of its own ([Reading relationships](../docs/libraries.md#reading-relationships)), and only
+   the list of who has access uses it.
 6. Bulk checks are offered beside single ones, and every lookup takes a limit.
 7. IDs are UUIDs. The schema is versioned with the service and tested in the check.

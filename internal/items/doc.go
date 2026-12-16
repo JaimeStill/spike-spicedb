@@ -5,8 +5,9 @@
 //   - Service opens a directory or a file, lists a directory's page, what is
 //     shared with the caller, and what the caller's search finds, creates,
 //     renames, and moves a directory or a file, and restricts and unrestricts a
-//     directory. New builds it over the tree's session, go-access's Authority,
-//     and packages lists and changes.
+//     directory, and lists who has access to either. New builds it over its
+//     Dependencies: the tree's session, go-access's Authority, and packages
+//     lists, changes, and sharing.
 //   - Directory and File are the records opening and creating return.
 //   - CreateDirectory and CreateFile are what creating takes, Rename what
 //     renaming does, and Move what moving does.
@@ -24,7 +25,9 @@
 // on the item, and a create in its new directory. A refused caller gets
 // ErrForbidden when it may open or manage the item, which it can then already
 // see, and otherwise ErrNotFound, as for an item that doesn't exist. The lists
-// take the authority's fastest answer, which may lag a write.
+// take the authority's fastest answer, which may lag a write, except the list
+// of who has access to an item, which is an operation on that item: every page
+// of it checks share, and reads the grants fully consistent.
 //
 // A create, a restrict, and an unrestrict carry the version their directory's
 // record had before the check, and a move the version its new directory's had.
