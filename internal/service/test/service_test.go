@@ -217,8 +217,10 @@ func TestEveryRouteButTheProbesNeedsACaller(t *testing.T) {
 			t.Errorf("POST %s without a caller: %d, want 401", path, w.Code)
 		}
 	}
-	if w := send(t, handler, http.MethodDelete, "/api/files"+id, ""); w.Code != http.StatusUnauthorized {
-		t.Errorf("DELETE a file without a caller: %d, want 401", w.Code)
+	for _, path := range []string{"/api/directories" + id, "/api/files" + id} {
+		if w := send(t, handler, http.MethodDelete, path, ""); w.Code != http.StatusUnauthorized {
+			t.Errorf("DELETE %s without a caller: %d, want 401", path, w.Code)
+		}
 	}
 	for path, want := range map[string]int{web.HealthPath: http.StatusOK, web.ReadyPath: http.StatusServiceUnavailable} {
 		if w := get(t, handler, path, ""); w.Code != want {

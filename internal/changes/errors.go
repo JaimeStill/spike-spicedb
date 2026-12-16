@@ -3,7 +3,7 @@ package changes
 import "errors"
 
 var (
-	// ErrRoot refuses to rename, move, restrict, or unrestrict the root
+	// ErrRoot refuses to rename, move, delete, restrict, or unrestrict the root
 	// directory, which has no directory above it to be in or inherit from.
 	ErrRoot = errors.New("changes: the root directory is in no other")
 

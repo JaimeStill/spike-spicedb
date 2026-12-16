@@ -31,6 +31,7 @@ const (
 	lockTree          = "lock the tree"
 	holdDirectory     = "hold the directory"
 	holdFile          = "hold the file"
+	holdParent        = "hold the item's directory at any version"
 	readLevel         = "read the level"
 	readHeight        = "read the height"
 	moveDirectory     = "move the directory"
@@ -40,6 +41,7 @@ const (
 	recordRestriction = "record the restriction"
 	removeRestriction = "remove the restriction"
 	deleteFile        = "delete the file"
+	deleteDirectory   = "delete the directory"
 	purgeFile         = "purge the file"
 	recordEvent       = "record the event"
 	apply             = "apply"
@@ -188,6 +190,14 @@ func (r *records) Hold(ctx context.Context, session sqlate.Session, _ string, ve
 	return r.step(ctx, session, holdDirectory)
 }
 
+func (r *records) HoldAtAnyVersion(ctx context.Context, session sqlate.Session, id string) error {
+	r.inTransaction(session, holdParent)
+	if id != parentID {
+		r.t.Errorf("held %s, want the item's directory, %s", id, parentID)
+	}
+	return r.step(ctx, session, holdParent)
+}
+
 func (r *records) HoldFile(ctx context.Context, session sqlate.Session, _ string, version int64) error {
 	r.inTransaction(session, holdFile)
 	if version != readVersion {
@@ -204,6 +214,18 @@ func (r *records) DeleteFile(ctx context.Context, tx *sqlate.Tx, id string, vers
 		return tree.ErrVersionMismatch
 	}
 	return r.step(ctx, tx, deleteFile)
+}
+
+func (r *records) DeleteDirectory(ctx context.Context, tx *sqlate.Tx, id string, version int64) error {
+	switch {
+	case id == blobfs.RootID:
+		return blobfs.ErrRootDirectory
+	case id != childID:
+		return blobfs.ErrNotFound
+	case version != readVersion:
+		return tree.ErrVersionMismatch
+	}
+	return r.step(ctx, tx, deleteDirectory)
 }
 
 func (r *records) PurgeFile(ctx context.Context, session sqlate.Session, id string) error {

@@ -143,14 +143,14 @@ func TestARefusedDeleteRecordsNothing(t *testing.T) {
 	expectUnnamed(t, file(s.id("/payroll/salaries.md")))
 }
 
-func refusingToClearFiles(a *service.App) {
+func refusingToClearAnything(a *service.App) {
 	substituteWriter(func(w access.Writer) access.Writer { return clearingWriter{w, refusingToClear} })(a)
 }
 
 func TestADeletedFileIsGoneFromEveryListBeforeItsCleanup(t *testing.T) {
 	t.Parallel()
 	stores, pool := createDatabase(t)
-	s := plantTree(t, startService(t, stores, refusingToClearFiles), pool)
+	s := plantTree(t, startService(t, stores, refusingToClearAnything), pool)
 	shared := newID()
 	roadmap, beside := file(s.id("/projects/roadmap.md")), s.mustCreate(t, s.owner, s.paths["/projects"], aFile, "beside.md")
 	s.paths["/projects/beside.md"] = aFile.path(beside)
@@ -243,26 +243,28 @@ func TestADeleteThatCannotBeCheckedDeletesNothing(t *testing.T) {
 	s.expectRecorded(t, before)
 }
 
-func TestADeleteRefusesAFileThatChangedSinceItsCheck(t *testing.T) {
+func TestADeleteRefusesAnItemThatChangedSinceItsCheck(t *testing.T) {
 	t.Parallel()
 	between := make(chan func(), 1)
 	s := serveTree(t, interruptedBy(between))
-	for _, c := range []struct {
-		edit edit
-		want int
-	}{{renaming, http.StatusPreconditionFailed}, {moving, http.StatusPreconditionFailed}, {marking, http.StatusNotFound}} {
-		t.Run(c.edit.name, func(t *testing.T) {
-			id := s.mustCreate(t, s.owner, s.paths["/projects"], aFile, c.edit.name)
-			between <- func() {
-				if err := c.edit.on(t.Context(), s.records, aFile, id); err != nil {
-					t.Errorf("the file wasn't %s: %v", c.edit.name, err)
+	for _, k := range kinds {
+		for _, c := range []struct {
+			edit edit
+			want int
+		}{{renaming, http.StatusPreconditionFailed}, {moving, http.StatusPreconditionFailed}, {marking, http.StatusNotFound}} {
+			t.Run("a "+k.name+" "+c.edit.name, func(t *testing.T) {
+				id := s.mustCreate(t, s.owner, s.paths["/projects"], k, c.edit.name)
+				between <- func() {
+					if err := c.edit.on(t.Context(), s.records, k, id); err != nil {
+						t.Errorf("the %s wasn't %s: %v", k.name, c.edit.name, err)
+					}
 				}
-			}
-			_ = s.delete(t, s.owner, aFile.path(id), firstFileVersion).Problem(t, c.want)
-			if len(naming(t, file(id))) == 0 {
-				t.Error("the refused delete cleared the file")
-			}
-		})
+				_ = s.delete(t, s.owner, k.path(id), k.firstVersion()).Problem(t, c.want)
+				if len(naming(t, k.ref(id))) == 0 {
+					t.Errorf("the refused delete cleared the %s", k.name)
+				}
+			})
+		}
 	}
 }
 
@@ -277,6 +279,45 @@ func (unheldDeletes) DeleteFile(ctx context.Context, tx *sqlate.Tx, id string, v
 	return err
 }
 
+func (unheldDeletes) DeleteDirectory(ctx context.Context, tx *sqlate.Tx, id string, version int64) error {
+	blobs, err := openBlobs(blobfspg.Engine)
+	if err != nil {
+		return err
+	}
+	_, err = blobs.Directories.MarkDeleting(ctx, tx, id, data.VersionOptions{Version: version})
+	return err
+}
+
+func (s *servedTree) awaitLockWaits(t *testing.T, what string, n int) {
+	t.Helper()
+	processtest.WaitFor(t, what, func() bool {
+		var waiting int
+		if err := s.pool.QueryRowContext(t.Context(), `SELECT count(*) FROM pg_stat_activity
+			WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return waiting == n
+	})
+}
+
+func (s *servedTree) lockRow(t *testing.T, item *v1.ObjectReference) (release func()) {
+	t.Helper()
+	blocking, err := s.pool.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = blocking.Rollback() })
+	if _, err := blocking.ExecContext(t.Context(), "SELECT 1 FROM blobfs_"+item.ObjectType+" WHERE id = $1 FOR UPDATE", item.ObjectId); err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		t.Helper()
+		if err := blocking.Rollback(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestOfTwoDeletesAtOnceOneSucceeds(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -284,41 +325,28 @@ func TestOfTwoDeletesAtOnceOneSucceeds(t *testing.T) {
 		over func(*tree.Service) changes.Tree
 		want []int
 	}{
-		{"held", func(records *tree.Service) changes.Tree { return records }, []int{http.StatusNoContent, http.StatusNotFound}},
-		{"without holding the file", func(records *tree.Service) changes.Tree { return unheldDeletes{records} }, []int{http.StatusNoContent, http.StatusNoContent}},
+		{"refusing the second", func(records *tree.Service) changes.Tree { return records }, []int{http.StatusNoContent, http.StatusNotFound}},
+		{"taking blobfs's answer alone", func(records *tree.Service) changes.Tree { return unheldDeletes{records} }, []int{http.StatusNoContent, http.StatusNoContent}},
 	} {
-		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
-			s := serveTree(t, changesOver(c.over, changes.Options{}), refusingToClearFiles)
-			id, version := s.id("/projects/roadmap.md"), s.versionOf(t, "/projects/roadmap.md")
-			blocking, err := s.pool.BeginTx(t.Context(), nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = blocking.Rollback() }()
-			if _, err := blocking.ExecContext(t.Context(), "SELECT 1 FROM blobfs_file WHERE id = $1 FOR UPDATE", id); err != nil {
-				t.Fatal(err)
-			}
-			remove := func(requests running) *webtest.Response {
-				return requests.delete(t, s.owner, aFile.path(id), version)
-			}
-			one, other := s.concurrently(remove), s.concurrently(remove)
-			processtest.WaitFor(t, "both deletes to wait for the file's row", func() bool {
-				var waiting int
-				if err := s.pool.QueryRowContext(t.Context(), `SELECT count(*) FROM pg_stat_activity
-					WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&waiting); err != nil {
-					t.Fatal(err)
+		for path, k := range map[string]kind{"/projects": aDirectory, "/projects/roadmap.md": aFile} {
+			t.Run(k.name+", "+c.name, func(t *testing.T) {
+				t.Parallel()
+				s := serveTree(t, changesOver(c.over, changes.Options{}), refusingToClearAnything)
+				item := k.ref(s.id(path))
+				version := s.placement(t, k, item.ObjectId).version
+				release := s.lockRow(t, item)
+				remove := func(requests running) *webtest.Response {
+					return requests.delete(t, s.owner, s.paths[path], version)
 				}
-				return waiting == 2
+				one, other := s.concurrently(remove), s.concurrently(remove)
+				s.awaitLockWaits(t, "both deletes to wait for a lock", 2)
+				release()
+				got := []int{receive(t, "answer to one delete", one).Status, receive(t, "answer to the other", other).Status}
+				if slices.Sort(got); !slices.Equal(got, c.want) {
+					t.Errorf("the two deletes answered %v, want %v", got, c.want)
+				}
 			})
-			if err := blocking.Rollback(); err != nil {
-				t.Fatal(err)
-			}
-			got := []int{receive(t, "answer to one delete", one).Status, receive(t, "answer to the other", other).Status}
-			if slices.Sort(got); !slices.Equal(got, c.want) {
-				t.Errorf("the two deletes answered %v, want %v", got, c.want)
-			}
-		})
+		}
 	}
 }
 
@@ -354,7 +382,7 @@ func (w stuckWriter) Clear(ctx context.Context, _ access.Resource) (string, erro
 func TestAShutdownDuringASweepStopsInTimeAndTheNextStartResumes(t *testing.T) {
 	t.Parallel()
 	stores, pool := createDatabase(t)
-	over, stop := startStoppable(t, stores, refusingToClearFiles)
+	over, stop := startStoppable(t, stores, refusingToClearAnything)
 	s := plantTree(t, over, pool)
 	var deleted []*v1.ObjectReference
 	for _, path := range []string{"/projects/roadmap.md", "/payroll/salaries.md"} {

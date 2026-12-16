@@ -49,6 +49,8 @@ func (s *store) changes(db *sqlate.DB) *changes.Service {
 	}, changes.Options{})
 }
 
+const wake = "wake the sweeper"
+
 type groupStore struct{ *store }
 
 func (g groupStore) Create(_ context.Context, _ sqlate.Session, name string) (groups.Group, error) {
@@ -93,6 +95,11 @@ func (s *store) step(name, id string) {
 func (s *store) Hold(_ context.Context, _ sqlate.Session, id string, version int64) error {
 	s.step(fmt.Sprintf("hold at %d", version), id)
 	return s.holdErr
+}
+
+func (s *store) HoldAtAnyVersion(_ context.Context, _ sqlate.Session, id string) error {
+	s.step("hold", id)
+	return nil
 }
 
 func (s *store) HoldFile(ctx context.Context, session sqlate.Session, id string, version int64) error {
@@ -182,6 +189,15 @@ func (s *store) DeleteFile(_ context.Context, _ *sqlate.Tx, id string, version i
 	s.step(fmt.Sprintf("delete at %d", version), id)
 	return nil
 }
+
+func (s *store) DeleteDirectory(ctx context.Context, tx *sqlate.Tx, id string, version int64) error {
+	if s.root {
+		return blobfs.ErrRootDirectory
+	}
+	return s.DeleteFile(ctx, tx, id, version)
+}
+
+func (s *store) Nudge() { s.done = append(s.done, wake) }
 
 func (s *store) PurgeFile(_ context.Context, _ sqlate.Session, id string) error {
 	s.step("purge", id)

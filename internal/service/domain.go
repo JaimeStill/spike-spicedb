@@ -104,7 +104,7 @@ func (n *Nodes) newStatements(s *graph.Scope) (*Statements, error) {
 func mountAPI(s *graph.Scope, n *Nodes) *web.Group {
 	api := web.NewGroup("/api")
 	api.Use(s.Use(n.DevelopmentCallers).Middleware)
-	for _, g := range items.Routes(s.Use(n.Items), s.Use(n.Logger)) {
+	for _, g := range items.Routes(s.Use(n.Items), s.Use(n.Sweeper), s.Use(n.Logger)) {
 		api.Mount(g)
 	}
 	return api

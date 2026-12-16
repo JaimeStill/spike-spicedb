@@ -307,6 +307,26 @@ func (s *Service) DeleteFile(ctx context.Context, caller, id string, version int
 	return nil
 }
 
+// DeleteDirectory deletes the directory with id and everything in it, for a
+// caller who may delete it. That caller manages all it holds, what it can't open
+// included. From then on each of them is missing to every operation and every
+// list. The sweeper then frees the directory's name.
+//
+// version is refused as [Service.Rename] refuses it, and the root is
+// changes.ErrRoot. A directory deleted while the caller is being checked is
+// blobfs.ErrNotFound. None of them deletes anything. A changes.ErrUncertain
+// means that the directory may be deleted.
+func (s *Service) DeleteDirectory(ctx context.Context, caller, id string, version int64) error {
+	found, err := s.permit(ctx, caller, deletePermission, access.Resource{Type: directoryType, ID: id})
+	if err == nil {
+		err = s.deps.Changes.DeleteDirectory(ctx, found.ID, version)
+	}
+	if err != nil {
+		return fmt.Errorf("items: delete directory %s: %w", id, err)
+	}
+	return nil
+}
+
 type located struct {
 	access.Resource
 	version int64

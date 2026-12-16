@@ -10,8 +10,8 @@
 //     check of their statements, and the /api mount. The Inspector, which reads
 //     relationships themselves, goes to package sharing alone.
 //   - reactors.go: the relay, which gives each recorded change to the applier,
-//     and the sweeper, which finishes the deletes that requests left. Each logs
-//     its failures.
+//     and the sweeper, which finishes the deletes that requests left, and which
+//     the routes wake for a directory's. Each logs its failures.
 //   - server.go: the request edge, which names the callers, reports readiness,
 //     routes, and serves.
 //   - routes.go and middleware.go: the mounts, and the middleware around them.

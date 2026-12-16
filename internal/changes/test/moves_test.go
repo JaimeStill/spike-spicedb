@@ -35,7 +35,7 @@ var relocated = []struct {
 	},
 	{
 		name: "a file", item: access.Resource{Type: "file", ID: fileID}, itemName: "plan.md",
-		rename:     []string{moveFile},
+		rename:     []string{holdParent, moveFile},
 		move:       []string{holdDirectory, moveFile, recordEvent},
 		event:      "spike.file.changed",
 		leftBehind: []string{"parent"},

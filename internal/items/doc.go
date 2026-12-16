@@ -4,7 +4,7 @@
 //
 //   - Service opens a directory or a file, lists a directory's page, what is
 //     shared with the caller, and what the caller's search finds, creates,
-//     renames, and moves a directory or a file, deletes a file, restricts and
+//     renames, moves, and deletes a directory or a file, restricts and
 //     unrestricts a directory, and lists, grants, and revokes access to either.
 //     It lists, creates, and renames groups, and lists, adds, and removes their
 //     members.
@@ -16,7 +16,8 @@
 //     those take, each with its Holder, a user or a group. NameGroup is what
 //     creating and renaming a group take, and AddMember and RemoveMember are what
 //     adding and removing a member do.
-//   - Routes returns the HTTP routes, one group for each resource.
+//   - Routes returns the HTTP routes, one group for each resource. The Sweeper
+//     it takes is what a directory's delete wakes.
 //   - ErrNotFound and ErrForbidden are the two refusals, and ErrUnanswered
 //     reports a check that failed.
 //   - InvalidError refuses a name, a type, the id of a directory to move

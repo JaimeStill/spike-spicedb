@@ -1,6 +1,7 @@
 package changes_test
 
 import (
+	"context"
 	"errors"
 	"reflect"
 	"slices"
@@ -30,19 +31,37 @@ func TestADeleteCommitsThenClearsTheFileThenRemovesItsRow(t *testing.T) {
 	}
 }
 
+func TestADirectorysDeleteCommitsAndLeavesTheRestToTheSweeper(t *testing.T) {
+	f := newFixture(t)
+	if err := f.service.DeleteDirectory(t.Context(), childID, readVersion); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"begin", deleteDirectory, "commit"}; !slices.Equal(f.steps(), want) {
+		t.Errorf("steps %q, want %q", f.steps(), want)
+	}
+}
+
 func TestADeleteThatDoesNotCommitClearsNothing(t *testing.T) {
+	ofFile, ofDirectory := (*changes.Service).DeleteFile, (*changes.Service).DeleteDirectory
 	for _, c := range []struct {
-		name, id  string
+		name      string
+		run       func(*changes.Service, context.Context, string, int64) error
+		id        string
 		version   int64
 		failing   string
 		steps     []string
 		want      error
 		uncertain bool
 	}{
-		{"a missing file", childID, readVersion, "", []string{"begin", "rollback"}, blobfs.ErrNotFound, false},
-		{"another version", fileID, readVersion - 1, "", []string{"begin", "rollback"}, tree.ErrVersionMismatch, false},
-		{"a failed delete", fileID, readVersion, deleteFile, []string{"begin", deleteFile, "rollback"}, nil, false},
-		{"a failed commit", fileID, readVersion, "commit", []string{"begin", deleteFile, "commit"}, nil, true},
+		{"a missing file", ofFile, childID, readVersion, "", []string{"begin", "rollback"}, blobfs.ErrNotFound, false},
+		{"a file at another version", ofFile, fileID, readVersion - 1, "", []string{"begin", "rollback"}, tree.ErrVersionMismatch, false},
+		{"a file's failed delete", ofFile, fileID, readVersion, deleteFile, []string{"begin", deleteFile, "rollback"}, nil, false},
+		{"a file's failed commit", ofFile, fileID, readVersion, "commit", []string{"begin", deleteFile, "commit"}, nil, true},
+		{"the root", ofDirectory, blobfs.RootID, readVersion, "", []string{"begin", "rollback"}, changes.ErrRoot, false},
+		{"a missing directory", ofDirectory, fileID, readVersion, "", []string{"begin", "rollback"}, blobfs.ErrNotFound, false},
+		{"a directory at another version", ofDirectory, childID, readVersion - 1, "", []string{"begin", "rollback"}, tree.ErrVersionMismatch, false},
+		{"a directory's failed delete", ofDirectory, childID, readVersion, deleteDirectory, []string{"begin", deleteDirectory, "rollback"}, nil, false},
+		{"a directory's failed commit", ofDirectory, childID, readVersion, "commit", []string{"begin", deleteDirectory, "commit"}, nil, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newFixture(t)
@@ -50,7 +69,7 @@ func TestADeleteThatDoesNotCommitClearsNothing(t *testing.T) {
 			if c.failing == "commit" {
 				f.log.FailCommit = errors.New("commit failed")
 			}
-			err := f.service.DeleteFile(t.Context(), c.id, c.version)
+			err := c.run(f.service, t.Context(), c.id, c.version)
 			if err == nil || c.want != nil && !errors.Is(err, c.want) || errors.Is(err, changes.ErrNotCleared) {
 				t.Errorf("error %v, want %v, and never ErrNotCleared", err, c.want)
 			}

@@ -29,7 +29,8 @@ const MaxLevelLimit = 32
 
 // Tree is the record of the tree in PostgreSQL that a change reads and
 // writes, through the session it is given. A missing item is blobfs.ErrNotFound
-// to Placement, FilePlacement, Level, Height, Hold, HoldFile, and DeleteFile.
+// to Placement, FilePlacement, Level, Height, Hold, HoldAtAnyVersion, HoldFile,
+// DeleteFile, and DeleteDirectory.
 type Tree interface {
 	Placement(ctx context.Context, session sqlate.Session, directoryID string) (tree.Placement, error)
 	FilePlacement(ctx context.Context, session sqlate.Session, fileID string) (tree.Placement, error)
@@ -49,6 +50,9 @@ type Tree interface {
 	// is tree.ErrStale when the directory is no longer at version.
 	Hold(ctx context.Context, session sqlate.Session, directoryID string, version int64) error
 
+	// HoldAtAnyVersion is Hold with no version to compare.
+	HoldAtAnyVersion(ctx context.Context, session sqlate.Session, directoryID string) error
+
 	// HoldFile is Hold for a file.
 	HoldFile(ctx context.Context, session sqlate.Session, fileID string, version int64) error
 
@@ -66,6 +70,11 @@ type Tree interface {
 	// version. PurgeFile then removes its row.
 	DeleteFile(ctx context.Context, tx *sqlate.Tx, fileID string, version int64) error
 	PurgeFile(ctx context.Context, session sqlate.Session, fileID string) error
+
+	// DeleteDirectory is DeleteFile for a directory and all it holds. It takes
+	// the lock of LockTree, so no other lock in tx comes before it, and is
+	// blobfs.ErrRootDirectory for the root.
+	DeleteDirectory(ctx context.Context, tx *sqlate.Tx, directoryID string, version int64) error
 
 	Restrict(ctx context.Context, session sqlate.Session, directoryID string) error
 	Unrestrict(ctx context.Context, session sqlate.Session, directoryID string) error
@@ -140,7 +149,8 @@ type DB interface {
 // Service runs the changes: each commits to the Tree or to the Grants with its
 // event, then is applied. A rename and a group's creation change no
 // relationship, so they have no event and nothing to apply. A delete has no
-// event either, and is then cleared.
+// event either. A file's is then cleared, and a directory's is left to the
+// sweeper.
 type Service struct {
 	db       DB
 	tree     Tree
@@ -288,11 +298,19 @@ func (s *Service) CreateFile(ctx context.Context, parentID string, version int64
 // blobfs.ErrNotFound. A taken name and a name blobfs refuses are
 // [Service.CreateDirectory]'s errors. No refusal renames the item. One matching
 // [ErrUncertain] means that it may be renamed.
+//
+// A file's rename holds the file's directory before it changes the file, so it
+// and a delete of that directory, or of one above it, never wait for each other.
 func (s *Service) Rename(ctx context.Context, item access.Resource, version int64, name string) (int64, error) {
 	renamed, err := transact(ctx, s.db, func(tx *sqlate.Tx) (int64, error) {
 		from, err := s.locate(ctx, tx, item, version)
 		if err != nil {
 			return 0, err
+		}
+		if item.Type == file {
+			if err := s.tree.HoldAtAnyVersion(ctx, tx, *from.ParentID); err != nil {
+				return 0, err
+			}
 		}
 		return s.relocate(ctx, tx, item.Type, from, place{*from.ParentID, name})
 	})
@@ -375,6 +393,33 @@ func (s *Service) DeleteFile(ctx context.Context, id string, version int64) erro
 	}
 	if err != nil {
 		return fmt.Errorf("changes: delete file %s: %w: %w", id, ErrNotCleared, err)
+	}
+	return nil
+}
+
+// DeleteDirectory deletes the directory with id and every directory and file
+// beneath it, restricted ones included. From the commit all of them are gone, as
+// a file is after [Service.DeleteFile]. The delete clears nothing itself: the
+// caller wakes the sweeper, which clears and removes what the directory held,
+// and then the directory, whose name is taken until then.
+//
+// A create in any of those directories, and a move into one, either commits
+// first, and the new item is deleted with the rest, or is refused.
+//
+// version is the directory's version as the caller knows it. The root is
+// [ErrRoot], and the other refusals are [Service.DeleteFile]'s. None of them
+// deletes anything. One matching [ErrUncertain] means that the directory may be
+// deleted. A delete records no event and no entry in the log.
+func (s *Service) DeleteDirectory(ctx context.Context, id string, version int64) error {
+	_, err := transact(ctx, s.db, func(tx *sqlate.Tx) (struct{}, error) {
+		err := s.tree.DeleteDirectory(ctx, tx, id, version)
+		if errors.Is(err, blobfs.ErrRootDirectory) {
+			err = ErrRoot
+		}
+		return struct{}{}, err
+	})
+	if err != nil {
+		return fmt.Errorf("changes: delete directory %s: %w", id, err)
 	}
 	return nil
 }

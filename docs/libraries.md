@@ -304,14 +304,21 @@ A delete can't be recorded as an event that its request then applies, because wh
 with the item's row. So the row is the record. The delete commits it as being deleted, clears the
 item's relationships, and then removes it ([package changes](../internal/changes/doc.go)). What
 finds the row again is blobfs's sweep, which [package sweeper](../internal/sweeper/doc.go) runs
-through go-database's sweeper. The service serves a file's delete. The sweeper finishes a
-directory's too, and no route begins one yet.
+through go-database's sweeper. A file's request does all three steps. A directory's
+commits the directory and everything beneath it as being deleted, and wakes the sweeper, which does
+the rest from the bottom up.
 
 - **The commit ends the item for every caller.** Each route on an item reads PostgreSQL before it
-  asks SpiceDB anything, and each list keeps only the items that aren't being deleted. **Observed:** between the
-  delete and its cleanup, no list holds or counts the file, and opening it, listing its access, and
-  changing it are 404 (`TestADeletedFileIsGoneFromEveryListBeforeItsCleanup`). An access list whose
-  check came before the delete is 404 too (`TestAnAccessListHidesAnItemDeletedSinceItsCheck`).
+  asks SpiceDB anything, and each list keeps only the items that aren't being deleted. **Observed:**
+  between the delete and its cleanup, no list holds or counts the file, and opening it, listing its
+  access, and changing it are 404 (`TestADeletedFileIsGoneFromEveryListBeforeItsCleanup`). The same
+  holds for a directory and for each item beneath it, in a restricted directory too
+  (`TestADeletedDirectoryIsGoneFromEveryListBeforeItsSweep`). An access list whose check came before
+  the delete is 404 too (`TestAnAccessListHidesAnItemDeletedSinceItsCheck`).
+- **A directory goes last.** **Observed:** the sweep that a directory's delete wakes clears each
+  item before the directory it is in. While SpiceDB refuses to clear the top directory alone,
+  everything beneath it goes and its name stays taken. Once cleared, SpiceDB names none of them and
+  the name is free (`TestTheServiceDeletesADirectoryAndEverythingInIt`).
 - **An item being deleted requires nothing.** The state function reads that from the row, for its
   links and for its grants, so an earlier event that is applied again writes nothing back.
   **Observed:** replaying a file's and a directory's create, grant, and move, and a directory's
@@ -321,8 +328,26 @@ directory's too, and no route begins one yet.
   the clearing removes what it wrote. **Observed:** without the lock, what that apply writes stays
   (`TestAFilesCleanupWaitsForAnApplyAlreadyWriting`).
 - **A delete first holds the file's row**, because blobfs answers a second delete as it does the
-  first. **Observed:** of two at once one is 404, and without the hold both succeed
-  (`TestOfTwoDeletesAtOnceOneSucceeds`).
+  first. A directory's can't hold its row first, because blobfs takes its tree lock before any row,
+  and two deletes that each held the row would wait for each other. It is refused instead when
+  blobfs reports that it marked no directory. **Observed:** of two deletes of one item at once one
+  is 404, and by blobfs's answer alone both succeed (`TestOfTwoDeletesAtOnceOneSucceeds`).
+- **Nothing is left behind in a directory being deleted.** A create in a directory and a move into
+  it hold its row, or take the tree lock, until they commit, and the delete changes that row under
+  the tree lock. **Observed:** when a create or a move of a file or a directory races the delete of
+  the directory above its new one, the second waits for the first. Committed first, the item is
+  deleted and swept with the rest; committed second, it is refused. Without the hold and the tree
+  lock neither waits, and an item that isn't deleted stays beneath a deleted directory, until a
+  sweep marks it (`TestAnItemEnteringADirectoryAsItIsDeletedIsDeletedOrRefused`).
+- **A directory's delete can't deadlock with another change.** It takes the tree lock, then the
+  directories' rows, then the files'. A change to a directory's place takes the tree lock first too.
+  A grant, a restrict, a create of a file, and a move of one wait for one of those rows before they
+  hold another. A file's rename was the exception: it changes the file, then waits for the one that
+  has its new name, while the delete holds that one and waits for the file. So a rename first holds
+  the file's directory. **Observed:** a rename to a taken name then waits for the delete and is 404,
+  and without that hold PostgreSQL ends one of the two as a deadlock
+  (`TestARenameToATakenNameNeverDeadlocksWithItsDirectorysDelete`). That the others can't is read
+  from blobfs's statements, and no test forces it.
 - **The sweeper finishes what a request didn't.** It runs at start, when woken, and every 30
   seconds, in passes of 100 rows, one instance of the service at a time. Each row goes only after
   its item is cleared, so a pass can stop anywhere and be run again. **Observed:** it finishes
@@ -339,7 +364,9 @@ directory's too, and no route begins one yet.
   that item stays and the pass goes on. **Observed:** with SpiceDB cut off and five files to finish,
   a pass tries one, and all five when it isn't told that SpiceDB is unreachable
   (`TestASweepEndsWhenSpiceDBStopsAnsweringAndALaterOneFinishes`). With one refused, it finishes the
-  others (`TestASweepLeavesARefusedFileAndFinishesTheRest`).
+  others (`TestASweepLeavesARefusedFileAndFinishesTheRest`). Cut off during a directory's delete, a
+  pass tries one of its items, nothing reappears once SpiceDB is back, and the next pass finishes it
+  (`TestADirectorysSweepEndsWhenSpiceDBStopsAnsweringAndALaterOneFinishes`).
 - **A failed cleanup holds up no event**, because a delete has none. **Observed:** the relay
   publishes every event past it (`TestADeletedFileIsGoneFromEveryListBeforeItsCleanup`).
 - **A shutdown ends a pass at the clearing in hand**, so the sweeper stops within 2 seconds, beside
@@ -351,8 +378,10 @@ directory's too, and no route begins one yet.
     the next sweep clears it. After that nothing does, and SpiceDB keeps a relationship that names a
     missing item. It gives no one anything through the service, because PostgreSQL has no such item
     and the service never uses an id twice.
-  - An item whose clearing always runs out of time looks like an outage, so it ends every pass, and
-    the rows behind it wait. None is known: a clearing is two deletes by id.
+  - An item whose clearing always looks like an outage ends every pass, and the rows behind it wait.
+    That is one that always runs out of time, or that SpiceDB always answers with `Internal` or
+    `Unknown`, which the provider reports as SpiceDB being unreachable. None is known: a clearing is
+    two deletes by id.
 - Rejected: an event for the delete, applied by the relay. The relay applies events in order, so one
   item that SpiceDB refuses to clear would hold up every later change.
 - Rejected: clearing before the commit. A delete that then failed would leave an item that no one
@@ -465,8 +494,8 @@ service reads the directory's version before the check, and the change compares 
 ([`tree.Service.Hold`](../internal/tree/service.go)). It does the same for the directory or the file
 that a request grants or revokes on. When a request renames or moves an item, its caller gives the
 item's version in `If-Match`, so the guard also catches a change made since the caller last opened
-the item. blobfs compares that version as it updates the item's row. A file's delete takes its
-version the same way.
+the item. blobfs compares that version as it updates the item's row. A delete takes its version the
+same way.
 
 - **What it covers.** At the commit, no guarded item or directory has been moved, renamed, or marked
   for deletion since its check. **Observed:** the service refuses a restrict and an unrestrict of a
@@ -479,14 +508,16 @@ version the same way.
   (`TestTheServiceRefusesARenameOrMoveOfWhatChangedSinceItsCheck`). It refuses a grant on a
   directory or a file that any of the three changed. Without the guard it records the grant, and
   applies it unless the item is being deleted
-  (`TestTheServiceRefusesAGrantOnAnItemThatChangedSinceItsCheck`). It refuses a file's delete when
-  the file changed after the check (`TestADeleteRefusesAFileThatChangedSinceItsCheck`). An edit that
-  starts after the comparison waits for the commit, and without the lock it doesn't
+  (`TestTheServiceRefusesAGrantOnAnItemThatChangedSinceItsCheck`). It refuses a delete when the item
+  changed after the check (`TestADeleteRefusesAnItemThatChangedSinceItsCheck`). It refuses a change
+  to an item when a directory above it was deleted after the check
+  (`TestAChangeBeneathADirectoryDeletedSinceItsCheckIsRefused`). An edit that starts after the
+  comparison waits for the commit, and without the lock it doesn't
   (`TestAnEditWaitsForAChangeToCommit`, and for a grant on a file
   `TestAnEditOfAFileWaitsForAGrantOnItToCommit`).
 - The item's lock is shared, so grants on it, changes to a directory's restriction, and creates of
-  files in it and moves of files into it, don't wait on each other for it. Changes to the root's
-  grants do wait, for [the root's owners](#grants-and-the-access-log).
+  files in it, moves of files into it, and renames of files in it, don't wait on each other for it.
+  Changes to the root's grants do wait, for [the root's owners](#grants-and-the-access-log).
 - **The level limit needs a second lock.** A directory's level changes when any directory above it
   moves, which the version guard doesn't see. So a directory's create and its move first take
   blobfs's tree lock, and hold it until the commit. Each takes the tree lock, then the parent's row,

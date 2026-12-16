@@ -1,6 +1,7 @@
 // Package sweeper wires blobfs's sweep to go-database's sweeper, so a delete
-// whose request stopped or failed is still finished: the item's relationships
-// are cleared, then its row goes.
+// whose request stopped or failed is still finished, as is a directory's, whose
+// request leaves it all to the sweeper: each item's relationships are cleared,
+// then its row goes.
 //
 //   - Sweeper runs the passes as a lifecycle component, at start, when
 //     Nudge wakes it, and at each interval. New builds it over its

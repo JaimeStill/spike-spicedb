@@ -2,7 +2,7 @@
 
 The service serves the tree of directories and files, who has access to it, and the groups, over
 HTTP. It also runs the relay that applies each recorded change to SpiceDB again, and the sweeper
-that finishes [a delete](#deleting-a-file) its request didn't. [The
+that finishes [a delete](#deleting) its request didn't. [The
 README](../README.md#run-the-service) says how to run it, and how a request names its caller.
 
 ## Routes
@@ -19,7 +19,7 @@ README](../README.md#run-the-service) says how to run it, and how a request name
 | `POST /api/directories/{id}/files` | 201: the record of the file created in the directory |
 | `POST /api/directories/{id}/rename`, `POST /api/files/{id}/rename` | 204: the item has the new name |
 | `POST /api/directories/{id}/move`, `POST /api/files/{id}/move` | 204: the item is in the new directory |
-| `DELETE /api/files/{id}` | 204: the file is gone ([Deleting a file](#deleting-a-file)) |
+| `DELETE /api/directories/{id}`, `DELETE /api/files/{id}` | 204: the item is gone, with everything in it ([Deleting](#deleting)) |
 | `POST /api/directories/{id}/restrict` | 204: the directory now uses its own grants alone |
 | `POST /api/directories/{id}/unrestrict` | 204: the directory inherits access again |
 | `POST /api/directories/{id}/grant`, `POST /api/files/{id}/grant` | 204: the user or the group has the role on the item ([Granting and revoking](#granting-and-revoking)) |
@@ -85,31 +85,38 @@ JSON object with no other members than these:
   is 409.
 - A directory can't move where it, or any directory beneath it, would be below the level limit. That
   is 409, and a file never meets it.
-- The root can't be renamed or moved.
+- The root can't be renamed, moved, or [deleted](#deleting).
 
-### Deleting a file
+### Deleting
 
-A delete takes no body, and takes the file's version in `If-Match`, with the same answers as [a
+A delete takes no body, and takes the item's version in `If-Match`, with the same answers as [a
 rename](#renaming-and-moving) when there is none or it is another one. It checks `delete` on the
-file, which an owner of it or of any directory above it has. So an owner above a restricted
-directory may delete a file there that it can't open.
+item, which an owner of it or of any directory above it has. So an owner above a restricted
+directory may delete it, or an item in it, without being able to open either.
 
 ```sh
 curl -X DELETE -H 'X-Development-Caller: olivia' -H 'If-Match: "2"' \
   http://127.0.0.1:8086/api/files/<id of the file>
 ```
 
-- A deleted file is gone for good. From then on every route answers as for a file that doesn't
-  exist, and no list holds or counts it. A second delete of it is 404, and of two at once only one
-  succeeds.
-- The request then clears every relationship that names the file from SpiceDB, and removes its row.
-  Its name is then free.
-- If that cleanup fails, as when SpiceDB doesn't answer, the answer is still 204, because the file
-  is already gone to every caller. Its name stays taken, so a create there is 409, until the sweeper
-  finishes the cleanup. The log has a warning that names the file.
-- The sweeper takes up a file once it has been deleted for a minute. It runs when the service starts
-  and every 30 seconds.
-- A delete adds no entry to the access log, and leaves the file's earlier entries as they are.
+- Deleting a directory deletes every directory and file beneath it, restricted ones that the caller
+  can't open included. The answer doesn't say what they were. The root can't be deleted.
+- A deleted item is gone for good. From then on every route answers as for an item that doesn't
+  exist, and no list holds or counts it. That holds for all that a deleted directory held, too. A
+  second delete is 404, and of two at once only one succeeds.
+- What is created in a directory, or moved into it, as it is being deleted is deleted with it or
+  refused.
+- Until what SpiceDB holds about a deleted item is cleaned up, its name stays taken, so a create
+  there is 409.
+- A file's request does that cleanup itself: it clears every relationship that names the file from
+  SpiceDB, and removes its row. If that fails, as when SpiceDB doesn't answer, the answer is still
+  204, because the file is already gone to every caller. The log has a warning that names the file,
+  and the sweeper finishes it.
+- A directory's request leaves the cleanup to the sweeper, and wakes it. The sweeper works from the
+  bottom up, so the directory's own name is the last to be free.
+- The sweeper also runs when the service starts and every 30 seconds. It takes up a file that was
+  deleted by itself once a minute has passed.
+- A delete adds no entry to the access log, and leaves the earlier entries as they are.
 
 ### Restricting
 
@@ -211,17 +218,20 @@ its commit. The change is then refused, and nothing is recorded:
 
 - 409, if it is the item being granted on or revoked on, or the directory being restricted,
   unrestricted, created in, or moved into.
-- 412, if it is the item being renamed or moved, or the file being deleted, as for any other version
-  but its own.
-- 404, if it is the item being renamed or moved, or the file being deleted, and the other request
-  deleted it.
+- 412, if it is the item being renamed, moved, or deleted, as for any other version but its own.
+- 404, if it is the item being deleted, and the other request deleted it. For an item being renamed
+  or moved it is 404 or 412, by which request came first to the item.
+
+Deleting a directory marks all it holds, so the same goes for an item beneath it. A create in a
+directory, or a move into it, that commits just before the directory is deleted can be a 404 too,
+because the item is deleted before the change is applied.
 
 [The version guard](libraries.md#the-version-guard) records what can still change in between.
 
 A change commits to PostgreSQL first, then is applied to SpiceDB. A change that fails before the
 commit, or after it, is usually a 503, whose `type` says whether the change was recorded. A rename
 and a group's creation have nothing to apply, so their 503 always means that nothing was recorded.
-So does a delete's, because one whose [cleanup](#deleting-a-file) fails after the commit is a 204.
+So does a delete's, because one whose [cleanup](#deleting) fails after the commit is a 204.
 When the commit itself fails, the answer is a 500 that says the change may be recorded, because the
 service can't tell. Making that change again is safe. If a create was recorded, the second is
 refused because its name is taken. If a rename or a move was recorded, the second, with the same
@@ -342,12 +352,12 @@ Errors are [problem documents](https://www.rfc-editor.org/rfc/rfc9457):
 
 | Status | When |
 |---|---|
-| 400 | the id, the body, a name, a type, a holder, a member, a role, `If-Match`, the size, the cursor, or another parameter is malformed; the root is renamed, moved, restricted, or unrestricted; or an item is moved to the directory it is in |
+| 400 | the id, the body, a name, a type, a holder, a member, a role, `If-Match`, the size, the cursor, or another parameter is malformed; the root is renamed, moved, deleted, restricted, or unrestricted; or an item is moved to the directory it is in |
 | 401 | the header is missing, repeated, or malformed |
 | 403 | the operation is refused to a caller who may open or manage the item ([What a refusal reveals](#what-a-refusal-reveals)), or the caller may not administer [groups](#groups) |
 | 404 | the item, or the directory it would move into, is missing, pending, or being deleted, or the caller may neither open nor manage it; or the group, or a group being added to it, is missing |
 | 409, on a list | the caller holds more than 10,000 grants, so the list would be partial; or the directories above an item changed between two pages of who has access to it |
-| 409, on a change to the tree | the name is taken, also by a file whose [delete](#deleting-a-file) isn't cleaned up; a directory would move into itself or beneath itself, or be below the level limit; or a directory changed while a change to it, or a create in it or a move into it, was being checked |
+| 409, on a change to the tree | the name is taken, also by an item whose [delete](#deleting) isn't cleaned up; a directory would move into itself or beneath itself, or be below the level limit; or a directory changed while a change to it, or a create in it or a move into it, was being checked |
 | 409, on a grant or a revoke | the item changed while the request was being checked; or the root's last owner who is a user would be revoked or given a lower role |
 | 409, on a group | the name is taken; a group would be inside itself; or a chain of nested groups would hold more than 10 |
 | 412 | the item to rename, move, or delete isn't at the version in `If-Match` |
@@ -373,8 +383,8 @@ group says that the group is what is missing.
 ## Limits and shutdown
 
 A request has 10 seconds. A change that is already writing to SpiceDB when they end, or when the
-client disconnects, still has the rest of that write's 2 seconds. So does a delete that is already
-clearing its file.
+client disconnects, still has the rest of that write's 2 seconds. So does a file's delete that is
+already clearing it.
 
 On an interrupt, the service stops taking requests and answers those in hand. Then the relay
 finishes the event in hand, and beside it the sweeper finishes the clearing in hand, of at most 2

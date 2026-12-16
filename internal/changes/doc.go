@@ -3,12 +3,11 @@
 // PostgreSQL first, with an event that names it, and SpiceDB is then written
 // from what PostgreSQL records:
 //
-//   - Service creates, renames, and moves a directory or a file, and restricts
-//     and unrestricts a directory, deletes a file, and changes a holder's grant
-//     on either. It
-//     creates and renames a group, and adds and removes its members, users and
-//     groups. New builds it over its Dependencies: a DB, a Tree, the Groups,
-//     the Grants, a Recorder, and an Applier. Options holds its level
+//   - Service creates, renames, moves, and deletes a directory or a file,
+//     restricts and unrestricts a directory, and changes a holder's grant on
+//     either. It creates and renames a group, and adds and removes its members,
+//     users and groups. New builds it over its Dependencies: a DB, a Tree, the
+//     Groups, the Grants, a Recorder, and an Applier. Options holds its level
 //     limit, and MaxLevelLimit is the greatest one.
 //   - DB is the database, as a session that can begin transactions.
 //   - Tree is the record of the tree the Service reads and writes.
@@ -26,7 +25,8 @@
 //     holder must have on the item, and for a change to a membership, whether
 //     the member must be in the group: as the Grants say for a user, and as the
 //     Groups do for a group. An item being deleted must have nothing.
-//   - ErrRoot is the refusal to rename, move, restrict, or unrestrict the root.
+//   - ErrRoot is the refusal to rename, move, delete, restrict, or unrestrict
+//     the root.
 //   - ErrAlreadyThere is the refusal to move an item to the directory it is in.
 //   - ErrTooDeep is the refusal to create a directory below the level limit, or
 //     to move one so that it or one beneath it would be there.
@@ -42,13 +42,16 @@
 // and removes its row. The sweeper package finds that row and finishes a delete
 // that stopped in between.
 //
+// A directory's delete commits the directory and everything beneath it as being
+// deleted, and ends there. The sweeper package does the rest.
+//
 // Each change but a group's takes versions from its caller, and is refused when
 // what they guard has been moved, renamed, or marked for deletion since: the
 // parent for a create, the directory for a restrict or an unrestrict, the item
-// for a rename, a file's delete, or a change to a grant, and the item and its new parent for a
-// move. A group has no version: a group being granted to or gaining or losing a
-// member must exist at the commit, as must a group being added to one, and may
-// have another name by then.
+// for a rename, a delete, or a change to a grant, and the item and its new
+// parent for a move. A group has no version: a group being granted to or
+// gaining or losing a member must exist at the commit, as must a group being
+// added to one, and may have another name by then.
 //
 // The event's data is go-access/postgres's Change as JSON, the item and the
 // relationships the change ended, or the item and the holder whose grant

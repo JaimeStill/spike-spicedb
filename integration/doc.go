@@ -124,14 +124,23 @@
 //     past it, and race a move with a create and with another move there. The
 //     replay and the races each have a counterpart without what protects them.
 //   - the service delete tests delete files over HTTP, allowed and refused, and
-//     check that SpiceDB names nothing that was deleted, that the name is free at
-//     once, and that the access log stays as it was. They read every list
-//     between a delete and its cleanup, change or delete the file between a
-//     delete's check and its commit, and send two deletes at once, with a
-//     counterpart that doesn't hold the file. They cut the service off from
-//     SpiceDB before a delete's check, and between its check and its cleanup,
-//     which the next start's sweep finishes. One interrupts the service while
-//     its sweeper's clearing is unanswered and its relay holds an event.
+//     check that SpiceDB names nothing that was deleted, that the name is free
+//     at once, and that the access log stays as it was. They read every list
+//     between a delete and its cleanup, change or delete the file or directory
+//     between a delete's check and its commit, and send two deletes of one at
+//     once, with a counterpart that takes blobfs's answer alone. They cut the
+//     service off from SpiceDB before a delete's check, and between its check
+//     and its cleanup, which the next start's sweep finishes. One interrupts
+//     the service while its sweeper's clearing is unanswered and its relay
+//     holds an event.
+//   - the service directory delete tests delete a directory that holds a
+//     restricted one over HTTP, allowed and refused, and check the order its
+//     sweep clears in, that SpiceDB then names nothing that was deleted, and that
+//     the name is free last. They read every list and try every operation on each
+//     item beneath it before the sweep, and delete it between the check and the
+//     commit of a change beneath it. They race its delete with a create in it, a
+//     move into it, and a file's rename to a taken name, each with a counterpart
+//     without what protects it, and cut SpiceDB off during its sweep.
 //   - the delete tests hold an apply in its SpiceDB write as its file is deleted,
 //     and replay the events of a file and a directory being deleted, before and
 //     after the row goes. Each has a counterpart without what protects it. They

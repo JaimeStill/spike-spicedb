@@ -36,8 +36,16 @@ const (
 
 var pageLimits = web.Limits{DefaultSize: lists.DefaultPageSize, MaxSize: lists.MaxPageSize, Cursor: true}
 
+// Sweeper finishes the directories' deletes, as package sweeper's does in a
+// running program.
+type Sweeper interface {
+	// Nudge wakes the Sweeper, and never blocks.
+	Nudge()
+}
+
 type handler struct {
 	service *Service
+	sweeper Sweeper
 	logger  *slog.Logger
 }
 
@@ -57,9 +65,11 @@ type handler struct {
 //     and POST /directories/{id}/move and POST /files/{id}/move move it. Each
 //     takes the item's version in If-Match and a JSON object, a [Rename] or a
 //     [Move], and answers 204 with the new version as the ETag.
-//   - DELETE /files/{id} deletes a file. It takes the file's version in
-//     If-Match and no body, and answers 204, even when its cleanup failed and
-//     the sweeper will finish it, which logger then receives.
+//   - DELETE /files/{id} deletes a file, and DELETE /directories/{id} a
+//     directory and everything in it. Each takes the item's version in If-Match
+//     and no body, and answers 204. A file's does even when its cleanup failed
+//     and the sweeper will finish it, which logger then receives. A directory's
+//     wakes sweeper, which does all of its cleanup.
 //   - POST /directories/{id}/restrict restricts a directory, and POST
 //     /directories/{id}/unrestrict lets it inherit again. Each takes no body
 //     and answers 204.
@@ -81,12 +91,15 @@ type handler struct {
 //
 // Each list takes a size and the cursor its last page returned, and refuses
 // any other parameter. logger receives the cause of every 5xx. Routes panics
-// when service or logger is nil.
-func Routes(service *Service, logger *slog.Logger) []*web.Group {
+// when service, sweeper, or logger is nil.
+func Routes(service *Service, sweeper Sweeper, logger *slog.Logger) []*web.Group {
 	if service == nil {
 		panic("items: Routes requires a Service")
 	}
-	h := &handler{service: service, logger: logger}
+	if sweeper == nil {
+		panic("items: Routes requires a Sweeper")
+	}
+	h := &handler{service: service, sweeper: sweeper, logger: logger}
 	ew := web.NewErrorWriter(logger, problem)
 	group := func(prefix string) *web.Group {
 		g := web.NewGroup(prefix)
@@ -96,6 +109,7 @@ func Routes(service *Service, logger *slog.Logger) []*web.Group {
 	directories, files, shared, search := group("/directories"), group("/files"), group("/shared"), group("/search")
 	known := group("/groups")
 	directories.HandleErr("GET", "/{id}", h.openDirectory)
+	directories.HandleErr("DELETE", "/{id}", h.deleteDirectory)
 	directories.HandleErr("GET", "/{id}/entries", h.directoryPage)
 	directories.HandleErr("GET", "/{id}/access", h.accessList(directoryType))
 	directories.HandleErr("POST", "/{id}/directories", h.createDirectory)
@@ -293,12 +307,29 @@ func atVersion[T any](itemType string, run func(ctx context.Context, caller stri
 	}
 }
 
-func (h *handler) deleteFile(w http.ResponseWriter, r *http.Request) error {
-	id, err := web.PathUUID(r, "id")
+func parseDelete(r *http.Request) (id string, version int64, err error) {
+	if id, err = web.PathUUID(r, "id"); err != nil {
+		return "", 0, err
+	}
+	version, err = web.IfMatch(r)
+	return id, version, err
+}
+
+func (h *handler) deleteDirectory(w http.ResponseWriter, r *http.Request) error {
+	id, version, err := parseDelete(r)
 	if err != nil {
 		return err
 	}
-	version, err := web.IfMatch(r)
+	if err := h.service.DeleteDirectory(r.Context(), identity.Caller(r.Context()), id, version); err != nil {
+		return err
+	}
+	h.sweeper.Nudge()
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
+func (h *handler) deleteFile(w http.ResponseWriter, r *http.Request) error {
+	id, version, err := parseDelete(r)
 	if err != nil {
 		return err
 	}
@@ -502,7 +533,7 @@ func problem(err error) (web.Problem, bool) {
 	case errors.Is(err, changes.ErrUncertain):
 		return web.Problem{Status: http.StatusInternalServerError, Detail: "the change may be recorded; making it again is safe"}, true
 	case errors.Is(err, changes.ErrRoot):
-		return web.Problem{Status: http.StatusBadRequest, Detail: "the root directory can't be renamed, moved, restricted, or unrestricted"}, true
+		return web.Problem{Status: http.StatusBadRequest, Detail: "the root directory can't be renamed, moved, deleted, restricted, or unrestricted"}, true
 	case errors.Is(err, changes.ErrAlreadyThere):
 		return web.Problem{Status: http.StatusBadRequest, Detail: "the item is already in that directory"}, true
 	case errors.Is(err, tree.ErrVersionMismatch):

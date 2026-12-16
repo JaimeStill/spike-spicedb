@@ -85,7 +85,7 @@ Each operation has a permission of its own, defined from one base permission:
 
 The service keeps its tree in PostgreSQL and its relationships in SpiceDB, and the two share no
 transaction. [Package changes](../internal/changes/doc.go) runs the create, the move, the restrict,
-the unrestrict, the grant, the revoke, a file's delete, and the add and the removal of a group's
+the unrestrict, the grant, the revoke, the delete, and the add and the removal of a group's
 member, a user or another group, which [the service](service.md#changes) serves. Each commits to
 PostgreSQL first. All but the delete commit with an event that names the change, and then write
 SpiceDB [from what PostgreSQL records](libraries.md#derived-relationships). A change that stops
@@ -119,6 +119,9 @@ between the two leaves SpiceDB as it was:
   relationship that names it](libraries.md#deleting-an-item), then removes its row. Stopped partway,
   it leaves relationships in SpiceDB that give no one anything: the service reads PostgreSQL before
   every check, and there the file is gone. The sweeper finishes it from the row.
+- **Delete a directory** commits the directory and everything beneath it as being deleted, with no
+  event, and wakes the sweeper, which does the rest as for a file, each item before the directory
+  it is in. Stopped partway, it leaves what a file's delete does, for as many items as remain.
 
 A failed SpiceDB write of any change but a delete is an error that says the change is recorded and
 not yet applied. The relay over the outbox, which runs in the service, applies it later, once
@@ -133,7 +136,7 @@ only the changes the service makes to them](libraries.md#grants-and-the-access-l
 straight to SpiceDB has no entry. It also records the groups, and [which is inside
 which](libraries.md#nested-groups).
 
-**Planned:** deleting a directory and deleting a group.
+**Planned:** deleting a group.
 
 The integration suite checks the state these changes leave, finished or stopped partway:
 

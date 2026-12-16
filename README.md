@@ -22,8 +22,8 @@ measurement, and [internal/service](internal/service) for the service. Every oth
 [internal/changes](internal/changes) changes the tree, its grants, and its groups. It applies each
 change that touches a relationship to SpiceDB through `go-access/postgres`, and
 [internal/relay](internal/relay) applies that change again from its event.
-[internal/sweeper](internal/sweeper) finishes a delete that its request didn't. The service runs all
-three packages.
+[internal/sweeper](internal/sweeper) finishes a delete that its request didn't, and
+cleans up after a directory's. The service runs all three packages.
 
 ## Run the stack
 
