@@ -138,6 +138,10 @@ func (s *subject) applierWith(writer access.Writer, opts accesspg.Options) appli
 	return accesspg.New(s.records.DB(), access.NewRelationships(writer), changes.State(s.records, s.known, s.grants), opts)
 }
 
+func (s *subject) applierOver(records changes.Tree, known changes.Groups, writer access.Writer) applier {
+	return accesspg.New(s.records.DB(), access.NewRelationships(writer), changes.State(records, known, s.grants), accesspg.Options{Timeout: failsafe})
+}
+
 func (s *subject) service(applier changes.Applier) *changes.Service {
 	return changes.New(s.dependencies(s.records, s.recorder, applier), changes.Options{})
 }

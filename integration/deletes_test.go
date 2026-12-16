@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -21,7 +22,6 @@ import (
 	"github.com/standards-lab/sqlate"
 
 	access "github.com/JaimeStill/spike-spicedb/go-access"
-	accesspg "github.com/JaimeStill/spike-spicedb/go-access/postgres"
 	"github.com/JaimeStill/spike-spicedb/go-access/spicedb"
 	"github.com/JaimeStill/spike-spicedb/internal/changes"
 	"github.com/JaimeStill/spike-spicedb/internal/settings"
@@ -102,6 +102,34 @@ func refusingToClear(item access.Resource) error {
 	return fmt.Errorf("SpiceDB refuses to clear %s", item.ID)
 }
 
+type recordedClearings struct {
+	mu      sync.Mutex
+	order   []string
+	refused string
+}
+
+func (r *recordedClearings) clear(item access.Resource) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.order = append(r.order, item.ID)
+	if item.ID == r.refused {
+		return refusingToClear(item)
+	}
+	return nil
+}
+
+func (r *recordedClearings) refuse(id string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.refused = id
+}
+
+func (r *recordedClearings) tried() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.order)
+}
+
 func (s *subject) grantedFile(service *changes.Service, name string) (*v1.ObjectReference, access.Subject) {
 	s.t.Helper()
 	created, _, err := service.CreateFile(s.t.Context(), s.above.ObjectId, firstVersion, name, "text/plain")
@@ -134,22 +162,33 @@ func (s *subject) deletedFiles(n int) []*v1.ObjectReference {
 	return files
 }
 
-func (s *subject) remaining(items []*v1.ObjectReference) int {
-	s.t.Helper()
+func remaining(t *testing.T, pool *sql.DB, items []*v1.ObjectReference) int {
+	t.Helper()
 	n := 0
 	for _, item := range items {
-		if rowOf(s.t, s.pool, item) != "" {
+		if rowOf(t, pool, item) != "" {
 			n++
 		}
 	}
 	return n
 }
 
-func (s *subject) sweepWith(pool *sql.DB, clearer sweeper.Clearer, batch int, log io.Writer) *sweeper.Sweeper {
+func (s *subject) sweepItems(pool *sql.DB, clearer sweeper.Clearer, batch int, log io.Writer) *sweeper.Sweeper {
 	s.t.Helper()
-	w, err := sweeper.New(sweeper.Dependencies{
+	return s.started(sweeper.New(sweeper.Dependencies{
 		Pool: pool, Tree: s.records, Clearer: clearer, Logger: slog.New(slog.NewTextHandler(log, nil)),
-	}, sweeper.Policy{Interval: time.Hour, Batch: batch, Age: time.Minute, Shutdown: failsafe})
+	}, sweeper.Policy{Interval: time.Hour, Batch: batch, Age: time.Minute, Shutdown: failsafe}))
+}
+
+func (s *subject) sweepGroups(pool *sql.DB, clearer sweeper.Clearer, batch int, log io.Writer) *sweeper.Sweeper {
+	s.t.Helper()
+	return s.started(sweeper.NewGroups(sweeper.GroupDependencies{
+		Pool: pool, Groups: s.known, Clearer: clearer, Logger: slog.New(slog.NewTextHandler(log, nil)),
+	}, sweeper.Policy{Interval: time.Hour, Batch: batch, Age: groupAge, Shutdown: failsafe}))
+}
+
+func (s *subject) started(w *sweeper.Sweeper, err error) *sweeper.Sweeper {
+	s.t.Helper()
 	if err != nil {
 		s.t.Fatal(err)
 	}
@@ -169,12 +208,12 @@ type countingClearer struct {
 	answers func(error) error
 
 	mu    sync.Mutex
-	tried []string
+	tried int
 }
 
 func (c *countingClearer) Clear(ctx context.Context, item access.Resource) (string, error) {
 	c.mu.Lock()
-	c.tried = append(c.tried, item.ID)
+	c.tried++
 	c.mu.Unlock()
 	token, err := c.Clearer.Clear(ctx, item)
 	return token, c.answers(err)
@@ -183,7 +222,7 @@ func (c *countingClearer) Clear(ctx context.Context, item access.Resource) (stri
 func (c *countingClearer) count() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return len(c.tried)
+	return c.tried
 }
 
 func asAnswered(err error) error { return err }
@@ -258,10 +297,10 @@ func (f forgetful) FilePlacement(ctx context.Context, session sqlate.Session, id
 	return p, err
 }
 
-func (s *subject) replay() {
-	s.t.Helper()
-	if _, err := s.pool.ExecContext(s.t.Context(), "UPDATE messaging_outbox SET published_at = NULL"); err != nil {
-		s.t.Fatal(err)
+func replayEvents(t *testing.T, pool *sql.DB) {
+	t.Helper()
+	if _, err := pool.ExecContext(t.Context(), "UPDATE messaging_outbox SET published_at = NULL"); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -317,13 +356,13 @@ func TestNoEarlierEventRestoresAnItemBeingDeleted(t *testing.T) {
 				if err := marking.on(t.Context(), s.records, k, item.ID); err != nil {
 					t.Fatal(err)
 				}
-				applying := accesspg.New(s.records.DB(), access.NewRelationships(provider), changes.State(c.over(s.records), s.known, s.grants), accesspg.Options{})
+				applying := s.applierOver(c.over(s.records), s.known, provider)
 				if _, err := applying.Clear(t.Context(), item); err != nil {
 					t.Fatal(err)
 				}
 				expectUnnamed(t, ref)
 
-				s.replay()
+				replayEvents(t, s.pool)
 				s.expectPass(applying)
 				if returned := len(naming(t, ref)) != 0; returned != c.returns {
 					t.Errorf("SpiceDB names the %s in %v after the replay, restored %v, want %v", k.name, naming(t, ref), returned, c.returns)
@@ -335,7 +374,7 @@ func TestNoEarlierEventRestoresAnItemBeingDeleted(t *testing.T) {
 				if _, err := s.pool.ExecContext(t.Context(), "DELETE FROM blobfs_"+k.name+" WHERE id = $1", item.ID); err != nil {
 					t.Fatal(err)
 				}
-				s.replay()
+				replayEvents(t, s.pool)
 				s.expectPass(applying)
 				expectUnnamed(t, ref)
 			})
@@ -377,12 +416,28 @@ func TestASweepFinishesWhatDeletesLeftOnAPoolOfThree(t *testing.T) {
 
 	everything := append(branch, lone...)
 	s.pool.SetMaxOpenConns(3)
-	s.sweepWith(s.pool, s.applier(provider), 2, t.Output())
-	processtest.WaitFor(t, "one turn to remove every deleted item, two to a pass", func() bool { return s.remaining(everything) == 0 })
+	s.sweepItems(s.pool, s.applier(provider), 2, t.Output())
+	processtest.WaitFor(t, "one turn to remove every deleted item, two to a pass", func() bool { return remaining(t, s.pool, everything) == 0 })
 	expectUnnamed(t, everything...)
 	if found := naming(t, kept); len(found) != 2 || rowOf(t, s.pool, kept) != string(blobfs.StatusAvailable) {
 		t.Errorf("a file no one deleted is named in %v, want its link and its grant", found)
 	}
+}
+
+func severedProvider(t *testing.T) (*spicedb.Client, *processtest.Forwarder) {
+	t.Helper()
+	cfg, err := settings.Load(task, database.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	spice := processtest.Forward(t, cfg.SpiceDBEndpoint)
+	through, err := spicedb.New(spice.Addr(), cfg.SpiceDBKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = through.Close() })
+	spice.Sever()
+	return through, spice
 }
 
 func TestASweepEndsWhenSpiceDBStopsAnsweringAndALaterOneFinishes(t *testing.T) {
@@ -405,30 +460,20 @@ func TestASweepEndsWhenSpiceDBStopsAnsweringAndALaterOneFinishes(t *testing.T) {
 			t.Parallel()
 			s := newSubject(t)
 			files := s.deletedFiles(deleted)
-			cfg, err := settings.Load(task, database.Config{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			spice := processtest.Forward(t, cfg.SpiceDBEndpoint)
-			through, err := spicedb.New(spice.Addr(), cfg.SpiceDBKey)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = through.Close() })
-			spice.Sever()
+			through, spice := severedProvider(t)
 
 			log := &serviceLog{}
 			clearer := &countingClearer{Clearer: s.applier(through), answers: c.answers}
-			w := s.sweepWith(s.pool, clearer, 100, log)
+			w := s.sweepItems(s.pool, clearer, 100, log)
 			processtest.WaitFor(t, "the pass to be logged", func() bool { return log.String() != "" })
-			if clearer.count() != c.tried || s.remaining(files) != deleted {
-				t.Errorf("the pass tried %d files and left %d, want %d and all %d", clearer.count(), s.remaining(files), c.tried, deleted)
+			if clearer.count() != c.tried || remaining(t, s.pool, files) != deleted {
+				t.Errorf("the pass tried %d files and left %d, want %d and all %d", clearer.count(), remaining(t, s.pool, files), c.tried, deleted)
 			}
 
 			spice.Restore(t)
 			processtest.WaitFor(t, "a later pass to finish every file", func() bool {
 				w.Nudge()
-				return s.remaining(files) == 0
+				return remaining(t, s.pool, files) == 0
 			})
 			expectUnnamed(t, files...)
 		})
@@ -439,26 +484,16 @@ func TestASweepLeavesARefusedFileAndFinishesTheRest(t *testing.T) {
 	t.Parallel()
 	s := newSubject(t)
 	files := s.deletedFiles(3)
-	refused, log := files[1], &serviceLog{}
-	var mu sync.Mutex
-	refusing := true
-	s.sweepWith(s.pool, s.applier(clearingWriter{provider, func(item access.Resource) error {
-		mu.Lock()
-		defer mu.Unlock()
-		if refusing && item.ID == refused.ObjectId {
-			return refusingToClear(item)
-		}
-		return nil
-	}}), 100, log)
+	refused, clearings, log := files[1], &recordedClearings{}, &serviceLog{}
+	clearings.refuse(refused.ObjectId)
+	w := s.sweepItems(s.pool, s.applier(clearingWriter{provider, clearings.clear}), 100, log)
 	processtest.WaitFor(t, "the pass to be logged", func() bool { return log.String() != "" })
-	if s.remaining(files) != 1 || rowOf(t, s.pool, refused) != string(blobfs.StatusDeleting) || len(naming(t, refused)) != 2 {
-		t.Errorf("%d files remain, want the refused one alone, as it was", s.remaining(files))
+	if remaining(t, s.pool, files) != 1 || rowOf(t, s.pool, refused) != string(blobfs.StatusDeleting) || len(naming(t, refused)) != 2 {
+		t.Errorf("%d files remain, want the refused one alone, as it was", remaining(t, s.pool, files))
 	}
-	mu.Lock()
-	refusing = false
-	mu.Unlock()
-	s.sweepWith(s.pool, s.applier(provider), 100, t.Output())
-	processtest.WaitFor(t, "the next start to finish it", func() bool { return s.remaining(files) == 0 })
+	clearings.refuse("")
+	w.Nudge()
+	processtest.WaitFor(t, "the next pass to finish it", func() bool { return remaining(t, s.pool, files) == 0 })
 	expectUnnamed(t, files...)
 }
 
@@ -492,8 +527,10 @@ func TestSweepersOfTwoInstancesTakeTurns(t *testing.T) {
 	}{
 		{"items", func(s *subject) func() int {
 			files := s.deletedFiles(deleted)
-			return func() int { return s.remaining(files) }
-		}, func(s *subject, pool *sql.DB, clearer sweeper.Clearer) { s.sweepWith(pool, clearer, 100, s.t.Output()) }},
+			return func() int { return remaining(s.t, s.pool, files) }
+		}, func(s *subject, pool *sql.DB, clearer sweeper.Clearer) {
+			s.sweepItems(pool, clearer, 100, s.t.Output())
+		}},
 		{"groups", func(s *subject) func() int {
 			s.deletedGroups(deleted)
 			ageGroups(s.t, s.pool)

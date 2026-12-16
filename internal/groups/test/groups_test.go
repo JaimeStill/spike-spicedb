@@ -224,20 +224,21 @@ func due(ids ...string) sqltest.Response {
 
 func TestASweepClearsEachDueGroupThenForgetsItAndGoesPastAFailure(t *testing.T) {
 	forgotten, refused := sqltest.Response{Affected: 1}, errors.New("refused")
+	start := uuid.Nil().String()
 	for name, c := range map[string]struct {
 		responses []sqltest.Response
 		cleared   []string
-		queries   int
+		pages     []string
 		more      bool
 		want      error
 	}{
-		"nothing is due":                 {[]sqltest.Response{due()}, nil, 1, false, nil},
-		"fewer than a batch":             {[]sqltest.Response{due("a"), forgotten}, []string{"a"}, 1, false, nil},
-		"a batch":                        {[]sqltest.Response{due("a", "b"), forgotten, forgotten}, []string{"a", "b"}, 1, true, nil},
-		"a refused one, then those past": {[]sqltest.Response{due("a", "bad"), forgotten, due("c"), forgotten}, []string{"a", "bad", "c"}, 2, true, refused},
-		"every one refused":              {[]sqltest.Response{due("bad", "bad"), due("bad")}, []string{"bad", "bad", "bad"}, 2, false, refused},
-		"a forget that fails":            {[]sqltest.Response{due("a"), {Err: refused}}, []string{"a"}, 1, false, refused},
-		"a read that fails":              {[]sqltest.Response{{Err: refused}}, nil, 1, false, refused},
+		"nothing is due":                 {[]sqltest.Response{due()}, nil, []string{start}, false, nil},
+		"fewer than a batch":             {[]sqltest.Response{due("a"), forgotten}, []string{"a"}, []string{start}, false, nil},
+		"a batch":                        {[]sqltest.Response{due("a", "b"), forgotten, forgotten}, []string{"a", "b"}, []string{start}, true, nil},
+		"a refused one, then those past": {[]sqltest.Response{due("a", "bad"), forgotten, due("c"), forgotten}, []string{"a", "bad", "c"}, []string{start, "bad"}, true, refused},
+		"every one refused":              {[]sqltest.Response{due("bad", "bad"), due("bad")}, []string{"bad", "bad", "bad"}, []string{start, "bad"}, false, refused},
+		"a forget that fails":            {[]sqltest.Response{due("a"), {Err: refused}}, []string{"a"}, []string{start}, false, refused},
+		"a read that fails":              {[]sqltest.Response{{Err: refused}}, nil, []string{start}, false, refused},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, _, recorder := newService(t, c.responses...)
@@ -255,14 +256,17 @@ func TestASweepClearsEachDueGroupThenForgetsItAndGoesPastAFailure(t *testing.T) 
 			if !slices.Equal(cleared, c.cleared) {
 				t.Errorf("cleared %q, want %q", cleared, c.cleared)
 			}
-			queries := 0
+			var pages []string
 			for _, call := range recorder.Calls() {
-				if strings.Contains(call.SQL, "make_interval") {
-					queries++
+				if call.Op == sqltest.OpQuery {
+					if !slices.Equal(call.Args[1:], []any{5.0, 2}) {
+						t.Errorf("read a page with %v, want the age of 5 seconds and the batch of 2", call.Args)
+					}
+					pages = append(pages, fmt.Sprint(call.Args[0]))
 				}
 			}
-			if queries != c.queries {
-				t.Errorf("read %d pages, want %d", queries, c.queries)
+			if !slices.Equal(pages, c.pages) {
+				t.Errorf("read the pages after %q, want %q", pages, c.pages)
 			}
 		})
 	}

@@ -10,8 +10,6 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -78,35 +76,7 @@ func (s *servedTree) expectStatus(t *testing.T, want string, items ...*v1.Object
 
 func (s *servedTree) gone(t *testing.T, items ...*v1.ObjectReference) bool {
 	t.Helper()
-	return !slices.ContainsFunc(items, func(item *v1.ObjectReference) bool { return rowOf(t, s.pool, item) != "" })
-}
-
-type recordedClearings struct {
-	mu      sync.Mutex
-	order   []string
-	refused string
-}
-
-func (r *recordedClearings) clear(item access.Resource) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.order = append(r.order, item.ID)
-	if item.ID == r.refused {
-		return refusingToClear(item)
-	}
-	return nil
-}
-
-func (r *recordedClearings) refuse(id string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.refused = id
-}
-
-func (r *recordedClearings) tried() []string {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return slices.Clone(r.order)
+	return remaining(t, s.pool, items) == 0
 }
 
 func (r *recordedClearings) substitute(a *service.App) {
@@ -265,14 +235,6 @@ func TestADeletedDirectoryIsGoneFromEveryListBeforeItsSweep(t *testing.T) {
 	_ = s.create(t, s.owner, s.paths["/"], aDirectory, "projects").Problem(t, http.StatusConflict)
 }
 
-func (s *servedTree) deleteDirectoryNow(t *testing.T, id string) {
-	if _, err := sqlate.Transact(t.Context(), s.records.DB(), func(tx *sqlate.Tx) (struct{}, error) {
-		return struct{}{}, s.records.DeleteDirectory(t.Context(), tx, id, firstVersion)
-	}, nil); err != nil {
-		t.Errorf("the directory wasn't deleted: %v", err)
-	}
-}
-
 func TestAChangeBeneathADirectoryDeletedSinceItsCheckIsRefused(t *testing.T) {
 	t.Parallel()
 	const missing, conflict, mismatch = http.StatusNotFound, http.StatusConflict, http.StatusPreconditionFailed
@@ -303,7 +265,11 @@ func TestAChangeBeneathADirectoryDeletedSinceItsCheckIsRefused(t *testing.T) {
 				top := s.mustCreate(t, s.owner, s.paths["/"], aDirectory, "above the "+k.name+" of a "+c.name)
 				id := s.mustCreate(t, s.owner, aDirectory.path(top), k, "beneath")
 				events := s.recorded(t).events
-				between <- func() { s.deleteDirectoryNow(t, top) }
+				between <- func() {
+					if err := marking.on(t.Context(), s.records, aDirectory, top); err != nil {
+						t.Errorf("the directory above wasn't deleted: %v", err)
+					}
+				}
 				_ = c.send(k.path(id)).Problem(t, c.want)
 				if len(between) != 0 {
 					t.Fatal("the directory above was never deleted between the check and the commit")
@@ -474,7 +440,7 @@ func TestARenameToATakenNameNeverDeadlocksWithItsDirectorysDelete(t *testing.T) 
 			for _, name := range []string{"a taken", "b locked", "c renamed"} {
 				ids[name] = s.mustCreate(t, s.owner, s.paths["/projects"], aFile, name)
 			}
-			release := s.lockRow(t, file(ids["b locked"]))
+			release := s.lockRow(t, "blobfs_file", ids["b locked"])
 			deleted := s.concurrently(func(requests running) *webtest.Response {
 				return requests.delete(t, s.owner, s.paths["/projects"], firstVersion)
 			})
@@ -503,13 +469,8 @@ func TestADirectorysSweepEndsWhenSpiceDBStopsAnsweringAndALaterOneFinishes(t *te
 	stores, pool := createDatabase(t)
 	spice := processtest.Forward(t, stores.SpiceDBEndpoint)
 	stores.SpiceDBEndpoint = spice.Addr()
-	var tried atomic.Int64
-	s := plantTree(t, startService(t, stores, substituteWriter(func(w access.Writer) access.Writer {
-		return clearingWriter{w, func(access.Resource) error {
-			tried.Add(1)
-			return nil
-		}}
-	})), pool)
+	clearings := &recordedClearings{}
+	s := plantTree(t, startService(t, stores, clearings.substitute), pool)
 	keeper, paths := s.addVault(t)
 	branch := s.objectsAt(paths...)
 	other := s.mustCreate(t, s.owner, s.paths["/"], aDirectory, "other")
@@ -518,8 +479,8 @@ func TestADirectorysSweepEndsWhenSpiceDBStopsAnsweringAndALaterOneFinishes(t *te
 		return requests.delete(t, s.owner, s.paths["/projects"], firstVersion)
 	}))
 	processtest.WaitFor(t, "the pass to be logged", func() bool { return strings.Contains(s.log.String(), "the pass ended early") })
-	if n := tried.Load(); n != 1 {
-		t.Errorf("the pass tried %d items, want one", n)
+	if tried := clearings.tried(); len(tried) != 1 {
+		t.Errorf("the pass tried %v, want one item", tried)
 	}
 	s.expectStatus(t, string(blobfs.StatusDeleting), branch...)
 

@@ -139,10 +139,10 @@ func (d *deleted) ran() int {
 	return len(d.passes)
 }
 
-func startGroups(t *testing.T, log io.Writer, d *deleted, c *clearer, responses ...sqltest.Response) *sweeper.Sweeper {
+func run(t *testing.T, log io.Writer, build func(*sql.DB, *slog.Logger) (*sweeper.Sweeper, error), responses ...sqltest.Response) *sweeper.Sweeper {
 	t.Helper()
 	pool, _ := sqltest.Open(t, responses...)
-	s, err := sweeper.NewGroups(sweeper.GroupDependencies{Pool: pool, Groups: d, Clearer: c, Logger: slog.New(slog.NewTextHandler(log, nil))}, groupPolicy)
+	s, err := build(pool, slog.New(slog.NewTextHandler(log, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,16 +155,16 @@ func startGroups(t *testing.T, log io.Writer, d *deleted, c *clearer, responses 
 
 func start(t *testing.T, log io.Writer, r *records, c *clearer, responses ...sqltest.Response) *sweeper.Sweeper {
 	t.Helper()
-	pool, _ := sqltest.Open(t, responses...)
-	s, err := sweeper.New(sweeper.Dependencies{Pool: pool, Tree: r, Clearer: c, Logger: slog.New(slog.NewTextHandler(log, nil))}, policy)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Start(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	synctest.Wait()
-	return s
+	return run(t, log, func(pool *sql.DB, logger *slog.Logger) (*sweeper.Sweeper, error) {
+		return sweeper.New(sweeper.Dependencies{Pool: pool, Tree: r, Clearer: c, Logger: logger}, policy)
+	}, responses...)
+}
+
+func startGroups(t *testing.T, log io.Writer, d *deleted, c *clearer, responses ...sqltest.Response) *sweeper.Sweeper {
+	t.Helper()
+	return run(t, log, func(pool *sql.DB, logger *slog.Logger) (*sweeper.Sweeper, error) {
+		return sweeper.NewGroups(sweeper.GroupDependencies{Pool: pool, Groups: d, Clearer: c, Logger: logger}, groupPolicy)
+	}, responses...)
 }
 
 func stop(t *testing.T, s *sweeper.Sweeper) {
@@ -267,7 +267,7 @@ func TestAnEngineThatDoesNotAnswerEndsThePassUntilTheNextInterval(t *testing.T) 
 		if want := []string{"file a", "file b"}; !slices.Equal(c.tried(), want) {
 			t.Errorf("cleared %q, want %q alone", c.tried(), want)
 		}
-		for _, part := range []string{"a is refused", "b: access: the engine did not answer"} {
+		for _, part := range []string{"the pass ended early", "a is refused", "b: access: the engine did not answer"} {
 			if !strings.Contains(log.String(), part) {
 				t.Errorf("the log lacks %q: %s", part, log.String())
 			}
@@ -306,16 +306,18 @@ func TestAShutdownLeavesTheItemsAfterTheOneInHand(t *testing.T) {
 func TestAGroupPassRunsAtStartAtEachIntervalAndOnceANudgedDeleteIsOldEnough(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		d := &deleted{}
-		s := startGroups(t, t.Output(), d, &clearer{}, turns(3)...)
+		s := startGroups(t, t.Output(), d, &clearer{}, turns(4)...)
 		for _, c := range []struct {
 			after  string
 			wait   func()
 			passes int
 		}{
 			{"the start", func() {}, 1},
-			{"two nudges and just under the age", func() { s.Nudge(); s.Nudge(); time.Sleep(groupPolicy.Age - time.Second) }, 1},
-			{"the age", func() { time.Sleep(time.Second) }, 2},
-			{"an interval", func() { time.Sleep(groupPolicy.Interval) }, 3},
+			{"a nudge and a second", func() { s.Nudge(); time.Sleep(time.Second) }, 1},
+			{"another nudge and just under the first's age", func() { s.Nudge(); time.Sleep(groupPolicy.Age - 2*time.Second) }, 1},
+			{"the first's age", func() { time.Sleep(time.Second) }, 2},
+			{"the other's age", func() { time.Sleep(time.Second) }, 3},
+			{"an interval", func() { time.Sleep(groupPolicy.Interval) }, 4},
 		} {
 			c.wait()
 			synctest.Wait()
@@ -332,7 +334,7 @@ func TestAGroupPassRunsAtStartAtEachIntervalAndOnceANudgedDeleteIsOldEnough(t *t
 		stop(t, s)
 		time.Sleep(groupPolicy.Age)
 		synctest.Wait()
-		if d.ran() != 3 {
+		if d.ran() != 4 {
 			t.Errorf("%d passes, want none after the shutdown", d.ran())
 		}
 	})
@@ -347,7 +349,7 @@ func TestAGroupPassGoesPastARefusalAndEndsWhenNothingAnswers(t *testing.T) {
 		if want := []string{"group a", "group b", "group c"}; !slices.Equal(c.tried(), want) || d.left() != "a c d" {
 			t.Errorf("cleared %q and left %s, want %q and b gone", c.tried(), d.left(), want)
 		}
-		for _, part := range []string{"level=WARN", "a is refused", "c: access: the engine did not answer"} {
+		for _, part := range []string{"level=WARN", "the pass ended early", "a is refused", "c: access: the engine did not answer"} {
 			if !strings.Contains(log.String(), part) {
 				t.Errorf("the log lacks %q: %s", part, log.String())
 			}
@@ -390,53 +392,51 @@ func TestAGroupsClearingThatHangsHoldsUpNoItemsPass(t *testing.T) {
 	})
 }
 
-func TestNewGroups_RefusesAPoolTooSmallAndAWiringMistake(t *testing.T) {
-	complete := func(open int) sweeper.GroupDependencies {
-		pool, _ := sqltest.Open(t)
-		pool.SetMaxOpenConns(open)
-		return sweeper.GroupDependencies{Pool: pool, Groups: &deleted{}, Clearer: &clearer{}, Logger: slog.New(slog.DiscardHandler)}
-	}
-	for open, want := range map[int]error{0: nil, 1: sweeper.ErrPool, 2: nil} {
-		if s, err := sweeper.NewGroups(complete(open), groupPolicy); !errors.Is(err, want) || (s == nil) != (want != nil) {
-			t.Errorf("over a pool of %d: %v, %v, want %v", open, s, err, want)
-		}
-	}
-	for want, change := range map[string]func(*sweeper.GroupDependencies, *sweeper.Policy){
-		"sweeper: NewGroups requires a Pool":                  func(d *sweeper.GroupDependencies, _ *sweeper.Policy) { d.Pool = nil },
-		"sweeper: NewGroups requires Groups":                  func(d *sweeper.GroupDependencies, _ *sweeper.Policy) { d.Groups = nil },
-		"sweeper: NewGroups requires a Clearer":               func(d *sweeper.GroupDependencies, _ *sweeper.Policy) { d.Clearer = nil },
-		"sweeper: NewGroups requires a Logger":                func(d *sweeper.GroupDependencies, _ *sweeper.Policy) { d.Logger = nil },
-		"sweeper: NewGroups requires a Policy.Age above zero": func(_ *sweeper.GroupDependencies, p *sweeper.Policy) { p.Age = 0 },
-	} {
-		t.Run(want, func(t *testing.T) {
-			defer func() {
-				if got := recover(); got != want {
-					t.Errorf("recovered %v, want %q", got, want)
-				}
-			}()
-			d, p := complete(0), groupPolicy
-			change(&d, &p)
-			_, _ = sweeper.NewGroups(d, p)
-		})
-	}
-}
-
-func TestNew_RefusesAPoolTooSmallForAPass(t *testing.T) {
-	for open, want := range map[int]error{0: nil, 1: sweeper.ErrPool, 2: sweeper.ErrPool, 3: nil} {
-		pool, _ := sqltest.Open(t)
-		pool.SetMaxOpenConns(open)
-		s, err := sweeper.New(dependencies(pool), policy)
-		if !errors.Is(err, want) || (s == nil) != (want != nil) {
-			t.Errorf("over a pool of %d: %v, %v, want %v", open, s, err, want)
-		}
-	}
-}
-
 func dependencies(pool *sql.DB) sweeper.Dependencies {
 	return sweeper.Dependencies{Pool: pool, Tree: &records{}, Clearer: &clearer{}, Logger: slog.New(slog.DiscardHandler)}
 }
 
-func TestNew_RefusesAWiringMistake(t *testing.T) {
+func groupDependencies(pool *sql.DB) sweeper.GroupDependencies {
+	return sweeper.GroupDependencies{Pool: pool, Groups: &deleted{}, Clearer: &clearer{}, Logger: slog.New(slog.DiscardHandler)}
+}
+
+func TestAPoolTooSmallForAPassIsRefused(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		build func(*sql.DB) (*sweeper.Sweeper, error)
+		least int
+	}{
+		{"New", func(pool *sql.DB) (*sweeper.Sweeper, error) { return sweeper.New(dependencies(pool), policy) }, 3},
+		{"NewGroups", func(pool *sql.DB) (*sweeper.Sweeper, error) {
+			return sweeper.NewGroups(groupDependencies(pool), groupPolicy)
+		}, 2},
+	} {
+		for open := range 5 {
+			var want error
+			if open > 0 && open < c.least {
+				want = sweeper.ErrPool
+			}
+			pool, _ := sqltest.Open(t)
+			pool.SetMaxOpenConns(open)
+			if s, err := c.build(pool); !errors.Is(err, want) || (s == nil) != (want != nil) {
+				t.Errorf("%s over a pool of %d: %v, %v, want %v", c.name, open, s, err, want)
+			}
+		}
+	}
+}
+
+func expectPanic(t *testing.T, want string, build func()) {
+	t.Helper()
+	defer func() {
+		t.Helper()
+		if got := recover(); got != want {
+			t.Errorf("recovered %v, want %q", got, want)
+		}
+	}()
+	build()
+}
+
+func TestNew_PanicsOnAWiringMistake(t *testing.T) {
 	pool, _ := sqltest.Open(t)
 	for want, change := range map[string]func(*sweeper.Dependencies, *sweeper.Policy){
 		"sweeper: New requires a Pool":                  func(d *sweeper.Dependencies, _ *sweeper.Policy) { d.Pool = nil },
@@ -445,26 +445,42 @@ func TestNew_RefusesAWiringMistake(t *testing.T) {
 		"sweeper: New requires a Logger":                func(d *sweeper.Dependencies, _ *sweeper.Policy) { d.Logger = nil },
 		"sweeper: New requires a Policy.Age above zero": func(_ *sweeper.Dependencies, p *sweeper.Policy) { p.Age = 0 },
 	} {
-		t.Run(want, func(t *testing.T) {
-			defer func() {
-				if got := recover(); got != want {
-					t.Errorf("recovered %v, want %q", got, want)
-				}
-			}()
-			d, p := dependencies(pool), policy
-			change(&d, &p)
-			_, _ = sweeper.New(d, p)
-		})
+		d, p := dependencies(pool), policy
+		change(&d, &p)
+		expectPanic(t, want, func() { _, _ = sweeper.New(d, p) })
 	}
+}
+
+func TestNewGroups_PanicsOnAWiringMistake(t *testing.T) {
+	pool, _ := sqltest.Open(t)
+	for want, change := range map[string]func(*sweeper.GroupDependencies, *sweeper.Policy){
+		"sweeper: NewGroups requires a Pool":                  func(d *sweeper.GroupDependencies, _ *sweeper.Policy) { d.Pool = nil },
+		"sweeper: NewGroups requires Groups":                  func(d *sweeper.GroupDependencies, _ *sweeper.Policy) { d.Groups = nil },
+		"sweeper: NewGroups requires a Clearer":               func(d *sweeper.GroupDependencies, _ *sweeper.Policy) { d.Clearer = nil },
+		"sweeper: NewGroups requires a Logger":                func(d *sweeper.GroupDependencies, _ *sweeper.Policy) { d.Logger = nil },
+		"sweeper: NewGroups requires a Policy.Age above zero": func(_ *sweeper.GroupDependencies, p *sweeper.Policy) { p.Age = 0 },
+	} {
+		d, p := groupDependencies(pool), groupPolicy
+		change(&d, &p)
+		expectPanic(t, want, func() { _, _ = sweeper.NewGroups(d, p) })
+	}
+}
+
+func TestAPolicyThatIsNotPositiveIsRefused(t *testing.T) {
+	pool, _ := sqltest.Open(t)
 	for name, change := range map[string]func(*sweeper.Policy){
 		"interval": func(p *sweeper.Policy) { p.Interval = 0 },
 		"batch":    func(p *sweeper.Policy) { p.Batch = 0 },
 		"shutdown": func(p *sweeper.Policy) { p.Shutdown = 0 },
 	} {
-		p := policy
+		p, ofGroups := policy, groupPolicy
 		change(&p)
+		change(&ofGroups)
 		if s, err := sweeper.New(dependencies(pool), p); err == nil || s != nil {
-			t.Errorf("with no %s: %v, %v, want an error", name, s, err)
+			t.Errorf("New with no %s: %v, %v, want an error", name, s, err)
+		}
+		if s, err := sweeper.NewGroups(groupDependencies(pool), ofGroups); err == nil || s != nil {
+			t.Errorf("NewGroups with no %s: %v, %v, want an error", name, s, err)
 		}
 	}
 }

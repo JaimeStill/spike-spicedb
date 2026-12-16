@@ -7,8 +7,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"io"
-	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -17,19 +15,15 @@ import (
 
 	v1 "github.com/authzed/authzed-go/proto/authzed/api/v1"
 	"github.com/standards-lab/go-core/process/processtest"
-	"github.com/standards-lab/go-database"
 	"github.com/standards-lab/go-web-sdk/webtest"
 	"github.com/standards-lab/sqlate"
 
 	access "github.com/JaimeStill/spike-spicedb/go-access"
 	accesspg "github.com/JaimeStill/spike-spicedb/go-access/postgres"
-	"github.com/JaimeStill/spike-spicedb/go-access/spicedb"
 	"github.com/JaimeStill/spike-spicedb/internal/changes"
 	"github.com/JaimeStill/spike-spicedb/internal/groups"
 	"github.com/JaimeStill/spike-spicedb/internal/items"
-	"github.com/JaimeStill/spike-spicedb/internal/settings"
 	"github.com/JaimeStill/spike-spicedb/internal/sharing"
-	"github.com/JaimeStill/spike-spicedb/internal/sweeper"
 )
 
 const (
@@ -139,9 +133,7 @@ func TestTheServiceDeletesAGroupWithEverythingThatNamesIt(t *testing.T) {
 	if got := s.recorded(t).events; got != events {
 		t.Errorf("the delete left %d events", got-events)
 	}
-	if _, err := s.pool.ExecContext(t.Context(), "UPDATE messaging_outbox SET published_at = NULL"); err != nil {
-		t.Fatal(err)
-	}
+	replayEvents(t, s.pool)
 	processtest.WaitFor(t, "the relay to apply every event again", func() bool { return s.unpublishedEvents(t) == 0 })
 	expectUnnamed(t, group(staff))
 	opens(http.StatusNotFound)
@@ -222,12 +214,8 @@ func (s *subject) group(name string) string {
 	return g.ID
 }
 
-func (s *subject) membership(outer string, member access.Subject, role sharing.Role) sharing.Entry {
+func membership(outer string, member access.Subject, role sharing.Role) sharing.Entry {
 	return entryFor(sharing.GroupResource(outer), member, role)
-}
-
-func (s *subject) stateOver(known changes.Groups) applier {
-	return accesspg.New(s.records.DB(), access.NewRelationships(provider), changes.State(s.records, known, s.grants), accesspg.Options{Timeout: failsafe})
 }
 
 func (s *subject) serviceOver(known changes.Groups, applier changes.Applier) *changes.Service {
@@ -239,9 +227,8 @@ func (s *subject) serviceOver(known changes.Groups, applier changes.Applier) *ch
 func TestAGroupsDeleteWaitsForAnApplyAlreadyWriting(t *testing.T) {
 	t.Parallel()
 	unheld := func(s *subject, w access.Writer) applier {
-		return accesspg.New(s.records.DB(), access.NewRelationships(w), changes.State(s.records, unheldGroups{s.known}, s.grants), accesspg.Options{Timeout: failsafe})
+		return s.applierOver(s.records, unheldGroups{s.known}, w)
 	}
-	held := func(s *subject, w access.Writer) applier { return s.applier(w) }
 	locked := func(s *subject) changes.Applier { return s.applier(provider) }
 	unlocked := func(s *subject) changes.Applier { return unlockedClearer{s.applier(provider)} }
 	type change func(s *subject, service *changes.Service, doomed string) error
@@ -256,29 +243,29 @@ func TestAGroupsDeleteWaitsForAnApplyAlreadyWriting(t *testing.T) {
 		}
 	}
 	addUser := add(func(s *subject, doomed, _ string) sharing.Entry {
-		return s.membership(doomed, userSubject(newID()), "member")
+		return membership(doomed, userSubject(newID()), "member")
 	})
 	nestIn := add(func(s *subject, doomed, other string) sharing.Entry {
-		return s.membership(doomed, sharing.Group(other), "member")
+		return membership(doomed, sharing.Group(other), "member")
 	})
 	nestUnder := add(func(s *subject, doomed, other string) sharing.Entry {
-		return s.membership(other, sharing.Group(doomed), "member")
+		return membership(other, sharing.Group(doomed), "member")
 	})
 	for _, c := range []struct {
 		name     string
 		change   change
-		applying func(*subject, access.Writer) applier
+		applying appliers
 		clearing func(*subject) changes.Applier
 		waits    bool
 	}{
-		{"a grant to it", grant, held, locked, true},
+		{"a grant to it", grant, fromTheRecord, locked, true},
 		{"a grant to it, without holding the group", grant, unheld, locked, false},
-		{"an add of it to a group", nestUnder, held, locked, true},
+		{"an add of it to a group", nestUnder, fromTheRecord, locked, true},
 		{"an add of it to a group, without holding the group", nestUnder, unheld, locked, false},
-		{"an add to it", addUser, held, locked, true},
-		{"an add to it, without the item's lock", addUser, held, unlocked, false},
-		{"an add of a group to it", nestIn, held, locked, true},
-		{"an add of a group to it, without the item's lock", nestIn, held, unlocked, false},
+		{"an add to it", addUser, fromTheRecord, locked, true},
+		{"an add to it, without the item's lock", addUser, fromTheRecord, unlocked, false},
+		{"an add of a group to it", nestIn, fromTheRecord, locked, true},
+		{"an add of a group to it, without the item's lock", nestIn, fromTheRecord, unlocked, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -340,7 +327,7 @@ func TestAChangeThatMeetsAGroupsDeleteNeverDeadlocks(t *testing.T) {
 	type contested struct{ doomed, above, beneath, beside string }
 	member := func(outer func(contested) string, inner func(contested) string, role sharing.Role) func(*subject, *changes.Service, contested) error {
 		return func(s *subject, service *changes.Service, g contested) error {
-			_, err := service.ChangeMember(s.t.Context(), s.membership(outer(g), sharing.Group(inner(g)), role))
+			_, err := service.ChangeMember(s.t.Context(), membership(outer(g), sharing.Group(inner(g)), role))
 			return err
 		}
 	}
@@ -389,7 +376,7 @@ func TestAChangeThatMeetsAGroupsDeleteNeverDeadlocks(t *testing.T) {
 				s := newSubject(t)
 				g := contested{s.group("contested"), s.group("above"), s.group("beneath"), s.group("beside")}
 				for _, link := range [][2]string{{g.above, g.doomed}, {g.doomed, g.beneath}} {
-					if _, err := s.service(s.applier(provider)).ChangeMember(t.Context(), s.membership(link[0], sharing.Group(link[1]), "member")); err != nil {
+					if _, err := s.service(s.applier(provider)).ChangeMember(t.Context(), membership(link[0], sharing.Group(link[1]), "member")); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -447,14 +434,14 @@ func TestNoEarlierEventRestoresADeletedGroup(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			s := newSubject(t)
-			applying := s.stateOver(c.over(s.known))
+			applying := s.applierOver(s.records, c.over(s.known), provider)
 			service := s.service(applying)
 			doomed, outer, inner := s.group("staff"), s.group("outer"), s.group("inner")
 			f, _ := s.grantedFile(service, "granted")
 			for _, e := range []sharing.Entry{
-				s.membership(doomed, userSubject(newID()), "member"),
-				s.membership(doomed, sharing.Group(inner), "member"),
-				s.membership(outer, sharing.Group(doomed), "member"),
+				membership(doomed, userSubject(newID()), "member"),
+				membership(doomed, sharing.Group(inner), "member"),
+				membership(outer, sharing.Group(doomed), "member"),
 			} {
 				if _, err := service.ChangeMember(t.Context(), e); err != nil {
 					t.Fatal(err)
@@ -476,7 +463,7 @@ func TestNoEarlierEventRestoresADeletedGroup(t *testing.T) {
 				t.Fatal(err)
 			}
 			expectUnnamed(t, group(doomed))
-			s.replay()
+			replayEvents(t, s.pool)
 			s.expectPass(applying)
 			var relations []string
 			for _, found := range naming(t, group(doomed)) {
@@ -494,7 +481,7 @@ func TestNoEarlierEventRestoresADeletedGroup(t *testing.T) {
 			ageGroups(t, s.pool)
 			s.sweepGroups(s.pool, s.applier(provider), 100, t.Output())
 			processtest.WaitFor(t, "the sweeper to forget the group", func() bool { return cleanupsDue(t, s.pool) == 0 })
-			s.replay()
+			replayEvents(t, s.pool)
 			s.expectPass(applying)
 			expectUnnamed(t, group(doomed))
 			if found := naming(t, group(importedGroup+doomed)); len(found) != 1 {
@@ -502,25 +489,6 @@ func TestNoEarlierEventRestoresADeletedGroup(t *testing.T) {
 			}
 		})
 	}
-}
-
-func (s *subject) sweepGroups(pool *sql.DB, clearer sweeper.Clearer, batch int, log io.Writer) *sweeper.Sweeper {
-	s.t.Helper()
-	w, err := sweeper.NewGroups(sweeper.GroupDependencies{
-		Pool: pool, Groups: s.known, Clearer: clearer, Logger: slog.New(slog.NewTextHandler(log, nil)),
-	}, sweeper.Policy{Interval: time.Hour, Batch: batch, Age: groupAge, Shutdown: failsafe})
-	if err != nil {
-		s.t.Fatal(err)
-	}
-	if err := w.Start(s.t.Context()); err != nil {
-		s.t.Fatal(err)
-	}
-	s.t.Cleanup(func() {
-		if err := w.Shutdown(context.Background()); err != nil {
-			s.t.Errorf("stop the sweeper: %v", err)
-		}
-	})
-	return w
 }
 
 func (s *subject) deletedGroups(n int) []*v1.ObjectReference {
@@ -595,7 +563,7 @@ func TestAGroupSweepOnAPoolOfTwoGoesPastARefusalAndALaterOneFinishes(t *testing.
 	refusals, log := &recordedClearings{}, &serviceLog{}
 	refusals.refuse(deleted[2].ObjectId)
 	s.pool.SetMaxOpenConns(2)
-	w := s.sweepGroups(s.pool, s.applier(clearingWriter{provider, refusals.clear}), 2, log)
+	w := s.sweepGroups(s.pool, s.applier(clearingWriter{provider, refusals.clear}), 1, log)
 	processtest.WaitFor(t, "the first sweep to leave the refused group alone", func() bool { return cleanupsDue(t, s.pool) == 1 })
 	for i, doomed := range deleted {
 		if found := naming(t, doomed); (len(found) != 0) != (i == 2) {
@@ -618,18 +586,7 @@ func TestAGroupSweepEndsWhenSpiceDBStopsAnsweringAndALaterOneFinishes(t *testing
 	s := newSubject(t)
 	deleted := s.deletedGroups(3)
 	ageGroups(t, s.pool)
-	cfg, err := settings.Load(task, database.Config{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	spice := processtest.Forward(t, cfg.SpiceDBEndpoint)
-	through, err := spicedb.New(spice.Addr(), cfg.SpiceDBKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = through.Close() })
-	spice.Sever()
-
+	through, spice := severedProvider(t)
 	log, clearer := &serviceLog{}, &countingClearer{Clearer: s.applier(through), answers: asAnswered}
 	w := s.sweepGroups(s.pool, clearer, 100, log)
 	processtest.WaitFor(t, "the pass to be logged", func() bool { return strings.Contains(log.String(), "the pass ended early") })

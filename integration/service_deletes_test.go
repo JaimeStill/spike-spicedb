@@ -49,11 +49,9 @@ func TestTheServiceDeletesAFileAndFreesItsNameAtOnce(t *testing.T) {
 	s := serveTree(t)
 	staffed, member, reader := s.createGroup(t, "staff"), newID(), newID()
 	s.grant(t, access.Touch, sharing.GroupResource(staffed), "member", userSubject(member))
-	for _, place := range []string{"/projects", "/payroll"} {
-		t.Run("in "+place, func(t *testing.T) {
-			id := s.id(place + map[string]string{"/projects": "/roadmap.md", "/payroll": "/salaries.md"}[place])
-			item := access.Resource{Type: aFile.name, ID: id}
-			name := s.placement(t, aFile, id).name
+	for _, path := range []string{"/projects/roadmap.md", "/payroll/salaries.md"} {
+		t.Run(path, func(t *testing.T) {
+			id, item := s.id(path), s.resource(path)
 			s.grantRole(t, s.owner, aFile.path(id), userSubject(reader), "viewer").Expect(t, http.StatusNoContent)
 			s.grantRole(t, s.owner, aFile.path(id), sharing.Group(staffed), "editor").Expect(t, http.StatusNoContent)
 			for _, caller := range []string{reader, member} {
@@ -74,12 +72,11 @@ func TestTheServiceDeletesAFileAndFreesItsNameAtOnce(t *testing.T) {
 			}
 			_ = s.delete(t, s.owner, aFile.path(id), firstFileVersion).Problem(t, http.StatusNotFound)
 
-			again := s.mustCreate(t, s.owner, s.paths["/projects"], aFile, "another "+name)
-			if place == "/projects" {
-				again = s.mustCreate(t, s.owner, s.paths[place], aFile, name)
-			}
-			for _, caller := range []string{reader, member} {
-				_ = s.as(t, caller, aFile.path(again)).Problem(t, http.StatusNotFound)
+			if path == "/projects/roadmap.md" {
+				again := s.mustCreate(t, s.owner, s.paths["/projects"], aFile, "roadmap.md")
+				for _, caller := range []string{reader, member} {
+					_ = s.as(t, caller, aFile.path(again)).Problem(t, http.StatusNotFound)
+				}
 			}
 
 			processtest.WaitFor(t, "the relay to reach the deleted file's events", func() bool { return s.unpublishedEvents(t) == 0 })
@@ -129,7 +126,7 @@ func TestARefusedDeleteRecordsNothing(t *testing.T) {
 	} {
 		t.Run(fmt.Sprintf("%s deletes %s", c.name, c.path), func(t *testing.T) {
 			version := firstFileVersion
-			if strings.Contains(s.paths[c.path], "/api/files/") && c.path != "a missing file" {
+			if c.path != "a missing file" {
 				version = s.versionOf(t, c.path)
 			}
 			_ = s.delete(t, c.caller, s.paths[c.path], version+c.off).Problem(t, c.want)
@@ -300,24 +297,6 @@ func (s *servedTree) awaitLockWaits(t *testing.T, what string, n int) {
 	})
 }
 
-func (s *servedTree) lockRow(t *testing.T, item *v1.ObjectReference) (release func()) {
-	t.Helper()
-	blocking, err := s.pool.BeginTx(t.Context(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = blocking.Rollback() })
-	if _, err := blocking.ExecContext(t.Context(), "SELECT 1 FROM blobfs_"+item.ObjectType+" WHERE id = $1 FOR UPDATE", item.ObjectId); err != nil {
-		t.Fatal(err)
-	}
-	return func() {
-		t.Helper()
-		if err := blocking.Rollback(); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
 func TestOfTwoDeletesAtOnceOneSucceeds(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -334,7 +313,7 @@ func TestOfTwoDeletesAtOnceOneSucceeds(t *testing.T) {
 				s := serveTree(t, changesOver(c.over, changes.Options{}), refusingToClearAnything)
 				item := k.ref(s.id(path))
 				version := s.placement(t, k, item.ObjectId).version
-				release := s.lockRow(t, item)
+				release := s.lockRow(t, "blobfs_"+k.name, item.ObjectId)
 				remove := func(requests running) *webtest.Response {
 					return requests.delete(t, s.owner, s.paths[path], version)
 				}
