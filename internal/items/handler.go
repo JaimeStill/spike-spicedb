@@ -504,7 +504,7 @@ func problem(err error) (web.Problem, bool) {
 	case errors.Is(err, ErrForbidden):
 		return web.Problem{Status: http.StatusForbidden}, true
 	case errors.Is(err, sharing.ErrTreeChanged):
-		return web.Problem{Status: http.StatusConflict, Detail: "a directory above the item changed since the page before; list from the start again"}, true
+		return web.Problem{Status: http.StatusConflict, Detail: "the item, or a directory above it, changed since the page before; list from the start again"}, true
 	case errors.Is(err, lists.ErrCursor), errors.Is(err, sharing.ErrCursor), errors.Is(err, groups.ErrCursor):
 		return web.Problem{Status: http.StatusBadRequest, Detail: "the cursor doesn't continue this list"}, true
 	case errors.Is(err, lists.ErrTooManyGrants):

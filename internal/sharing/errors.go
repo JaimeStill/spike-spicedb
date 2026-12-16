@@ -22,5 +22,5 @@ var (
 	// ErrTreeChanged refuses a cursor once the item, or a directory above it,
 	// has been moved, restricted, or unrestricted since the page that issued
 	// it, because the list is then another one.
-	ErrTreeChanged = errors.New("sharing: the directories above the item have changed since the page before")
+	ErrTreeChanged = errors.New("sharing: the item, or a directory above it, has changed since the page before")
 )
