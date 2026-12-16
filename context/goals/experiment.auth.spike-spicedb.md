@@ -1,6 +1,6 @@
 # goal · experiment.auth.spike-spicedb
 
-- **State:** building
+- **State:** brief ready
 - **Task:** deletes
 - **Branch:** deletes
 
