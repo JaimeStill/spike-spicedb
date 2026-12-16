@@ -37,6 +37,9 @@ type store struct {
 	ownerErr  error
 	groupErr  error
 	nestErr   error
+	deleteErr error
+	clearErr  error
+	purgeErr  error
 	done      []string
 }
 
@@ -170,6 +173,24 @@ func (s *store) Restrict(_ context.Context, _ sqlate.Session, id string) error {
 func (s *store) Unrestrict(_ context.Context, _ sqlate.Session, id string) error {
 	s.step("unrestrict", id)
 	return nil
+}
+
+func (s *store) DeleteFile(_ context.Context, _ *sqlate.Tx, id string, version int64) error {
+	if s.deleteErr != nil {
+		return s.deleteErr
+	}
+	s.step(fmt.Sprintf("delete at %d", version), id)
+	return nil
+}
+
+func (s *store) PurgeFile(_ context.Context, _ sqlate.Session, id string) error {
+	s.step("purge", id)
+	return s.purgeErr
+}
+
+func (s *store) Clear(_ context.Context, item access.Resource) (string, error) {
+	s.step("clear "+item.Type, item.ID)
+	return "cleared", s.clearErr
 }
 
 func (s *store) Write(_ context.Context, _ *sqlate.Tx, events ...event.Event) error {

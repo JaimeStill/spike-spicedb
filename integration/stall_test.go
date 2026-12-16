@@ -30,6 +30,10 @@ func (a recordedApplier) Apply(ctx context.Context, change accesspg.Change) (str
 	return a.relationships.Write(ctx, access.Write{Updates: []access.Update{update}})
 }
 
+func (a recordedApplier) Clear(ctx context.Context, item access.Resource) (string, error) {
+	return a.relationships.Clear(ctx, item)
+}
+
 func (a recordedApplier) Handle(ctx context.Context, e event.Event) error {
 	var change accesspg.Change
 	if err := json.Unmarshal(e.Data, &change); err != nil {

@@ -3,10 +3,10 @@ package access
 import "errors"
 
 // Each sentinel names one read an [Authority] or an [Inspector], or one write
-// or clearing a [Relationships], refuses before any provider call, except three:
+// or clearing a [Relationships], refuses before any provider call, except four:
 // [ErrOverCap], which [Authority.Gather] returns once its pages pass its cap,
 // [ErrInvalidToken], which a [RelationshipReader] also returns, and
-// [ErrPreconditionFailed], which a [Writer] returns. A refusal is its sentinel
+// [ErrPreconditionFailed] and [ErrUnavailable], which a [Writer] returns. A refusal is its sentinel
 // or wraps it with the detail, so errors.Is matches it.
 var (
 	// ErrNoEvaluations refuses an Evaluations call with no evaluations.
@@ -54,4 +54,10 @@ var (
 	// ErrIncompleteObject refuses the clearing of an object with no type or no
 	// id, which an engine could take to mean any.
 	ErrIncompleteObject = errors.New("access: incomplete object")
+
+	// ErrUnavailable reports a write or a clearing that the engine failed to
+	// answer, because it couldn't be reached, ran out of time, or had a failure
+	// of its own. The next one would likely fail too, whatever it names. A
+	// request the engine refused doesn't match it.
+	ErrUnavailable = errors.New("access: the engine did not answer")
 )

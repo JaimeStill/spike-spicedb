@@ -29,7 +29,7 @@ const MaxLevelLimit = 32
 
 // Tree is the record of the tree in PostgreSQL that a change reads and
 // writes, through the session it is given. A missing item is blobfs.ErrNotFound
-// to Placement, FilePlacement, Level, Height, Hold, and HoldFile.
+// to Placement, FilePlacement, Level, Height, Hold, HoldFile, and DeleteFile.
 type Tree interface {
 	Placement(ctx context.Context, session sqlate.Session, directoryID string) (tree.Placement, error)
 	FilePlacement(ctx context.Context, session sqlate.Session, fileID string) (tree.Placement, error)
@@ -60,6 +60,12 @@ type Tree interface {
 	// version.
 	MoveDirectory(ctx context.Context, tx *sqlate.Tx, from tree.Placement, parentID, name string) (blobfs.Directory, error)
 	MoveFile(ctx context.Context, session sqlate.Session, from tree.Placement, directoryID, name string) (blobfs.File, error)
+
+	// DeleteFile marks the file as being deleted, so nothing serves it from
+	// tx's commit, and is tree.ErrVersionMismatch when it is no longer at
+	// version. PurgeFile then removes its row.
+	DeleteFile(ctx context.Context, tx *sqlate.Tx, fileID string, version int64) error
+	PurgeFile(ctx context.Context, session sqlate.Session, fileID string) error
 
 	Restrict(ctx context.Context, session sqlate.Session, directoryID string) error
 	Unrestrict(ctx context.Context, session sqlate.Session, directoryID string) error
@@ -116,16 +122,27 @@ type Grants interface {
 
 // Applier brings an item's relationships to what PostgreSQL's record
 // requires, as go-access/postgres's does, and returns the write's token, or
-// an empty one when there was nothing to write.
+// an empty one when there was nothing to write. Clear removes every
+// relationship of an item whose record is gone, and no apply of the item
+// overlaps it.
 type Applier interface {
 	Apply(ctx context.Context, change accesspg.Change) (string, error)
+	Clear(ctx context.Context, item access.Resource) (string, error)
+}
+
+// DB begins the changes' transactions, and runs what follows one's commit, as
+// a *sqlate.DB does.
+type DB interface {
+	sqlate.Beginner
+	sqlate.Session
 }
 
 // Service runs the changes: each commits to the Tree or to the Grants with its
 // event, then is applied. A rename and a group's creation change no
-// relationship, so they have no event and nothing to apply.
+// relationship, so they have no event and nothing to apply. A delete has no
+// event either, and is then cleared.
 type Service struct {
-	db       sqlate.Beginner
+	db       DB
 	tree     Tree
 	groups   Groups
 	grants   Grants
@@ -136,9 +153,9 @@ type Service struct {
 
 // Dependencies is what a [Service] is built from. Every field is required.
 type Dependencies struct {
-	// DB begins the changes' transactions. It is the database of Tree, of
-	// Groups, of Grants, and of the sink Recorder writes through.
-	DB sqlate.Beginner
+	// DB is the database of Tree, of Groups, of Grants, and of the sink
+	// Recorder writes through.
+	DB DB
 
 	// Tree is the record of the tree.
 	Tree Tree
@@ -331,6 +348,35 @@ func (s *Service) Move(ctx context.Context, item access.Resource, version int64,
 		return 0, "", fmt.Errorf("changes: move %s %s into %s: %w", item.Type, item.ID, parentID, err)
 	}
 	return moved, token, nil
+}
+
+// DeleteFile deletes the file with id. From the commit it is gone: nothing
+// serves it, and [State] requires nothing of it. The delete then removes every
+// relationship that names the file, after any apply of it that is already
+// running, and removes its row, which frees its name.
+//
+// version is the file's version as the caller knows it. A file moved, renamed,
+// or changed since is tree.ErrVersionMismatch, and one that is missing or
+// already being deleted blobfs.ErrNotFound. Neither deletes it. One matching
+// [ErrUncertain] means that it may be deleted, and one matching
+// [ErrNotCleared] that it is.
+//
+// A delete records no event and no entry in the log, and leaves those the file
+// has. What finishes it is the file's own row, which the sweeper finds.
+func (s *Service) DeleteFile(ctx context.Context, id string, version int64) error {
+	_, err := transact(ctx, s.db, func(tx *sqlate.Tx) (struct{}, error) {
+		return struct{}{}, s.tree.DeleteFile(ctx, tx, id, version)
+	})
+	if err != nil {
+		return fmt.Errorf("changes: delete file %s: %w", id, err)
+	}
+	if _, err = s.applier.Clear(ctx, access.Resource{Type: file, ID: id}); err == nil {
+		err = s.tree.PurgeFile(ctx, s.db, id)
+	}
+	if err != nil {
+		return fmt.Errorf("changes: delete file %s: %w: %w", id, ErrNotCleared, err)
+	}
+	return nil
 }
 
 func (s *Service) locate(ctx context.Context, tx *sqlate.Tx, item access.Resource, version int64) (tree.Placement, error) {
@@ -620,11 +666,12 @@ func transact[T any](ctx context.Context, db sqlate.Beginner, run func(tx *sqlat
 // move or a restrict writes no more on an item with many grants. An inheriting
 // directory must have parent and access_parent to the directory above it; a
 // restricted one must have parent and must not have access_parent. A file must
-// have parent alone. The root, and an item that no longer exists, require
-// nothing.
+// have parent alone. The root requires nothing, and neither does an item that
+// is being deleted or no longer exists.
 //
 // With a subject it requires what grants does between the item and that holder,
-// and nothing once the item no longer exists.
+// and nothing once the item is being deleted or no longer exists. So no apply
+// that begins after an item's delete commits writes a relationship of it.
 //
 // A group has no links, so with no subject it requires nothing. With one it
 // requires what grants does between the group and that member, a user. When the
@@ -660,7 +707,7 @@ func State(records Tree, known Groups, grants Grants) accesspg.State {
 			return grants.Required(ctx, session, item, holder)
 		}
 		placement, err := placementOf(ctx, records, session, item)
-		if errors.Is(err, blobfs.ErrNotFound) {
+		if errors.Is(err, blobfs.ErrNotFound) || err == nil && placement.Deleting {
 			return nil, nil
 		}
 		if err != nil {

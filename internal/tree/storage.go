@@ -3,6 +3,7 @@ package tree
 import (
 	"context"
 	"io"
+	"strings"
 
 	"github.com/standards-lab/blobfs"
 )
@@ -17,3 +18,12 @@ func (discardStore) PutObject(_ context.Context, key string, body io.Reader, con
 }
 
 func (discardStore) DeleteObject(context.Context, string) error { return nil }
+
+type clearingStore struct {
+	clear func(ctx context.Context, fileID string) error
+}
+
+func (s clearingStore) DeleteObject(ctx context.Context, key string) error {
+	fileID, _, _ := strings.Cut(key, "/")
+	return s.clear(ctx, fileID)
+}

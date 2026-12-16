@@ -78,7 +78,8 @@ what it leaves open.
 - **service** (built): [the service](../docs/service.md), which opens, lists, creates, renames, and
   moves directories and files over HTTP, restricts and unrestricts directories, grants and revokes
   access, lists who has access to each, creates and renames groups, changes the users and groups in
-  them, and runs the relay; it deletes nothing
+  them, deletes files, and runs the relay and the [sweeper](../internal/sweeper/doc.go) that finishes
+  a delete
 - **sharing** (built): [who has access, who is in a group, and the log of changes to
   both](../internal/sharing/doc.go), and [which groups exist and which are inside
   which](../internal/groups/doc.go), with the cap on nesting

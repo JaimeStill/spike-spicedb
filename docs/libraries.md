@@ -80,7 +80,7 @@ tier offers one paged read of the relationships written on one resource,
 Deleting an object for good means removing every relationship that names it: those written on it,
 and those where it is the subject, such as what a group was granted, through `group:x#member`.
 [`Relationships.Clear`](../go-access/relationships.go) does both, for an object of any type, and
-every provider implements it. Nothing in the service calls it yet.
+every provider implements it. The service calls it for [a deleted item](#deleting-an-item).
 
 - It removes any number of relationships, succeeds when there are none, and returns the provider's
   token. A read at that token sees every removal. It refuses an object with no type or no id with
@@ -105,6 +105,26 @@ every provider implements it. Nothing in the service calls it yet.
   (`TestClear_WaitsForAnApplyAlreadyWritingAndRemovesWhatItWrote`). An apply that waits for it reads
   the item's record afterward (`TestClear_HoldsBackAnApplyThatThenReadsTheStateAfterIt`). So the
   record must say that the item is gone before it is cleared.
+- **An outage is told from a refusal.** A write or a clearing that the engine doesn't answer matches
+  `ErrUnavailable`, and one that it refuses doesn't. So a caller with more objects to clear knows
+  whether to go on, without importing the provider. The SpiceDB provider goes by the gRPC code:
+
+  | Code | When | Matches |
+  |---|---|---|
+  | `Unavailable` | **Observed:** SpiceDB is stopped | yes |
+  | `DeadlineExceeded` | **Observed:** SpiceDB, or its PostgreSQL, is paused and the caller's time runs out | yes |
+  | `Internal`, then `Unknown` | **Observed:** SpiceDB's PostgreSQL is stopped | yes |
+  | `ResourceExhausted` | **Documented:** SpiceDB [has no connection to write with][errors] | yes |
+  | `FailedPrecondition` | **Observed:** the schema doesn't define the type | no |
+  | `InvalidArgument` | **Observed:** the id is malformed | no |
+  | `PermissionDenied` | **Observed:** the preshared key is wrong | no |
+  | `Aborted` | **Documented:** the write [conflicted with another][errors] | no |
+  | `Canceled` | **Observed:** the caller gave up | no |
+
+  `TestConformance` tells the two apart against SpiceDB, with a write whose time is up and two that
+  it refuses, and `TestWriteAndClear_TellAnOutageFromARefusal` checks every code against a stand-in
+  server. The observations in the table come from one run that stopped and paused the containers of
+  a stack of its own.
 - **What remains.** The lock is the cleared item's alone, so an apply of another item can still
   write a relationship that names the cleared one as its subject. And a write that timed out can
   land after the clearing. Only another clearing removes either.
@@ -278,6 +298,66 @@ service](../internal/service/doc.go).
 - Rejected: the ordered writes plus a repair. Each change needs its own order, and a change stopped
   partway stays wrong, with too much access after a missed delete, until someone runs the repair.
 
+### Deleting an item
+
+A delete can't be recorded as an event that its request then applies, because what it must do ends
+with the item's row. So the row is the record. The delete commits it as being deleted, clears the
+item's relationships, and then removes it ([package changes](../internal/changes/doc.go)). What
+finds the row again is blobfs's sweep, which [package sweeper](../internal/sweeper/doc.go) runs
+through go-database's sweeper. The service serves a file's delete. The sweeper finishes a
+directory's too, and no route begins one yet.
+
+- **The commit ends the item for every caller.** Each route on an item reads PostgreSQL before it
+  asks SpiceDB anything, and each list keeps only the items that aren't being deleted. **Observed:** between the
+  delete and its cleanup, no list holds or counts the file, and opening it, listing its access, and
+  changing it are 404 (`TestADeletedFileIsGoneFromEveryListBeforeItsCleanup`). An access list whose
+  check came before the delete is 404 too (`TestAnAccessListHidesAnItemDeletedSinceItsCheck`).
+- **An item being deleted requires nothing.** The state function reads that from the row, for its
+  links and for its grants, so an earlier event that is applied again writes nothing back.
+  **Observed:** replaying a file's and a directory's create, grant, and move, and a directory's
+  restrict and unrestrict, leaves SpiceDB naming neither, before the row goes and after. Without
+  that rule the replay restores them (`TestNoEarlierEventRestoresAnItemBeingDeleted`).
+- **The clearing takes the item's lock**, so an apply that is already writing finishes first, and
+  the clearing removes what it wrote. **Observed:** without the lock, what that apply writes stays
+  (`TestAFilesCleanupWaitsForAnApplyAlreadyWriting`).
+- **A delete first holds the file's row**, because blobfs answers a second delete as it does the
+  first. **Observed:** of two at once one is 404, and without the hold both succeed
+  (`TestOfTwoDeletesAtOnceOneSucceeds`).
+- **The sweeper finishes what a request didn't.** It runs at start, when woken, and every 30
+  seconds, in passes of 100 rows, one instance of the service at a time. Each row goes only after
+  its item is cleared, so a pass can stop anywhere and be run again. **Observed:** it finishes
+  deletes that SpiceDB missed, once SpiceDB is back (`TestTheSweeperFinishesADeleteSpiceDBMissed`),
+  and a directory being deleted, with a restricted directory and files in it
+  (`TestASweepFinishesWhatDeletesLeftOnAPoolOfThree`). While one instance sweeps, another skips its
+  turn (`TestSweepersOfTwoInstancesTakeTurns`).
+- **It takes a file outside a deleted directory once it is a minute old**, which leaves a delete's
+  own request to finish first: one has 10 seconds, and 2 more for a clearing it has begun. blobfs
+  applies the same age to files whose creation never finished. Only the scenario and the dataset's
+  load commit such a file, and they complete it as soon as its few bytes are discarded.
+- **When SpiceDB doesn't answer, the pass ends.** A failed row spends none of a pass's 100, so
+  without this a pass would try every row, for up to 2 seconds each. When SpiceDB refuses one item,
+  that item stays and the pass goes on. **Observed:** with SpiceDB cut off and five files to finish,
+  a pass tries one, and all five when it isn't told that SpiceDB is unreachable
+  (`TestASweepEndsWhenSpiceDBStopsAnsweringAndALaterOneFinishes`). With one refused, it finishes the
+  others (`TestASweepLeavesARefusedFileAndFinishesTheRest`).
+- **A failed cleanup holds up no event**, because a delete has none. **Observed:** the relay
+  publishes every event past it (`TestADeletedFileIsGoneFromEveryListBeforeItsCleanup`).
+- **A shutdown ends a pass at the clearing in hand**, so the sweeper stops within 2 seconds, beside
+  the relay and not after it. **Observed:** the service, interrupted while SpiceDB leaves a clearing
+  unanswered and the relay holds an event, applies the event and exits 0, and the next start
+  finishes the deletes (`TestAShutdownDuringASweepStopsInTimeAndTheNextStartResumes`).
+- **What remains.**
+  - A write from an earlier apply that timed out can land after the clearing. Until the row goes,
+    the next sweep clears it. After that nothing does, and SpiceDB keeps a relationship that names a
+    missing item. It gives no one anything through the service, because PostgreSQL has no such item
+    and the service never uses an id twice.
+  - An item whose clearing always runs out of time looks like an outage, so it ends every pass, and
+    the rows behind it wait. None is known: a clearing is two deletes by id.
+- Rejected: an event for the delete, applied by the relay. The relay applies events in order, so one
+  item that SpiceDB refuses to clear would hold up every later change.
+- Rejected: clearing before the commit. A delete that then failed would leave an item that no one
+  may open.
+
 ### Grants and the access log
 
 SpiceDB holds the grants. PostgreSQL holds a log of the changes the service made to them, one entry
@@ -385,7 +465,8 @@ service reads the directory's version before the check, and the change compares 
 ([`tree.Service.Hold`](../internal/tree/service.go)). It does the same for the directory or the file
 that a request grants or revokes on. When a request renames or moves an item, its caller gives the
 item's version in `If-Match`, so the guard also catches a change made since the caller last opened
-the item. blobfs compares that version as it updates the item's row.
+the item. blobfs compares that version as it updates the item's row. A file's delete takes its
+version the same way.
 
 - **What it covers.** At the commit, no guarded item or directory has been moved, renamed, or marked
   for deletion since its check. **Observed:** the service refuses a restrict and an unrestrict of a
@@ -396,9 +477,11 @@ the item. blobfs compares that version as it updates the item's row.
   refuses a rename and a move when the item changed after the check, and a move when the new
   directory did; without the guard it makes them after a rename or a move
   (`TestTheServiceRefusesARenameOrMoveOfWhatChangedSinceItsCheck`). It refuses a grant on a
-  directory or a file that any of the three changed, and without the guard it records and applies
-  the grant (`TestTheServiceRefusesAGrantOnAnItemThatChangedSinceItsCheck`). An edit that starts
-  after the comparison waits for the commit, and without the lock it doesn't
+  directory or a file that any of the three changed. Without the guard it records the grant, and
+  applies it unless the item is being deleted
+  (`TestTheServiceRefusesAGrantOnAnItemThatChangedSinceItsCheck`). It refuses a file's delete when
+  the file changed after the check (`TestADeleteRefusesAFileThatChangedSinceItsCheck`). An edit that
+  starts after the comparison waits for the commit, and without the lock it doesn't
   (`TestAnEditWaitsForAChangeToCommit`, and for a grant on a file
   `TestAnEditOfAFileWaitsForAGrantOnItToCommit`).
 - The item's lock is shared, so grants on it, changes to a directory's restriction, and creates of
@@ -480,6 +563,11 @@ the item. blobfs compares that version as it updates the item's row.
   [`relay.New`](../internal/relay/relay.go) refuses a pool limited to one open connection, with an
   error that names the minimum, two. **Observed:** two are enough
   (`TestTheRelayRunsOnAPoolOfTwoConnections`).
+- The sweeper holds one connection for its turn, and one for the directory it removes, while the
+  clearing takes a third. So [`sweeper.New`](../internal/sweeper/sweeper.go) refuses a pool limited
+  to fewer than three. **Observed:** three are enough
+  (`TestASweepFinishesWhatDeletesLeftOnAPoolOfThree`). The service runs the relay over the same
+  pool, which needs one more.
 - Rejected: a constant in the package that uses the pool, which no composition root could size.
 
 ## The conformance suite
@@ -516,10 +604,11 @@ the item. blobfs compares that version as it updates the item's row.
 | An unknown permission is an error | 3 |
 | A mistyped id is refused, not an error | none |
 | A wrong key is an error, not a refusal | none |
+| A write the engine doesn't answer is told from one it refuses | none |
 
-- Four cases prove behavior that no rule covers. Of the last two, **Observed:** SpiceDB refuses a
-  mistyped id and fails a wrong preshared key with `PermissionDenied` ([Errors and refused
-  checks](spicedb-setup.md#errors-and-refused-checks)).
+- Five cases prove behavior that no rule covers. Of the mistyped id and the wrong key, **Observed:**
+  SpiceDB refuses a mistyped id and fails a wrong preshared key with `PermissionDenied` ([Errors and
+  refused checks](spicedb-setup.md#errors-and-refused-checks)).
 - The suite proves rule 3 only in part: neither it nor the tier refuses an action that names a
   relation.
 - The suite proves no other rule. The service enforces rule 1, for a directory's create and move and
@@ -572,6 +661,7 @@ the item. blobfs compares that version as it updates the item's row.
 [consistency]: https://authzed.com/docs/spicedb/concepts/consistency
 [middleware]: https://github.com/authzed/spicedb/blob/v1.58.0/pkg/middleware/consistency/consistency.go
 [filter]: https://github.com/authzed/spicedb/blob/v1.58.0/internal/services/v1/relationships.go#L783
+[errors]: https://github.com/authzed/spicedb/blob/v1.58.0/internal/services/shared/errors.go
 [delete]: https://github.com/authzed/spicedb/blob/v1.58.0/internal/services/v1/relationships.go#L546
 [gc]: https://github.com/authzed/spicedb/blob/v1.58.0/pkg/cmd/datastore/datastore.go#L120
 [fdw]: https://authzed.com/docs/spicedb/ops/postgres-fdw

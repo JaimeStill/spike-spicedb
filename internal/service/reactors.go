@@ -12,16 +12,22 @@ import (
 	"github.com/standards-lab/go-messaging/outbox"
 
 	"github.com/JaimeStill/spike-spicedb/internal/relay"
+	"github.com/JaimeStill/spike-spicedb/internal/sweeper"
 )
 
 const (
 	relayPoll    = time.Second
 	relayTimeout = 8 * time.Second
+
+	sweepInterval = 30 * time.Second
+	sweepBatch    = 100
+	sweepAge      = time.Minute
 )
 
 func defineReactors(g *graph.Graph, n *Nodes) {
 	n.Reactors = g.Group("reactors")
 	n.Relay = g.Define("relay", n.newRelay, graph.In(n.Reactors), graph.After(n.Statements))
+	n.Sweeper = g.Define("sweeper", n.newSweeper, graph.In(n.Reactors), graph.After(n.Statements))
 }
 
 func (n *Nodes) newRelay(s *graph.Scope) (*reactor.Reactor[event.Event], error) {
@@ -33,6 +39,21 @@ func (n *Nodes) newRelay(s *graph.Scope) (*reactor.Reactor[event.Event], error) 
 		return nil, err
 	}
 	return r.Reactor(reactor.Options{}), nil
+}
+
+func (n *Nodes) newSweeper(s *graph.Scope) (*sweeper.Sweeper, error) {
+	applier := s.Use(n.Applier)
+	return sweeper.New(sweeper.Dependencies{
+		Pool:    s.Use(n.Database).Conn(),
+		Tree:    s.Use(n.Tree),
+		Clearer: applier,
+		Logger:  s.Use(n.Logger),
+	}, sweeper.Policy{
+		Interval: sweepInterval,
+		Batch:    sweepBatch,
+		Age:      sweepAge,
+		Shutdown: applier.HandleBound(),
+	})
 }
 
 func report(logger *slog.Logger) func(ctx context.Context, err error) {

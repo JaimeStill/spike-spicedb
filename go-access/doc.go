@@ -63,4 +63,6 @@
 //   - [ErrNoUpdates], [ErrDuplicateRelationship], [ErrTooManyUpdates],
 //     [ErrTooManyPreconditions], and [ErrPreconditionFailed] refuse a write.
 //   - [ErrIncompleteObject] refuses a clearing.
+//   - [ErrUnavailable] reports a write or a clearing that the engine didn't
+//     answer.
 package access

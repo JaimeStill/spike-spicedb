@@ -1,6 +1,7 @@
 package accesstest
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -409,6 +410,27 @@ func (s Suite) wrongKeyFails(t *testing.T, right fronts) {
 	right.expect(t, access.Consistent(), question(viewer, viewed), true)
 }
 
+func (s Suite) tellsUnansweredFromRefused(t *testing.T, right fronts) {
+	group, member := group(), user()
+	write := touch(joins(group, member))
+	late, cancel := context.WithTimeout(t.Context(), 0)
+	defer cancel()
+	_, err := right.relationships.Write(late, write)
+	expectUnavailable(t, "a write out of time", err, true)
+	_, err = right.relationships.Clear(late, group)
+	expectUnavailable(t, "a clearing out of time", err, true)
+
+	unknown := joins(group, member)
+	unknown.Relation = "unknown"
+	_, err = right.relationships.Write(t.Context(), touch(unknown))
+	expectUnavailable(t, "a write of an unknown relation", err, false)
+	wrong := front(s.NewWrongKey(t))
+	_, err = wrong.relationships.Write(t.Context(), write)
+	expectUnavailable(t, "a write with a wrong key", err, false)
+	_, err = wrong.relationships.Clear(t.Context(), group)
+	expectUnavailable(t, "a clearing with a wrong key", err, false)
+}
+
 func (s fronts) write(t *testing.T, write access.Write) string {
 	t.Helper()
 	token, err := s.relationships.Write(t.Context(), write)
@@ -504,6 +526,13 @@ func expectFailure(t *testing.T, operation string, err error) {
 	t.Helper()
 	if err == nil || errors.Is(err, access.ErrPreconditionFailed) {
 		t.Errorf("%s: got %v, want an error other than ErrPreconditionFailed", operation, err)
+	}
+}
+
+func expectUnavailable(t *testing.T, operation string, err error, want bool) {
+	t.Helper()
+	if err == nil || errors.Is(err, access.ErrUnavailable) != want {
+		t.Errorf("%s: got %v, want an error that matches ErrUnavailable: %v", operation, err, want)
 	}
 }
 

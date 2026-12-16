@@ -85,11 +85,11 @@ Each operation has a permission of its own, defined from one base permission:
 
 The service keeps its tree in PostgreSQL and its relationships in SpiceDB, and the two share no
 transaction. [Package changes](../internal/changes/doc.go) runs the create, the move, the restrict,
-the unrestrict, the grant, the revoke, and the add and the removal of a group's member, a user or
-another group, which [the service](service.md#changes) serves. Each commits to PostgreSQL first,
-with an event that names it, then writes SpiceDB [from what PostgreSQL
-records](libraries.md#derived-relationships). A change that stops between the two leaves SpiceDB as
-it was:
+the unrestrict, the grant, the revoke, a file's delete, and the add and the removal of a group's
+member, a user or another group, which [the service](service.md#changes) serves. Each commits to
+PostgreSQL first. All but the delete commit with an event that names the change, and then write
+SpiceDB [from what PostgreSQL records](libraries.md#derived-relationships). A change that stops
+between the two leaves SpiceDB as it was:
 
 - **Create** commits the new item, then writes its `parent` and, for a directory, its
   `access_parent`, in one SpiceDB write. A new directory always inherits. Stopped partway, it leaves
@@ -115,10 +115,16 @@ it was:
   `member`. Stopped partway, it leaves more access: the member keeps what the group was granted. A
   group's removal can also leave [a cycle or a chain past the cap](#a-removal-not-yet-applied).
 
-A failed SpiceDB write is an error that says the change is recorded and not yet applied. The relay
-over the outbox, which runs in the service, applies it later, once SpiceDB answers. Running a
-restrict, an unrestrict, a grant, a revoke, an add, or a removal again finishes it sooner; a create
-can't be run again, because its name is taken, nor a move, because the item is already there.
+- **Delete a file** commits the file as being deleted, with no event, then [clears every
+  relationship that names it](libraries.md#deleting-an-item), then removes its row. Stopped partway,
+  it leaves relationships in SpiceDB that give no one anything: the service reads PostgreSQL before
+  every check, and there the file is gone. The sweeper finishes it from the row.
+
+A failed SpiceDB write of any change but a delete is an error that says the change is recorded and
+not yet applied. The relay over the outbox, which runs in the service, applies it later, once
+SpiceDB answers. Running a restrict, an unrestrict, a grant, a revoke, an add, or a removal again
+finishes it sooner; a create can't be run again, because its name is taken, nor a move, because the
+item is already there.
 
 A rename changes no relationship, so it writes nothing to SpiceDB. Neither does creating a group.
 
@@ -127,7 +133,7 @@ only the changes the service makes to them](libraries.md#grants-and-the-access-l
 straight to SpiceDB has no entry. It also records the groups, and [which is inside
 which](libraries.md#nested-groups).
 
-**Planned:** deleting a group removes its members first, then its grants.
+**Planned:** deleting a directory and deleting a group.
 
 The integration suite checks the state these changes leave, finished or stopped partway:
 

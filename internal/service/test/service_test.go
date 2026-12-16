@@ -67,7 +67,7 @@ func TestTheServerStartsAfterEveryStep(t *testing.T) {
 			t.Errorf("%s is not below the server:\n%s", d.Name, sys)
 		}
 	}
-	for _, step := range []graph.Ref{n.Database, n.Tree, n.Statements, n.AccessProvider, n.DevelopmentCallers, n.Relay} {
+	for _, step := range []graph.Ref{n.Database, n.Tree, n.Statements, n.AccessProvider, n.DevelopmentCallers, n.Relay, n.Sweeper} {
 		if !sys.Has(step) {
 			t.Errorf("the service builds without %s", step.Name())
 		}
@@ -76,9 +76,14 @@ func TestTheServerStartsAfterEveryStep(t *testing.T) {
 		t.Errorf("the statements are verified before the tree's migrations:\n%s", sys)
 	}
 	for _, store := range []graph.Ref{n.Database, n.Tree, n.Statements, n.AccessProvider} {
-		if sys.LayerOf(store) >= sys.LayerOf(n.Relay) {
-			t.Errorf("the relay outlives %s at shutdown:\n%s", store.Name(), sys)
+		for _, reactor := range []graph.Ref{n.Relay, n.Sweeper} {
+			if sys.LayerOf(store) >= sys.LayerOf(reactor) {
+				t.Errorf("%s outlives %s at shutdown:\n%s", reactor.Name(), store.Name(), sys)
+			}
 		}
+	}
+	if sys.LayerOf(n.Relay) != sys.LayerOf(n.Sweeper) {
+		t.Errorf("the relay and the sweeper stop one after the other, so their times add up:\n%s", sys)
 	}
 	if dropped := sys.Dropped(); len(dropped) != 0 {
 		t.Errorf("the graph drops %v", dropped)
@@ -211,6 +216,9 @@ func TestEveryRouteButTheProbesNeedsACaller(t *testing.T) {
 		if w := send(t, handler, http.MethodPost, path, ""); w.Code != http.StatusUnauthorized {
 			t.Errorf("POST %s without a caller: %d, want 401", path, w.Code)
 		}
+	}
+	if w := send(t, handler, http.MethodDelete, "/api/files"+id, ""); w.Code != http.StatusUnauthorized {
+		t.Errorf("DELETE a file without a caller: %d, want 401", w.Code)
 	}
 	for path, want := range map[string]int{web.HealthPath: http.StatusOK, web.ReadyPath: http.StatusServiceUnavailable} {
 		if w := get(t, handler, path, ""); w.Code != want {

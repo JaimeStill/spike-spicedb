@@ -28,6 +28,7 @@ const (
 	createPermission     = "create"
 	renamePermission     = "rename"
 	movePermission       = "move"
+	deletePermission     = "delete"
 	sharePermission      = "share"
 	restrictPermission   = "restrict"
 	unrestrictPermission = "unrestrict"
@@ -284,6 +285,26 @@ func (s *Service) move(ctx context.Context, caller string, item access.Resource,
 	}
 	moved, _, err := s.deps.Changes.Move(ctx, found.Resource, version, into.ID, into.version)
 	return moved, outcome(found.ID, err)
+}
+
+// DeleteFile deletes the file with id, for a caller who may delete it. From
+// then on the file is missing to every operation and every list, and its name
+// is free.
+//
+// version is refused as [Service.Rename] refuses it. A file deleted while the
+// caller is being checked is blobfs.ErrNotFound. Neither deletes the file. A
+// changes.ErrUncertain means that it may be deleted. A changes.ErrNotCleared
+// means that it is, and that its name may still be taken until the sweeper
+// finishes the cleanup.
+func (s *Service) DeleteFile(ctx context.Context, caller, id string, version int64) error {
+	found, err := s.permit(ctx, caller, deletePermission, access.Resource{Type: fileType, ID: id})
+	if err == nil {
+		err = s.deps.Changes.DeleteFile(ctx, found.ID, version)
+	}
+	if err != nil {
+		return fmt.Errorf("items: delete file %s: %w", id, err)
+	}
+	return nil
 }
 
 type located struct {

@@ -4,39 +4,48 @@
 // from what PostgreSQL records:
 //
 //   - Service creates, renames, and moves a directory or a file, and restricts
-//     and unrestricts a directory, and changes a holder's grant on either. It
+//     and unrestricts a directory, deletes a file, and changes a holder's grant
+//     on either. It
 //     creates and renames a group, and adds and removes its members, users and
-//     groups. New builds it over its Dependencies: the database, a Tree, the
-//     Groups, the Grants, a Recorder, and an Applier. Options holds its level
+//     groups. New builds it over its Dependencies: a DB, a Tree, the Groups,
+//     the Grants, a Recorder, and an Applier. Options holds its level
 //     limit, and MaxLevelLimit is the greatest one.
+//   - DB is the database, as a session that can begin transactions.
 //   - Tree is the record of the tree the Service reads and writes.
 //   - Groups is the record of which groups exist and which are inside which,
 //     package groups' Service in a running program.
 //   - Grants is the log of changes to grants and memberships, package sharing's
 //     Service in a running program.
-//   - Applier is what brings an item's relationships to its record,
-//     go-access/postgres's Applier in a running program.
+//   - Applier is what brings an item's relationships to its record, and clears
+//     them once the item is gone, go-access/postgres's Applier in a running
+//     program.
 //   - Recorder is the event recorder each change emits its event through.
 //   - State is the state function that Applier reads the record with: the
 //     parent and access_parent a directory must and must not have, and the
 //     parent a file must have, or, for a change to a grant, the one role its
 //     holder must have on the item, and for a change to a membership, whether
 //     the member must be in the group: as the Grants say for a user, and as the
-//     Groups do for a group.
+//     Groups do for a group. An item being deleted must have nothing.
 //   - ErrRoot is the refusal to rename, move, restrict, or unrestrict the root.
 //   - ErrAlreadyThere is the refusal to move an item to the directory it is in.
 //   - ErrTooDeep is the refusal to create a directory below the level limit, or
 //     to move one so that it or one beneath it would be there.
 //   - ErrUncertain is a change whose commit failed, so PostgreSQL may hold it.
 //   - ErrNotApplied is a change PostgreSQL holds and SpiceDB may not.
+//   - ErrNotCleared is a deleted file whose relationships or row may remain.
 //
 // A rename and a group's creation are the exception: they change no
 // relationship, so they commit to PostgreSQL alone, with no event.
 //
+// A file's delete has no event either. It commits the file as being deleted,
+// which ends it for every caller and for State, then clears its relationships
+// and removes its row. The sweeper package finds that row and finishes a delete
+// that stopped in between.
+//
 // Each change but a group's takes versions from its caller, and is refused when
 // what they guard has been moved, renamed, or marked for deletion since: the
 // parent for a create, the directory for a restrict or an unrestrict, the item
-// for a rename or a change to a grant, and the item and its new parent for a
+// for a rename, a file's delete, or a change to a grant, and the item and its new parent for a
 // move. A group has no version: a group being granted to or gaining or losing a
 // member must exist at the commit, as must a group being added to one, and may
 // have another name by then.

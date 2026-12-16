@@ -1,0 +1,304 @@
+package sweeper_test
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"database/sql/driver"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/standards-lab/sqlate/sqltest"
+
+	access "github.com/JaimeStill/spike-spicedb/go-access"
+	"github.com/JaimeStill/spike-spicedb/internal/sweeper"
+	"github.com/JaimeStill/spike-spicedb/internal/tree"
+)
+
+type records struct {
+	mu                 sync.Mutex
+	files, directories []string
+	more               int
+	passes             []tree.SweepOptions
+}
+
+func (r *records) Sweep(ctx context.Context, opts tree.SweepOptions) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.passes = append(r.passes, opts)
+	var errs []error
+	remove := func(ids []string, clearing func(context.Context, string) error) []string {
+		return slices.DeleteFunc(ids, func(id string) bool {
+			err := clearing(ctx, id)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("remove %s: %w", id, err))
+			}
+			return err == nil
+		})
+	}
+	r.files = remove(r.files, opts.ClearFile)
+	r.directories = remove(r.directories, opts.ClearDirectory)
+	r.more--
+	return r.more > 0, errors.Join(errs...)
+}
+
+func (r *records) ran() []tree.SweepOptions {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.passes)
+}
+
+func (r *records) left() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return strings.Join(append(slices.Clone(r.files), r.directories...), " ")
+}
+
+type clearer struct {
+	mu      sync.Mutex
+	failing map[string]error
+	hold    chan struct{}
+	cleared []string
+}
+
+func (c *clearer) Clear(_ context.Context, item access.Resource) (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.cleared = append(c.cleared, item.Type+" "+item.ID)
+	if c.hold != nil {
+		<-c.hold
+	}
+	return "cleared", c.failing[item.ID]
+}
+
+func (c *clearer) tried() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.cleared)
+}
+
+func (c *clearer) recover() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.failing = nil
+}
+
+var policy = sweeper.Policy{Interval: 30 * time.Second, Batch: 100, Age: time.Minute, Shutdown: 7 * time.Second}
+
+func turn(claimed bool) sqltest.Response {
+	return sqltest.Response{Columns: []string{"claimed"}, Rows: [][]driver.Value{{claimed}}}
+}
+
+func turns(passes int) []sqltest.Response {
+	var responses []sqltest.Response
+	for range passes {
+		responses = append(responses, turn(true), turn(true))
+	}
+	return responses
+}
+
+func start(t *testing.T, log io.Writer, r *records, c *clearer, responses ...sqltest.Response) *sweeper.Sweeper {
+	t.Helper()
+	pool, _ := sqltest.Open(t, responses...)
+	s, err := sweeper.New(sweeper.Dependencies{Pool: pool, Tree: r, Clearer: c, Logger: slog.New(slog.NewTextHandler(log, nil))}, policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	synctest.Wait()
+	return s
+}
+
+func stop(t *testing.T, s *sweeper.Sweeper) {
+	t.Helper()
+	if err := s.Shutdown(t.Context()); err != nil {
+		t.Errorf("Shutdown: %v", err)
+	}
+}
+
+func TestAPassRunsAtStartWhenWokenAndAtEachInterval(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := &records{}
+		s := start(t, t.Output(), r, &clearer{}, turns(4)...)
+		for _, c := range []struct {
+			after  string
+			wait   func()
+			passes int
+		}{
+			{"the start", func() {}, 1},
+			{"just under an interval", func() { time.Sleep(policy.Interval - time.Second) }, 1},
+			{"an interval", func() { time.Sleep(time.Second) }, 2},
+			{"another interval", func() { time.Sleep(policy.Interval) }, 3},
+			{"a nudge", s.Nudge, 4},
+		} {
+			c.wait()
+			synctest.Wait()
+			if len(r.ran()) != c.passes {
+				t.Fatalf("%d passes after %s, want %d", len(r.ran()), c.after, c.passes)
+			}
+		}
+		for _, p := range r.ran() {
+			if p.Batch != policy.Batch || p.Age != policy.Age {
+				t.Errorf("a pass of %d records aged %v, want %d aged %v", p.Batch, p.Age, policy.Batch, policy.Age)
+			}
+		}
+		stop(t, s)
+	})
+}
+
+func TestAPassThatLeavesMoreIsFollowedAtOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := &records{more: 3}
+		s := start(t, t.Output(), r, &clearer{}, turns(1)...)
+		if len(r.ran()) != 3 {
+			t.Errorf("%d passes, want 3 in one turn", len(r.ran()))
+		}
+		stop(t, s)
+	})
+}
+
+func TestASweeperSkipsATurnAnotherHas(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := &records{files: []string{"a"}}
+		s := start(t, t.Output(), r, &clearer{}, turn(false), turn(true), turn(true))
+		if len(r.ran()) != 0 {
+			t.Errorf("%d passes without the turn, want none", len(r.ran()))
+		}
+		time.Sleep(policy.Interval)
+		synctest.Wait()
+		if len(r.ran()) != 1 || r.left() != "" {
+			t.Errorf("%d passes, leaving %q, want one that leaves nothing", len(r.ran()), r.left())
+		}
+		stop(t, s)
+	})
+}
+
+func TestARefusedItemStaysAndThePassGoesOn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var log bytes.Buffer
+		r := &records{files: []string{"a", "b", "c"}, directories: []string{"d", "e"}}
+		c := &clearer{failing: map[string]error{"b": errors.New("b is refused"), "d": errors.New("d is refused")}}
+		s := start(t, &log, r, c, turns(2)...)
+		if want := []string{"file a", "file b", "file c", "directory d", "directory e"}; !slices.Equal(c.tried(), want) {
+			t.Errorf("cleared %q, want %q", c.tried(), want)
+		}
+		if r.left() != "b d" {
+			t.Errorf("the pass left %s, want b and d", r.left())
+		}
+		for _, part := range []string{"level=WARN", "b is refused", "d is refused"} {
+			if !strings.Contains(log.String(), part) {
+				t.Errorf("the log lacks %q: %s", part, log.String())
+			}
+		}
+		c.recover()
+		time.Sleep(policy.Interval)
+		synctest.Wait()
+		if r.left() != "" {
+			t.Errorf("the next pass left %s", r.left())
+		}
+		stop(t, s)
+	})
+}
+
+func TestAnEngineThatDoesNotAnswerEndsThePassUntilTheNextInterval(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var log bytes.Buffer
+		r := &records{files: []string{"a", "b", "c", "e"}, directories: []string{"d"}, more: 2}
+		c := &clearer{failing: map[string]error{"a": errors.New("a is refused"), "b": fmt.Errorf("b: %w", access.ErrUnavailable)}}
+		s := start(t, &log, r, c, turns(2)...)
+		if want := []string{"file a", "file b"}; !slices.Equal(c.tried(), want) {
+			t.Errorf("cleared %q, want %q alone", c.tried(), want)
+		}
+		for _, part := range []string{"a is refused", "b: access: the engine did not answer"} {
+			if !strings.Contains(log.String(), part) {
+				t.Errorf("the log lacks %q: %s", part, log.String())
+			}
+		}
+		if strings.Contains(log.String(), context.Canceled.Error()) {
+			t.Errorf("the log blames the items the pass never tried: %s", log.String())
+		}
+		c.recover()
+		time.Sleep(policy.Interval)
+		synctest.Wait()
+		if r.left() != "" {
+			t.Errorf("the next pass left %s", r.left())
+		}
+		stop(t, s)
+	})
+}
+
+func TestAShutdownLeavesTheItemsAfterTheOneInHand(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var log bytes.Buffer
+		r := &records{files: []string{"a", "b"}, more: 3}
+		c := &clearer{hold: make(chan struct{})}
+		s := start(t, &log, r, c, turns(1)...)
+		time.AfterFunc(2*time.Second, func() { close(c.hold) })
+		began := time.Now()
+		stop(t, s)
+		if took := time.Since(began); took != 2*time.Second {
+			t.Errorf("the shutdown took %v, want the 2 s of the clearing in hand", took)
+		}
+		if want := []string{"file a"}; !slices.Equal(c.tried(), want) || log.Len() != 0 {
+			t.Errorf("cleared %q and logged %q, want %q and nothing", c.tried(), log.String(), want)
+		}
+	})
+}
+
+func TestNew_RefusesAPoolTooSmallForAPass(t *testing.T) {
+	for open, want := range map[int]error{0: nil, 1: sweeper.ErrPool, 2: sweeper.ErrPool, 3: nil} {
+		pool, _ := sqltest.Open(t)
+		pool.SetMaxOpenConns(open)
+		s, err := sweeper.New(dependencies(pool), policy)
+		if !errors.Is(err, want) || (s == nil) != (want != nil) {
+			t.Errorf("over a pool of %d: %v, %v, want %v", open, s, err, want)
+		}
+	}
+}
+
+func dependencies(pool *sql.DB) sweeper.Dependencies {
+	return sweeper.Dependencies{Pool: pool, Tree: &records{}, Clearer: &clearer{}, Logger: slog.New(slog.DiscardHandler)}
+}
+
+func TestNew_RefusesAWiringMistake(t *testing.T) {
+	pool, _ := sqltest.Open(t)
+	for want, change := range map[string]func(*sweeper.Dependencies, *sweeper.Policy){
+		"sweeper: New requires a Pool":                  func(d *sweeper.Dependencies, _ *sweeper.Policy) { d.Pool = nil },
+		"sweeper: New requires a Tree":                  func(d *sweeper.Dependencies, _ *sweeper.Policy) { d.Tree = nil },
+		"sweeper: New requires a Clearer":               func(d *sweeper.Dependencies, _ *sweeper.Policy) { d.Clearer = nil },
+		"sweeper: New requires a Logger":                func(d *sweeper.Dependencies, _ *sweeper.Policy) { d.Logger = nil },
+		"sweeper: New requires a Policy.Age above zero": func(_ *sweeper.Dependencies, p *sweeper.Policy) { p.Age = 0 },
+	} {
+		t.Run(want, func(t *testing.T) {
+			defer func() {
+				if got := recover(); got != want {
+					t.Errorf("recovered %v, want %q", got, want)
+				}
+			}()
+			d, p := dependencies(pool), policy
+			change(&d, &p)
+			_, _ = sweeper.New(d, p)
+		})
+	}
+	for name, change := range map[string]func(*sweeper.Policy){
+		"interval": func(p *sweeper.Policy) { p.Interval = 0 },
+		"batch":    func(p *sweeper.Policy) { p.Batch = 0 },
+		"shutdown": func(p *sweeper.Policy) { p.Shutdown = 0 },
+	} {
+		p := policy
+		change(&p)
+		if s, err := sweeper.New(dependencies(pool), p); err == nil || s != nil {
+			t.Errorf("with no %s: %v, %v, want an error", name, s, err)
+		}
+	}
+}

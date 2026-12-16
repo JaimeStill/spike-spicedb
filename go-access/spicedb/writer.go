@@ -7,6 +7,7 @@ import (
 
 	v1 "github.com/authzed/authzed-go/proto/authzed/api/v1"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	access "github.com/JaimeStill/spike-spicedb/go-access"
@@ -14,7 +15,9 @@ import (
 
 // Write applies the write in one WriteRelationships and returns its
 // ZedToken. A write SpiceDB refuses for its precondition matches
-// access.ErrPreconditionFailed; every other failure is SpiceDB's own. A
+// access.ErrPreconditionFailed, and one it doesn't answer, as [Client.Clear]
+// tells them apart, access.ErrUnavailable; every other failure is SpiceDB's
+// own. A
 // precondition on a relationship with an empty type, id, or relation is an
 // error before any call, because SpiceDB would match any value there; the
 // subject's relation may be empty and then matches only the subject itself.
@@ -42,7 +45,7 @@ func (c *Client) Write(ctx context.Context, write access.Write) (string, error) 
 		return "", fmt.Errorf("spicedb: write relationships: %w: %w", access.ErrPreconditionFailed, err)
 	}
 	if err != nil {
-		return "", fmt.Errorf("spicedb: write relationships: %w", err)
+		return "", fmt.Errorf("spicedb: write relationships: %w", unanswered(err))
 	}
 	return response.GetWrittenAt().GetToken(), nil
 }
@@ -56,7 +59,10 @@ func (c *Client) Write(ctx context.Context, write access.Write) (string, error) 
 // SpiceDB may apply a delete whose answer is lost, so fewer may remain than
 // the error suggests. Repeating Clear removes the rest.
 //
-// SpiceDB refuses a type its schema doesn't define. An object with an empty
+// SpiceDB refuses a type its schema doesn't define. A failure matches
+// access.ErrUnavailable when its code says that SpiceDB can't answer anyone: it
+// is unreachable, out of time, or overloaded, or its datastore failed, which it
+// reports as Internal or Unknown. A refusal of the key is not one. An object with an empty
 // type or id matches access.ErrIncompleteObject before any call, because
 // SpiceDB would match any value there.
 func (c *Client) Clear(ctx context.Context, object access.Resource) (string, error) {
@@ -65,16 +71,24 @@ func (c *Client) Clear(ctx context.Context, object access.Resource) (string, err
 	}
 	asResource := &v1.RelationshipFilter{ResourceType: object.Type, OptionalResourceId: object.ID}
 	if _, err := c.api.DeleteRelationships(ctx, &v1.DeleteRelationshipsRequest{RelationshipFilter: asResource}); err != nil {
-		return "", fmt.Errorf("spicedb: delete relationships of the resource: %w", err)
+		return "", fmt.Errorf("spicedb: delete relationships of the resource: %w", unanswered(err))
 	}
 	asSubject := &v1.RelationshipFilter{
 		OptionalSubjectFilter: &v1.SubjectFilter{SubjectType: object.Type, OptionalSubjectId: object.ID},
 	}
 	response, err := c.api.DeleteRelationships(ctx, &v1.DeleteRelationshipsRequest{RelationshipFilter: asSubject})
 	if err != nil {
-		return "", fmt.Errorf("spicedb: delete relationships of the subject: %w", err)
+		return "", fmt.Errorf("spicedb: delete relationships of the subject: %w", unanswered(err))
 	}
 	return response.GetDeletedAt().GetToken(), nil
+}
+
+func unanswered(err error) error {
+	switch status.Code(err) {
+	case codes.Unavailable, codes.DeadlineExceeded, codes.ResourceExhausted, codes.Internal, codes.Unknown:
+		return fmt.Errorf("%w: %w", access.ErrUnavailable, err)
+	}
+	return err
 }
 
 func preconditionFailed(err error) bool {

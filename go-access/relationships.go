@@ -34,7 +34,8 @@ func (r *Relationships) Limits() Limits {
 // [ErrTooManyPreconditions]; and a relationship named by more than one
 // update, whatever their operations, with [ErrDuplicateRelationship]. A
 // write whose precondition does not hold applies nothing and is refused with
-// [ErrPreconditionFailed].
+// [ErrPreconditionFailed]. One the engine didn't answer is [ErrUnavailable],
+// and may have been applied.
 func (r *Relationships) Write(ctx context.Context, write Write) (string, error) {
 	if len(write.Updates) == 0 {
 		return "", ErrNoUpdates
@@ -68,7 +69,9 @@ func (r *Relationships) Write(ctx context.Context, write Write) (string, error) 
 // Clear has no limit on how many relationships it removes, succeeds when there
 // are none, and is safe to repeat. Unlike Write it may be partly done: after
 // any other error, none, some, or all of them may be gone, so the caller
-// repeats it until it succeeds. It leaves no mark on the object, so a
+// repeats it until it succeeds. An error matching [ErrUnavailable] means that
+// the engine didn't answer, and any other that it refused this object. Clear
+// leaves no mark on the object, so a
 // relationship written while it runs may stay, and one written after it does.
 func (r *Relationships) Clear(ctx context.Context, object Resource) (string, error) {
 	if object.Type == "" || object.ID == "" {

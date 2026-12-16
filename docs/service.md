@@ -1,7 +1,8 @@
 # The service
 
 The service serves the tree of directories and files, who has access to it, and the groups, over
-HTTP. It also runs the relay that applies each recorded change to SpiceDB again. [The
+HTTP. It also runs the relay that applies each recorded change to SpiceDB again, and the sweeper
+that finishes [a delete](#deleting-a-file) its request didn't. [The
 README](../README.md#run-the-service) says how to run it, and how a request names its caller.
 
 ## Routes
@@ -18,6 +19,7 @@ README](../README.md#run-the-service) says how to run it, and how a request name
 | `POST /api/directories/{id}/files` | 201: the record of the file created in the directory |
 | `POST /api/directories/{id}/rename`, `POST /api/files/{id}/rename` | 204: the item has the new name |
 | `POST /api/directories/{id}/move`, `POST /api/files/{id}/move` | 204: the item is in the new directory |
+| `DELETE /api/files/{id}` | 204: the file is gone ([Deleting a file](#deleting-a-file)) |
 | `POST /api/directories/{id}/restrict` | 204: the directory now uses its own grants alone |
 | `POST /api/directories/{id}/unrestrict` | 204: the directory inherits access again |
 | `POST /api/directories/{id}/grant`, `POST /api/files/{id}/grant` | 204: the user or the group has the role on the item ([Granting and revoking](#granting-and-revoking)) |
@@ -84,6 +86,30 @@ JSON object with no other members than these:
 - A directory can't move where it, or any directory beneath it, would be below the level limit. That
   is 409, and a file never meets it.
 - The root can't be renamed or moved.
+
+### Deleting a file
+
+A delete takes no body, and takes the file's version in `If-Match`, with the same answers as [a
+rename](#renaming-and-moving) when there is none or it is another one. It checks `delete` on the
+file, which an owner of it or of any directory above it has. So an owner above a restricted
+directory may delete a file there that it can't open.
+
+```sh
+curl -X DELETE -H 'X-Development-Caller: olivia' -H 'If-Match: "2"' \
+  http://127.0.0.1:8086/api/files/<id of the file>
+```
+
+- A deleted file is gone for good. From then on every route answers as for a file that doesn't
+  exist, and no list holds or counts it. A second delete of it is 404, and of two at once only one
+  succeeds.
+- The request then clears every relationship that names the file from SpiceDB, and removes its row.
+  Its name is then free.
+- If that cleanup fails, as when SpiceDB doesn't answer, the answer is still 204, because the file
+  is already gone to every caller. Its name stays taken, so a create there is 409, until the sweeper
+  finishes the cleanup. The log has a warning that names the file.
+- The sweeper takes up a file once it has been deleted for a minute. It runs when the service starts
+  and every 30 seconds.
+- A delete adds no entry to the access log, and leaves the file's earlier entries as they are.
 
 ### Restricting
 
@@ -185,17 +211,21 @@ its commit. The change is then refused, and nothing is recorded:
 
 - 409, if it is the item being granted on or revoked on, or the directory being restricted,
   unrestricted, created in, or moved into.
-- 412, if it is the item being renamed or moved, as for any other version but its own.
+- 412, if it is the item being renamed or moved, or the file being deleted, as for any other version
+  but its own.
+- 404, if it is the item being renamed or moved, or the file being deleted, and the other request
+  deleted it.
 
 [The version guard](libraries.md#the-version-guard) records what can still change in between.
 
 A change commits to PostgreSQL first, then is applied to SpiceDB. A change that fails before the
 commit, or after it, is usually a 503, whose `type` says whether the change was recorded. A rename
 and a group's creation have nothing to apply, so their 503 always means that nothing was recorded.
+So does a delete's, because one whose [cleanup](#deleting-a-file) fails after the commit is a 204.
 When the commit itself fails, the answer is a 500 that says the change may be recorded, because the
 service can't tell. Making that change again is safe. If a create was recorded, the second is
 refused because its name is taken. If a rename or a move was recorded, the second, with the same
-`If-Match`, is refused because the version has changed.
+`If-Match`, is refused because the version has changed. If a delete was recorded, the second is 404.
 
 ### Recorded, not yet applied
 
@@ -317,12 +347,12 @@ Errors are [problem documents](https://www.rfc-editor.org/rfc/rfc9457):
 | 403 | the operation is refused to a caller who may open or manage the item ([What a refusal reveals](#what-a-refusal-reveals)), or the caller may not administer [groups](#groups) |
 | 404 | the item, or the directory it would move into, is missing, pending, or being deleted, or the caller may neither open nor manage it; or the group, or a group being added to it, is missing |
 | 409, on a list | the caller holds more than 10,000 grants, so the list would be partial; or the directories above an item changed between two pages of who has access to it |
-| 409, on a change to the tree | the name is taken; a directory would move into itself or beneath itself, or be below the level limit; or a directory changed while a change to it, or a create in it or a move into it, was being checked |
+| 409, on a change to the tree | the name is taken, also by a file whose [delete](#deleting-a-file) isn't cleaned up; a directory would move into itself or beneath itself, or be below the level limit; or a directory changed while a change to it, or a create in it or a move into it, was being checked |
 | 409, on a grant or a revoke | the item changed while the request was being checked; or the root's last owner who is a user would be revoked or given a lower role |
 | 409, on a group | the name is taken; a group would be inside itself; or a chain of nested groups would hold more than 10 |
-| 412 | the item to rename or move isn't at the version in `If-Match` |
+| 412 | the item to rename, move, or delete isn't at the version in `If-Match` |
 | 413 | the body is over 16 KiB |
-| 428 | a rename or a move has no `If-Match` |
+| 428 | a rename, a move, or a delete has no `If-Match` |
 | 500 | the service failed, or PostgreSQL closed the request's connection as it stopped; the body says so when [a change may be recorded](#when-a-change-doesnt-finish) |
 | 503 | a store couldn't be reached or didn't answer, or the request ran out of time; [a change's 503](#changes) says whether it was recorded |
 
@@ -343,14 +373,19 @@ group says that the group is what is missing.
 ## Limits and shutdown
 
 A request has 10 seconds. A change that is already writing to SpiceDB when they end, or when the
-client disconnects, still has the rest of that write's 2 seconds.
+client disconnects, still has the rest of that write's 2 seconds. So does a delete that is already
+clearing its file.
 
 On an interrupt, the service stops taking requests and answers those in hand. Then the relay
-finishes the event in hand, and the stores close. Events the relay hasn't reached stay in the outbox
-for the next start. All of it has 20 seconds, which `SPIKE_SHUTDOWN_TIMEOUT` changes. The service
-won't start with less than 19 seconds: 12 for the last request, and 7 for an event, which the relay
-applies only once it is 5 seconds old. An event that also waits for a connection or for its item's
-lock can take longer, up to 8 seconds before the relay gives up and leaves it for its next pass.
+finishes the event in hand, and beside it the sweeper finishes the clearing in hand, of at most 2
+seconds. Then the stores close. Events the relay hasn't reached stay in the outbox for the next
+start, and deletes the sweeper hasn't finished stay in their rows. All of it has 20 seconds, which
+`SPIKE_SHUTDOWN_TIMEOUT` changes. The service won't start with less than 19 seconds: 12 for the last
+request, and 7 for an event, which the relay applies only once it is 5 seconds old. The sweeper
+stops within those 7. An event that also waits for a connection or for its item's lock can take
+longer, up to 8 seconds before the relay gives up and leaves it for its next pass.
 
-The relay logs each event it fails to apply. `/readyz` reports the relay as not ready while it can't
-read the outbox.
+The relay logs each event it fails to apply. The sweeper logs each pass that fails to finish a
+delete, and what failed. It leaves an item that SpiceDB refuses and goes on, and when SpiceDB
+doesn't answer it ends the pass until the next one. `/readyz` reports the relay as not ready while
+it can't read the outbox.

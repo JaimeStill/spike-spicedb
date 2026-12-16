@@ -123,6 +123,21 @@
 //     move's event after later moves. They move a subtree to the level limit and
 //     past it, and race a move with a create and with another move there. The
 //     replay and the races each have a counterpart without what protects them.
+//   - the service delete tests delete files over HTTP, allowed and refused, and
+//     check that SpiceDB names nothing that was deleted, that the name is free at
+//     once, and that the access log stays as it was. They read every list
+//     between a delete and its cleanup, change or delete the file between a
+//     delete's check and its commit, and send two deletes at once, with a
+//     counterpart that doesn't hold the file. They cut the service off from
+//     SpiceDB before a delete's check, and between its check and its cleanup,
+//     which the next start's sweep finishes. One interrupts the service while
+//     its sweeper's clearing is unanswered and its relay holds an event.
+//   - the delete tests hold an apply in its SpiceDB write as its file is deleted,
+//     and replay the events of a file and a directory being deleted, before and
+//     after the row goes. Each has a counterpart without what protects it. They
+//     run the sweeper over files and a directory left half deleted, on a pool of
+//     three connections, with SpiceDB cut off, with one file refused, and beside
+//     the sweeper of another instance.
 //   - the service change tests restrict and unrestrict directories over HTTP,
 //     allowed and refused, and cut the service off from SpiceDB before a
 //     change's check, when nothing is recorded, and between its check and its

@@ -17,8 +17,8 @@ var (
 	// ErrUncertain reports a change whose commit failed, so PostgreSQL may or
 	// may not hold it. The error wraps the cause too. Running the change again
 	// is always safe: a create that PostgreSQL holds is then refused, because
-	// its name is taken, and a rename or a move of an item, because the item's
-	// version has advanced.
+	// its name is taken, a rename or a move of an item, because the item's
+	// version has advanced, and a delete, because the item is gone.
 	ErrUncertain = errors.New("changes: the commit failed, so the change may be recorded")
 
 	// ErrNotApplied reports a change that PostgreSQL holds, with its event, and
@@ -28,4 +28,10 @@ var (
 	// membership again applies it sooner; a create or a move can't be run again,
 	// because the name is taken or the item is already there.
 	ErrNotApplied = errors.New("changes: recorded, not yet applied")
+
+	// ErrNotCleared reports a file that is deleted and whose relationships or
+	// row may remain: the cleanup after the commit failed or never ran. The
+	// error wraps the cause too. The file is gone to every caller, and its name
+	// stays taken until the sweeper finishes the cleanup.
+	ErrNotCleared = errors.New("changes: deleted, not yet cleared")
 )

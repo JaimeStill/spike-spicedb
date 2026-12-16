@@ -304,6 +304,26 @@ func (p failsWithNothingToClear) Clear(ctx context.Context, object access.Resour
 	return token, nil
 }
 
+type hidesAnOutage struct{ *spicedb.Client }
+
+func (p hidesAnOutage) Clear(ctx context.Context, object access.Resource) (string, error) {
+	token, err := p.Client.Clear(ctx, object)
+	if err != nil {
+		err = errors.New(err.Error())
+	}
+	return token, err
+}
+
+type callsARefusalAnOutage struct{ *spicedb.Client }
+
+func (p callsARefusalAnOutage) Clear(ctx context.Context, object access.Resource) (string, error) {
+	token, err := p.Client.Clear(ctx, object)
+	if err != nil {
+		err = errors.Join(access.ErrUnavailable, err)
+	}
+	return token, err
+}
+
 const defectEnv = "CONFORMANCE_DEFECT"
 
 func TestConformance_FailsADefect(t *testing.T) {
@@ -319,6 +339,7 @@ func TestConformance_FailsADefect(t *testing.T) {
 		unknown       = "an_unknown_permission_is_an_error"
 		mistyped      = "a_mistyped_id_is_refused,_not_an_error"
 		wrongKey      = "a_wrong_key_is_an_error,_not_a_refusal"
+		outages       = "a_write_the_engine_doesn't_answer_is_told_from_one_it_refuses"
 	)
 	api := direct(t)
 	clearing := func(deletes func(access.Resource) []*v1.DeleteRelationshipsRequest) func(*spicedb.Client) accesstest.Provider {
@@ -379,6 +400,8 @@ func TestConformance_FailsADefect(t *testing.T) {
 		"refuses an unknown":          {func(c *spicedb.Client) accesstest.Provider { return refusesOnFailure{c} }, unknown},
 		"fails on a mistyped id":      {func(c *spicedb.Client) accesstest.Provider { return failsOnRefusal{c} }, mistyped},
 		"refuses a wrong key":         {func(c *spicedb.Client) accesstest.Provider { return refusesOnFailure{c} }, wrongKey},
+		"hides an outage":             {func(c *spicedb.Client) accesstest.Provider { return hidesAnOutage{c} }, outages},
+		"calls a refusal an outage":   {func(c *spicedb.Client) accesstest.Provider { return callsARefusalAnOutage{c} }, outages},
 	}
 	if name, ok := os.LookupEnv(defectEnv); ok {
 		conformance(defects[name].provider).Run(t)

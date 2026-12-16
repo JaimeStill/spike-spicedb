@@ -4,6 +4,7 @@ package integration_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -217,8 +218,12 @@ func TestTheServiceRefusesAChangeToADirectoryThatChangedSinceItsCheck(t *testing
 								t.Errorf("the directory wasn't %s: %v", e.name, err)
 							}
 						}
+						status := c.status
+						if c.recorded && operation == "unrestrict" && e.name == marking.name {
+							status = http.StatusNotFound
+						}
 						response := s.change(t, s.owner, path, operation)
-						response.Expect(t, c.status)
+						response.Expect(t, status)
 						if len(between) != 0 {
 							t.Fatal("the directory never changed between the check and the commit")
 						}
@@ -267,7 +272,8 @@ func TestAnEditWaitsForAChangeToCommit(t *testing.T) {
 				}
 
 				committing.release()
-				if got := receive(t, "unrestrict", unrestricted); got.err != nil {
+				got := receive(t, "unrestrict", unrestricted)
+				if deleted := e.name == marking.name && errors.Is(got.err, blobfs.ErrNotFound); got.err != nil && !deleted {
 					t.Errorf("unrestrict: %v", got.err)
 				}
 				if err := receive(t, "edit", edited); err != nil {

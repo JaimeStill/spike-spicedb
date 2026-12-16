@@ -63,6 +63,7 @@ var cases = []string{
 	"an_unknown_permission_is_an_error",
 	"a_mistyped_id_is_refused,_not_an_error",
 	"a_wrong_key_is_an_error,_not_a_refusal",
+	"a_write_the_engine_doesn't_answer_is_told_from_one_it_refuses",
 }
 
 func TestRun_FailsEveryCaseOfABrokenProvider(t *testing.T) {

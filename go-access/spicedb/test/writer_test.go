@@ -176,6 +176,45 @@ func TestClear_StopsAtTheDeleteThatFails(t *testing.T) {
 	}
 }
 
+func TestWriteAndClear_TellAnOutageFromARefusal(t *testing.T) {
+	for code, want := range map[codes.Code]bool{
+		codes.Unavailable:        true,
+		codes.DeadlineExceeded:   true,
+		codes.ResourceExhausted:  true,
+		codes.Internal:           true,
+		codes.Unknown:            true,
+		codes.Aborted:            false,
+		codes.Canceled:           false,
+		codes.FailedPrecondition: false,
+		codes.InvalidArgument:    false,
+		codes.PermissionDenied:   false,
+		codes.Unauthenticated:    false,
+	} {
+		t.Run(code.String(), func(t *testing.T) {
+			failure := status.Error(code, "failed")
+			for operation, run := range map[string]func() error{
+				"Write": func() error {
+					_, err := access.NewRelationships(serve(t, &standIn{err: failure})).Write(t.Context(), access.Write{Updates: []access.Update{{Operation: access.Touch, Relationship: viewer(ana)}}})
+					return err
+				},
+				"Clear, as the resource": func() error {
+					_, err := access.NewRelationships(serve(t, &standIn{err: failure})).Clear(t.Context(), access.Resource{Type: "group", ID: "eng"})
+					return err
+				},
+				"Clear, as the subject": func() error {
+					_, err := access.NewRelationships(serve(t, &standIn{asSubjectErr: failure})).Clear(t.Context(), access.Resource{Type: "group", ID: "eng"})
+					return err
+				},
+			} {
+				err := run()
+				if errors.Is(err, access.ErrUnavailable) != want || status.Code(err) != code {
+					t.Errorf("%s: got %v, want one that wraps %v and matches ErrUnavailable: %v", operation, err, code, want)
+				}
+			}
+		})
+	}
+}
+
 func TestClear_RefusesAnIncompleteObjectBeforeAnyCall(t *testing.T) {
 	for name, object := range map[string]access.Resource{"no type": {ID: "eng"}, "no id": {Type: "group"}} {
 		t.Run(name, func(t *testing.T) {

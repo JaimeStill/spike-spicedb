@@ -59,6 +59,7 @@ func (s Suite) Run(t *testing.T) {
 		{"an unknown permission is an error", unknownPermissionFails},
 		{"a mistyped id is refused, not an error", mistypedIDRefused},
 		{"a wrong key is an error, not a refusal", s.wrongKeyFails},
+		{"a write the engine doesn't answer is told from one it refuses", s.tellsUnansweredFromRefused},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			c.run(t, front(s.New(t)))

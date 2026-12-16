@@ -4,9 +4,10 @@
 //
 //   - Service opens a directory or a file, lists a directory's page, what is
 //     shared with the caller, and what the caller's search finds, creates,
-//     renames, and moves a directory or a file, restricts and unrestricts a
-//     directory, and lists, grants, and revokes access to either. It lists,
-//     creates, and renames groups, and lists, adds, and removes their members.
+//     renames, and moves a directory or a file, deletes a file, restricts and
+//     unrestricts a directory, and lists, grants, and revokes access to either.
+//     It lists, creates, and renames groups, and lists, adds, and removes their
+//     members.
 //     New builds it over its Dependencies: the tree's session, go-access's
 //     Authority, and packages lists, changes, groups, and sharing.
 //   - Directory and File are the records opening and creating return.
@@ -43,8 +44,8 @@
 // A create, a restrict, and an unrestrict carry the version their directory's
 // record had before the check, a grant and a revoke their item's, and a move its
 // new directory's. Each is refused if that item has been moved, renamed, or
-// marked for deletion since. A rename and a move take the item's own version
-// from the caller, and are refused if the item isn't at it, but only after the
+// marked for deletion since. A rename, a move, and a delete take the item's own
+// version from the caller, and are refused if the item isn't at it, but only after the
 // check, so a wrong version reveals nothing to a caller who may not see the
 // item.
 //

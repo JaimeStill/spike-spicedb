@@ -70,17 +70,23 @@ type running struct {
 
 func startService(t *testing.T, stores settings.Settings, substitutes ...func(*service.App)) running {
 	t.Helper()
+	over, _ := startStoppable(t, stores, substitutes...)
+	return over
+}
+
+func startStoppable(t *testing.T, stores settings.Settings, substitutes ...func(*service.App)) (over running, stop func()) {
+	t.Helper()
 	cfg := serviceSettings(t, stores)
 	log := &serviceLog{}
-	ctx, stop := context.WithCancel(context.Background())
+	ctx, interrupt := context.WithCancel(context.Background())
 	exited := make(chan int, 1)
 	app := service.New(cfg, log)
 	for _, substitute := range substitutes {
 		substitute(app)
 	}
 	go func() { exited <- app.Run(ctx, log) }()
-	t.Cleanup(func() {
-		stop()
+	stop = sync.OnceFunc(func() {
+		interrupt()
 		select {
 		case code := <-exited:
 			if code != 0 {
@@ -90,11 +96,12 @@ func startService(t *testing.T, stores settings.Settings, substitutes ...func(*s
 			t.Errorf("the service never stopped:\n%s", log)
 		}
 	})
+	t.Cleanup(stop)
 	base := "http://" + cfg.Server.Addr()
 	processtest.WaitFor(t, "the service to answer its liveness probe", func() bool { return webtest.Live(base) })
 	client := webtest.NewClient(base)
 	client.Get(t, web.ReadyPath).Expect(t, http.StatusOK)
-	return running{client, base, log}
+	return running{client, base, log}, stop
 }
 
 func calledBy(caller string) webtest.Header {
@@ -161,10 +168,16 @@ func serveTree(t *testing.T, substitutes ...func(*service.App)) *servedTree {
 
 func serveTreeThroughForwarder(t *testing.T) (*servedTree, *processtest.Forwarder) {
 	t.Helper()
+	s, spice, _ := serveStoresThroughForwarder(t)
+	return s, spice
+}
+
+func serveStoresThroughForwarder(t *testing.T) (*servedTree, *processtest.Forwarder, settings.Settings) {
+	t.Helper()
 	stores, pool := createDatabase(t)
 	spice := processtest.Forward(t, stores.SpiceDBEndpoint)
 	stores.SpiceDBEndpoint = spice.Addr()
-	return plantTree(t, startService(t, stores), pool), spice
+	return plantTree(t, startService(t, stores), pool), spice, stores
 }
 
 func plantTree(t *testing.T, over running, pool *sql.DB) *servedTree {

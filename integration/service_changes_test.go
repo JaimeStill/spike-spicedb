@@ -163,6 +163,11 @@ func (s *servedTree) sendAsSpiceDBFails(t *testing.T, spice *processtest.Forward
 
 func (s *servedTree) sendAsSpiceDBFailsHolding(t *testing.T, spice *processtest.Forwarder, table, id, what string, send func(requests running) *webtest.Response) web.Problem {
 	t.Helper()
+	return s.answerAsSpiceDBFailsHolding(t, spice, table, id, what, send).Problem(t, http.StatusServiceUnavailable)
+}
+
+func (s *servedTree) answerAsSpiceDBFailsHolding(t *testing.T, spice *processtest.Forwarder, table, id, what string, send func(requests running) *webtest.Response) *webtest.Response {
+	t.Helper()
 	blocking, err := s.pool.BeginTx(t.Context(), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -181,7 +186,7 @@ func (s *servedTree) sendAsSpiceDBFailsHolding(t *testing.T, spice *processtest.
 		t.Fatal(err)
 	}
 
-	return receive(t, "answer to the "+what, answered).Problem(t, http.StatusServiceUnavailable)
+	return receive(t, "answer to the "+what, answered)
 }
 
 func (s *servedTree) changeAsSpiceDBFails(t *testing.T, spice *processtest.Forwarder, path, operation string) {
