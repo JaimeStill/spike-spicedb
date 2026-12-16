@@ -130,7 +130,7 @@ undone, but only spike data is at stake.
 
 ## Progress
 
-slices 4/4 committed · standards ✓ · spec — · editor —
+slices 4/4 committed · standards ✓ · spec ✓, one gap closed · editor —
 
 ## Decisions
 
