@@ -83,7 +83,7 @@ func newService(t *testing.T, e *engine, responses ...sqltest.Response) (*sharin
 	return s, recorder
 }
 
-func list(t *testing.T, e *engine, item access.Resource, page sharing.Page, tree sqltest.Response) (sharing.AccessPage, error) {
+func list(t *testing.T, e *engine, item access.Resource, page sharing.Page, tree sqltest.Response) (sharing.AccessList, error) {
 	t.Helper()
 	s, _ := newService(t, e, tree)
 	return s.AccessList(t.Context(), item, page)

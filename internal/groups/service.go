@@ -101,10 +101,10 @@ func (s *Service) Find(ctx context.Context, session sqlate.Session, id string) (
 	return g, nil
 }
 
-// Hold keeps the group with id from being deleted until session's transaction
-// ends, so session must be one. It waits for a transaction that is deleting the
-// group, and a missing one is [ErrNotFound]. Holders of one group don't wait on
-// each other.
+// Hold keeps the group with id from being deleted or given another name until
+// session's transaction ends, so session must be one. It waits for a
+// transaction that is doing either, and a missing group is [ErrNotFound].
+// Holders of one group don't wait on each other.
 func (s *Service) Hold(ctx context.Context, session sqlate.Session, id string) error {
 	if err := found(s.store.hold(ctx, session, id)); err != nil {
 		return fmt.Errorf("groups: hold %s: %w", id, err)
@@ -209,7 +209,7 @@ func (s *Service) EnsureNested(ctx context.Context, groupID, memberID string) er
 // List returns one page of every group, ordered by name. A cursor the list
 // didn't issue is [ErrCursor].
 func (s *Service) List(ctx context.Context, page Page) (Listing, error) {
-	c, err := s.store.page(ctx, s.db, page.Size, page.After)
+	c, err := s.store.list(ctx, s.db, page.Size, page.After)
 	if errors.As(err, new(*query.CursorError)) {
 		return Listing{}, ErrCursor
 	}

@@ -90,9 +90,9 @@ func (a *Applier) Verify(ctx context.Context) error {
 }
 
 // Apply locks the change's item, reads its state, narrowed to change.Subject
-// when there is one, makes at most one relationship write, and releases the lock. The write holds the state's
-// updates and a Delete for each relationship in change.Left that they don't
-// name. With nothing to write, as for an item that no longer exists and left
+// when there is one, makes at most one relationship write, and releases the
+// lock. The write holds the state's updates and a Delete for each relationship
+// in change.Left that they don't name. With nothing to write, as for an item that no longer exists and left
 // nothing, Apply succeeds with no write and an empty token; otherwise it
 // returns the write's token, which access.AtLeast takes.
 //

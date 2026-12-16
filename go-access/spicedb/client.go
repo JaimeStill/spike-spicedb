@@ -27,7 +27,8 @@ var (
 )
 
 // Client is the SpiceDB provider: an access.Reader, an
-// access.RelationshipReader, and an access.Writer over one SpiceDB. A Client is safe for concurrent use.
+// access.RelationshipReader, and an access.Writer over one SpiceDB. A Client is
+// safe for concurrent use.
 type Client struct {
 	api *authzed.Client
 }

@@ -22,7 +22,7 @@ type store struct {
 	renameStmt      query.Statement
 	findStmt        query.Rows[Group]
 	holdStmt        query.Rows[string]
-	pageStmt        query.Projection[Group]
+	listStmt        query.Projection[Group]
 	lockNestingStmt query.Statement
 	chainStmt       query.Rows[chain]
 	nestStmt        query.Statement
@@ -51,7 +51,7 @@ func newStore() (*store, error) {
 		renameStmt:      stmts.Statement("rename"),
 		findStmt:        stmts.Statement("find").Scan(scanGroup),
 		holdStmt:        stmts.Statement("hold").Scan(query.Scalar[string]),
-		pageStmt:        stmts.Statement("page").Project(scanGroup),
+		listStmt:        stmts.Statement("list").Project(scanGroup),
 		lockNestingStmt: stmts.Statement("lock_nesting"),
 		chainStmt:       stmts.Statement("chain").Scan(scanChain),
 		nestStmt:        stmts.Statement("nest"),
@@ -73,7 +73,7 @@ func scanChain(row query.Row) (chain, error) {
 }
 
 func (st *store) verify(ctx context.Context, sess sqlate.Session) error {
-	return query.Verify(ctx, sess, st.stmts, st.pageStmt)
+	return query.Verify(ctx, sess, st.stmts, st.listStmt)
 }
 
 func (st *store) create(ctx context.Context, sess sqlate.Session, g Group) error {
@@ -98,11 +98,11 @@ func (st *store) hold(ctx context.Context, sess sqlate.Session, id string) error
 	return err
 }
 
-func (st *store) page(ctx context.Context, sess sqlate.Session, size int, after query.Cursor) (query.Collection[Group], error) {
+func (st *store) list(ctx context.Context, sess sqlate.Session, size int, after query.Cursor) (query.Collection[Group], error) {
 	if after == "" {
-		return st.pageStmt.List(ctx, sess, byName, query.Page{Number: 1, Size: size})
+		return st.listStmt.List(ctx, sess, byName, query.Page{Number: 1, Size: size})
 	}
-	return st.pageStmt.Continue(ctx, sess, byName, after, size)
+	return st.listStmt.Continue(ctx, sess, byName, after, size)
 }
 
 func (st *store) lockNesting(ctx context.Context, sess sqlate.Session) error {

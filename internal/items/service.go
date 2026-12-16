@@ -187,10 +187,10 @@ func (s *Service) CreateFile(ctx context.Context, caller, parentID string, c Cre
 // AccessList returns one page of the grants that give access to item, a
 // directory or a file, for a caller who may share it, as
 // sharing.Service.AccessList builds it. Every page checks share again.
-func (s *Service) AccessList(ctx context.Context, caller string, item access.Resource, page sharing.Page) (sharing.AccessPage, error) {
+func (s *Service) AccessList(ctx context.Context, caller string, item access.Resource, page sharing.Page) (sharing.AccessList, error) {
 	found, err := s.permit(ctx, caller, sharePermission, item)
 	if err != nil {
-		return sharing.AccessPage{}, fmt.Errorf("items: access to %s %s: %w", item.Type, item.ID, err)
+		return sharing.AccessList{}, fmt.Errorf("items: access to %s %s: %w", item.Type, item.ID, err)
 	}
 	return s.deps.Sharing.AccessList(ctx, found.Resource, page)
 }
@@ -506,7 +506,7 @@ func (s *Service) authorize(ctx context.Context, caller, permission string, item
 
 func (s *Service) allowed(ctx context.Context, caller, permission string, item access.Resource) (bool, error) {
 	allowed, err := s.deps.Authority.Evaluate(ctx, access.Consistent(), access.Evaluation{
-		Subject:  access.Subject{Type: "user", ID: caller},
+		Subject:  sharing.User(caller),
 		Action:   access.Action{Name: permission},
 		Resource: item,
 	})

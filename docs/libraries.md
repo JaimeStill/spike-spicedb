@@ -60,8 +60,8 @@ tier offers one paged read of the relationships written on one resource,
 - **SpiceDB continues a cursor at its first page's revision, even when fully consistent.**
   **Documented:** the [consistency middleware][middleware] always takes the cursor's revision.
   **Observed:** a page read after every relationship was deleted still returns them, and a read
-  begun again returns none (`TestReadRelationships_ContinuesAtTheFirstPagesRevision`). The tier's contract
-  allows it: a later page is at least as fresh as the first. [The
+  begun again returns none (`TestReadRelationships_ContinuesAtTheFirstPagesRevision`). The tier's
+  contract allows it: a later page is at least as fresh as the first. [The
   service](service.md#who-has-access) says what that means for its list.
 - **Documented:** SpiceDB refuses a cursor once its revision is past the
   [garbage collection window][gc]. The provider reports that, and a cursor SpiceDB can't read, as
@@ -260,10 +260,11 @@ records its event, and the log is only ever added to.
   members waits for another there, and not for a grant to the group, whose lock is the item's.
 - **A group being granted to, being added to another, or having a member added or removed, exists at
   the commit.** The change takes a shared lock on the group's row, which the row's delete conflicts
-  with. Creating one makes its id, so no id is used twice. **Observed:** a delete waits for a grant
-  and for an add to commit, and without the lock it doesn't
-  (`TestAGroupsDeleteWaitsForAChangeThatNamesItToCommit`). A grant and an add of the group to
-  another that waited for its delete are refused
+  with, and a new name too. Creating one makes its id, so no id is used twice. **Observed:** a
+  delete waits for a grant to the group and for an add of a user to it to commit, and without the
+  lock it doesn't. For an add of a group to another, it waits either way, because the link's row
+  references both groups (`TestAGroupsDeleteWaitsForAChangeThatNamesItToCommit`). A grant and an add
+  of the group to another that waited for its delete are refused
   (`TestAChangeThatNamesAGroupWaitsForItsDeleteAndIsRefused`). Nothing in the service deletes a
   group yet.
 - **A program that writes groups to SpiceDB records their names first**, with

@@ -8,7 +8,7 @@
 //     holder's grant or membership, and keeps the root's last owner, built by
 //     New over the tree's session and go-access's Inspector.
 //   - Page asks for one page of an access list, by size and Cursor, and
-//     AccessPage is the page returned.
+//     AccessList is the page returned.
 //   - Grant is one grant: its holder, its Role, what it was made on, and
 //     whether it lets its holder manage the item and not open it.
 //   - MemberPage asks for one page of a group's members, by size and

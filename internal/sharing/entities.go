@@ -118,8 +118,8 @@ type Page struct {
 	After Cursor
 }
 
-// AccessPage is one page of an access list.
-type AccessPage struct {
+// AccessList is one page of an access list.
+type AccessList struct {
 	Grants []Grant
 
 	// Next continues past the page; empty means no grant follows.
@@ -151,7 +151,7 @@ type MemberList struct {
 type MemberCursor string
 
 // Cursor is an opaque position in one item's access list, issued as
-// AccessPage.Next and accepted back only for the same item while the
+// AccessList.Next and accepted back only for the same item while the
 // directories above it and their restrictions stay as they were.
 type Cursor string
 

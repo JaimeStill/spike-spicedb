@@ -74,7 +74,8 @@ type Groups interface {
 	Rename(ctx context.Context, session sqlate.Session, groupID, name string) error
 	Find(ctx context.Context, session sqlate.Session, groupID string) (groups.Group, error)
 
-	// Hold keeps the group from being deleted until session's transaction ends.
+	// Hold keeps the group from being deleted or renamed until session's
+	// transaction ends.
 	Hold(ctx context.Context, session sqlate.Session, groupID string) error
 
 	// LockNesting makes changes to which groups are nested run one at a time

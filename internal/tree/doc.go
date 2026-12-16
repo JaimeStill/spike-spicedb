@@ -18,8 +18,8 @@
 // CreateDirectory, CreateFile, MoveDirectory, MoveFile, Placement,
 // FilePlacement, LockTree, Level, Height, Hold, HoldFile, Restrict, and
 // Unrestrict run on the session the caller passes, so a change guards its items
-// and records its event in one transaction. go-messaging's tables hold those events; the
-// package creates them and never writes them.
+// and records its event in one transaction. go-messaging's tables hold those
+// events; the package creates them and never writes them.
 //
 // blobfs's tables are blobfs's: the package writes them only through
 // blobfs's store, never alters them, and keys spike_restricted_directory to

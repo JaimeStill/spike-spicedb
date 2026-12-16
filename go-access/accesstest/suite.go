@@ -31,9 +31,9 @@ type Suite struct {
 
 // Run runs every case as a subtest named for what it proves. It reaches the
 // provider through [access.Authority], [access.Inspector], and
-// [access.Relationships], as a consumer does. Every object a case names has an id no other case or run
-// uses, and the suite leaves its relationships behind, so it can repeat on
-// one engine. Run panics when a required field is missing.
+// [access.Relationships], as a consumer does. Every object a case names has an
+// id no other case or run uses, and the suite leaves its relationships behind,
+// so it can repeat on one engine. Run panics when a required field is missing.
 func (s Suite) Run(t *testing.T) {
 	t.Helper()
 	switch {

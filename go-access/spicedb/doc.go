@@ -1,7 +1,8 @@
 // Package spicedb is the SpiceDB provider for the access package. Its
 // [Client] implements access.Reader, access.RelationshipReader, and
-// access.Writer over one SpiceDB, built on authzed-go. The SDK enters a consumer's graph only when this
-// package is imported, once, at the composition root.
+// access.Writer over one SpiceDB, built on authzed-go. The SDK enters a
+// consumer's graph only when this package is imported, once, at the composition
+// root.
 //
 // The package exports:
 //

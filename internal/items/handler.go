@@ -112,10 +112,10 @@ func Routes(service *Service, logger *slog.Logger) []*web.Group {
 	search.HandleErr("GET", "", h.search)
 	known.HandleErr("GET", "", h.groups)
 	known.HandleErr("POST", "", h.createGroup)
-	known.HandleErr("POST", "/{id}/rename", onGroup(service.RenameGroup))
+	known.HandleErr("POST", "/{id}/rename", onID(service.RenameGroup))
 	known.HandleErr("GET", "/{id}/members", h.members)
-	known.HandleErr("POST", "/{id}/add", onGroup(service.AddMember))
-	known.HandleErr("POST", "/{id}/remove", onGroup(service.RemoveMember))
+	known.HandleErr("POST", "/{id}/add", onID(service.AddMember))
+	known.HandleErr("POST", "/{id}/remove", onID(service.RemoveMember))
 	return []*web.Group{directories, files, shared, search, known}
 }
 
@@ -196,11 +196,8 @@ func (h *handler) directoryPage(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	q, err := parsePage(r)
+	q, err := parseUnfiltered(r)
 	if err != nil {
-		return err
-	}
-	if err := refuseFilters(q.Filters); err != nil {
 		return err
 	}
 	listing, err := h.service.DirectoryPage(r.Context(), identity.Caller(r.Context()), id, pageOf(q))
@@ -216,11 +213,8 @@ func (h *handler) accessList(itemType string) func(http.ResponseWriter, *http.Re
 		if err != nil {
 			return err
 		}
-		q, err := parsePage(r)
+		q, err := parseUnfiltered(r)
 		if err != nil {
-			return err
-		}
-		if err := refuseFilters(q.Filters); err != nil {
 			return err
 		}
 		item, page := access.Resource{Type: itemType, ID: id}, sharing.Page{Size: q.Size, After: sharing.Cursor(q.Cursor)}
@@ -228,7 +222,7 @@ func (h *handler) accessList(itemType string) func(http.ResponseWriter, *http.Re
 		if err != nil {
 			return err
 		}
-		return writeAccessPage(w, q, list)
+		return writeAccessList(w, q, list)
 	}
 }
 
@@ -247,24 +241,12 @@ func onDirectory(run func(ctx context.Context, caller, id string) error) func(ht
 }
 
 func onItem[T any](itemType string, run func(ctx context.Context, caller string, item access.Resource, command T) error) func(http.ResponseWriter, *http.Request) error {
-	return func(w http.ResponseWriter, r *http.Request) error {
-		id, err := web.PathUUID(r, "id")
-		if err != nil {
-			return err
-		}
-		command, err := web.DecodeJSON[T](w, r, maxCommandBytes)
-		if err != nil {
-			return err
-		}
-		if err := run(r.Context(), identity.Caller(r.Context()), access.Resource{Type: itemType, ID: id}, command); err != nil {
-			return err
-		}
-		w.WriteHeader(http.StatusNoContent)
-		return nil
-	}
+	return onID(func(ctx context.Context, caller, id string, command T) error {
+		return run(ctx, caller, access.Resource{Type: itemType, ID: id}, command)
+	})
 }
 
-func onGroup[T any](run func(ctx context.Context, caller, id string, command T) error) func(http.ResponseWriter, *http.Request) error {
+func onID[T any](run func(ctx context.Context, caller, id string, command T) error) func(http.ResponseWriter, *http.Request) error {
 	return func(w http.ResponseWriter, r *http.Request) error {
 		id, err := web.PathUUID(r, "id")
 		if err != nil {
@@ -307,11 +289,8 @@ func atVersion[T any](itemType string, run func(ctx context.Context, caller stri
 }
 
 func (h *handler) sharedWithMe(w http.ResponseWriter, r *http.Request) error {
-	q, err := parsePage(r)
+	q, err := parseUnfiltered(r)
 	if err != nil {
-		return err
-	}
-	if err := refuseFilters(q.Filters); err != nil {
 		return err
 	}
 	listing, err := h.service.SharedWithMe(r.Context(), identity.Caller(r.Context()), pageOf(q))
@@ -338,11 +317,8 @@ func (h *handler) search(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (h *handler) groups(w http.ResponseWriter, r *http.Request) error {
-	q, err := parsePage(r)
+	q, err := parseUnfiltered(r)
 	if err != nil {
-		return err
-	}
-	if err := refuseFilters(q.Filters); err != nil {
 		return err
 	}
 	listing, err := h.service.Groups(r.Context(), groups.Page{Size: q.Size, After: groups.Cursor(q.Cursor)})
@@ -370,11 +346,8 @@ func (h *handler) members(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	q, err := parsePage(r)
+	q, err := parseUnfiltered(r)
 	if err != nil {
-		return err
-	}
-	if err := refuseFilters(q.Filters); err != nil {
 		return err
 	}
 	page := sharing.MemberPage{Size: q.Size, After: sharing.MemberCursor(q.Cursor)}
@@ -406,6 +379,14 @@ func parsePage(r *http.Request) (web.Query, error) {
 		return web.Query{}, &web.QueryError{Param: "sort", Value: values.Get("sort"), Reason: "this list has one order"}
 	}
 	return q, nil
+}
+
+func parseUnfiltered(r *http.Request) (web.Query, error) {
+	q, err := parsePage(r)
+	if err != nil {
+		return web.Query{}, err
+	}
+	return q, refuseFilters(q.Filters)
 }
 
 func refuseFilters(filters []web.Filter) error {
@@ -464,7 +445,7 @@ type grant struct {
 	ManageOnly bool         `json:"manage_only"`
 }
 
-func writeAccessPage(w http.ResponseWriter, q web.Query, list sharing.AccessPage) error {
+func writeAccessList(w http.ResponseWriter, q web.Query, list sharing.AccessList) error {
 	grants := make([]grant, len(list.Grants))
 	for i, g := range list.Grants {
 		grants[i] = grant{

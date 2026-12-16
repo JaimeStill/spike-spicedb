@@ -74,34 +74,34 @@ func (s *Service) Verify(ctx context.Context) error {
 // directory, so it neither skips nor repeats one, and shows a grant revoked
 // since; a list begun again doesn't. An item or a directory above it moved,
 // restricted, or unrestricted between two pages is [ErrTreeChanged].
-func (s *Service) AccessList(ctx context.Context, item access.Resource, page Page) (AccessPage, error) {
+func (s *Service) AccessList(ctx context.Context, item access.Resource, page Page) (AccessList, error) {
 	directories, err := s.store.directoriesAbove(ctx, s.db, item)
 	if err != nil {
-		return AccessPage{}, fmt.Errorf("sharing: access to %s %s: %w", item.Type, item.ID, err)
+		return AccessList{}, fmt.Errorf("sharing: access to %s %s: %w", item.Type, item.ID, err)
 	}
 	if len(directories) == 0 {
-		return AccessPage{}, ErrNotFound
+		return AccessList{}, ErrNotFound
 	}
 	c := chainOf(item, directories)
 	at, err := c.decode(page.After)
 	if err != nil {
-		return AccessPage{}, err
+		return AccessList{}, err
 	}
 	var grants []Grant
 	for at.Place < len(c) {
 		here, room := c[at.Place], page.Size-len(grants)
 		found, err := s.read(ctx, here.inspection(s.limit(room), at.Token))
 		if err != nil {
-			return AccessPage{}, fmt.Errorf("sharing: access to %s %s: %w", item.Type, item.ID, err)
+			return AccessList{}, fmt.Errorf("sharing: access to %s %s: %w", item.Type, item.ID, err)
 		}
 		held := here.grants(found.Relationships)
 		if room == 0 && len(held) > 0 {
-			return AccessPage{Grants: grants, Next: c.encode(at)}, nil
+			return AccessList{Grants: grants, Next: c.encode(at)}, nil
 		}
 		grants = append(grants, held...)
 		at = at.after(found.Token)
 	}
-	return AccessPage{Grants: grants}, nil
+	return AccessList{Grants: grants}, nil
 }
 
 // Members returns one page of the direct members of the group with id, users
