@@ -1,11 +1,11 @@
 // Package groups is PostgreSQL's record of which groups exist, what each is
 // called, and which are inside which:
 //
-//   - Service creates, renames, finds, holds, lists, and deletes groups, and nests
-//     one in another and takes it out, built by New over the tree's database.
-//     Ensure and EnsureNested are how a program that writes to the access
-//     engine itself makes a group, and a group inside another, known to the
-//     service.
+//   - Service creates, renames, finds, holds, lists, and deletes groups, and
+//     nests one in another and takes it out, built by New over the tree's
+//     database. Ensure and EnsureNested are how a program that writes to the
+//     access engine itself makes a group, and a group inside another, known to
+//     the service.
 //   - Group is a group's record. Page asks for one page of them, by size and
 //     Cursor, and Listing is the page returned.
 //   - SweepOptions are what one pass of the Service's Sweep does.

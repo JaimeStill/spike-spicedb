@@ -31,7 +31,7 @@ type Tree interface {
 	Sweep(ctx context.Context, opts tree.SweepOptions) (more bool, err error)
 }
 
-// Groups is the record of the deleted groups in PostgreSQL, as package groups's
+// Groups is the record of the deleted groups in PostgreSQL, as package groups'
 // Service keeps it.
 type Groups interface {
 	// Sweep runs one pass that finishes deletes as opts says, and reports
@@ -39,9 +39,9 @@ type Groups interface {
 	Sweep(ctx context.Context, opts groups.SweepOptions) (more bool, err error)
 }
 
-// Clearer removes every relationship that names an item or a group, as go-access/postgres's
-// Applier does. An error that matches access.ErrUnavailable means that no other
-// item could be cleared now either.
+// Clearer removes every relationship that names an item or a group, as
+// go-access/postgres's Applier does. An error that matches
+// access.ErrUnavailable means that no other item could be cleared now either.
 type Clearer interface {
 	Clear(ctx context.Context, item access.Resource) (string, error)
 }
@@ -196,7 +196,7 @@ func (k task) sweeper(p Policy) (*Sweeper, error) {
 
 // Nudge wakes the Sweeper for a pass as soon as it is free, or, for one
 // [NewGroups] built, as soon as it is free once Policy.Age has passed. It never
-// blocks, and nudges that arrive before that pass starts share it. One that
+// blocks, and nudges that come due before that pass starts share it. One that
 // comes due after a shutdown does nothing.
 func (s *Sweeper) Nudge() {
 	if s.delay == 0 {

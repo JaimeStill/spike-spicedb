@@ -43,12 +43,12 @@
 // fully consistent.
 //
 // A create, a restrict, and an unrestrict carry the version their directory's
-// record had before the check, a grant and a revoke their item's, and a move its
-// new directory's. Each is refused if that item has been moved, renamed, or
+// record had before the check, a grant and a revoke their item's, and a move
+// its new directory's. Each is refused if that item has been moved, renamed, or
 // marked for deletion since. A rename, a move, and a delete take the item's own
-// version from the caller, and are refused if the item isn't at it, but only after the
-// check, so a wrong version reveals nothing to a caller who may not see the
-// item.
+// version from the caller, and are refused if the item isn't at it, but only
+// after the check, so a wrong version reveals nothing to a caller who may not
+// see the item.
 //
 // The package reaches the access engine only through go-access, and names no
 // provider.

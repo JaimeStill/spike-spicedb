@@ -25,8 +25,8 @@ import (
 
 // NotAppliedType is the type of the 503 problem that answers a change that is
 // recorded and not yet applied. Its id member is the changed item's id, or the
-// id of the group that was deleted or whose member changed. A 503 of any other type means that
-// nothing was recorded.
+// id of the group that was deleted or whose member changed. A 503 of any other
+// type means that nothing was recorded.
 const NotAppliedType = "https://github.com/JaimeStill/spike-spicedb/blob/main/docs/service.md#recorded-not-yet-applied"
 
 const (
@@ -92,9 +92,10 @@ type handler struct {
 //   - POST /groups creates a group and answers 201 with its record, and POST
 //     /groups/{id}/rename renames one and answers 204. Each takes a JSON
 //     object, a [NameGroup].
-//   - DELETE /groups/{id} deletes a group, with its members still in it. It takes
-//     no If-Match and no body, and answers 204. Once the group is deleted it wakes
-//     sweepers.Groups, whether or not the request cleared what it was granted.
+//   - DELETE /groups/{id} deletes a group, with its members still in it. It
+//     takes no If-Match and no body, and answers 204. Once the group is deleted
+//     it wakes sweepers.Groups, whether or not the request cleared what it was
+//     granted.
 //   - GET /groups/{id}/members is one page of a group's direct members.
 //   - POST /groups/{id}/add puts a user or a group in a group, and POST
 //     /groups/{id}/remove takes one out. Each takes a JSON object, an

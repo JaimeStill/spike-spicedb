@@ -114,7 +114,6 @@ leaves SpiceDB as it was:
 - **Remove a member** commits an entry too, and for a group the end of that record, then removes
   `member`. Stopped partway, it leaves more access: the member keeps what the group was granted. A
   group's removal can also leave [a cycle or a chain past the cap](#a-removal-not-yet-applied).
-
 - **Delete a file** commits the file as being deleted, with no event, then [clears every
   relationship that names it](libraries.md#deleting-an-item), then removes its row. Stopped partway,
   it leaves relationships in SpiceDB that give no one anything: the service reads PostgreSQL before

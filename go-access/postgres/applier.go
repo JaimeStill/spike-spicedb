@@ -139,8 +139,9 @@ func (a *Applier) Apply(ctx context.Context, change Change) (string, error) {
 // [Options.Timeout] alone bounds the clearing, as for Apply. An item with no
 // type or no id is refused with access.ErrIncompleteObject. After any other
 // error the clearing may be partly done, so the caller repeats it until it
-// succeeds, which is always safe. A write an earlier apply's timeout ended can still
-// reach the engine after the clearing, and only another clearing removes it.
+// succeeds, which is always safe. A write an earlier apply's timeout ended can
+// still reach the engine after the clearing, and only another clearing removes
+// it.
 func (a *Applier) Clear(ctx context.Context, item access.Resource) (string, error) {
 	token, err := a.locked(ctx, item, func(ctx context.Context, _ *sqlate.Tx) (string, error) {
 		return a.relationships.Clear(ctx, item)

@@ -28,22 +28,22 @@
 //
 // # Startup
 //
-// The server starts last. Before it listens, PostgreSQL's pool opens, the
-// tree applies its migrations and verifies its statements, the applier's, the
+// The server starts last. Before it listens, PostgreSQL's pool opens, the tree
+// applies its migrations and verifies its statements, the applier's, the
 // lists', the groups', the access lists' and the access log's, and the items'
 // statements are verified, SpiceDB takes the schema, and then the relay and the
-// sweepers start.
-// A step that fails stops the process, and the log names the step's node. The
-// probes, /healthz and /readyz, sit outside /api and need no caller.
+// sweepers start. A step that fails stops the process, and the log names the
+// step's node. The probes, /healthz and /readyz, sit outside /api and need no
+// caller.
 //
 // # Shutdown
 //
 // The server stops first, once the requests in hand are answered; then the
-// relay, once it has finished the event in hand, and beside it the sweepers, once
-// the clearing each has in hand returns; then the stores close. The shutdown timeout
-// covers all of it. Run refuses, before it starts anything, a timeout shorter
-// than one request and one event can take. The sweepers stop within the event's
-// share.
+// relay, once it has finished the event in hand, and beside it the sweepers,
+// once the clearing each has in hand returns; then the stores close. The
+// shutdown timeout covers all of it. Run refuses, before it starts anything, a
+// timeout shorter than one request and one event can take. The sweepers stop
+// within the event's share.
 //
 // # The provider
 //

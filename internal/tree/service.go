@@ -308,8 +308,11 @@ func (s *Service) Hold(ctx context.Context, session sqlate.Session, directoryID 
 // whatever its version. A missing directory is blobfs.ErrNotFound, and one that
 // is being deleted is held.
 func (s *Service) HoldAtAnyVersion(ctx context.Context, session sqlate.Session, directoryID string) error {
-	current, err := s.store.hold(ctx, session, directoryID)
-	if err := unchanged(current, current, err); err != nil {
+	_, err := s.store.hold(ctx, session, directoryID)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = blobfs.ErrNotFound
+	}
+	if err != nil {
 		return fmt.Errorf("tree: hold %s: %w", directoryID, err)
 	}
 	return nil

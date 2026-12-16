@@ -6,8 +6,8 @@ import "errors"
 // or clearing a [Relationships], refuses before any provider call, except four:
 // [ErrOverCap], which [Authority.Gather] returns once its pages pass its cap,
 // [ErrInvalidToken], which a [RelationshipReader] also returns, and
-// [ErrPreconditionFailed] and [ErrUnavailable], which a [Writer] returns. A refusal is its sentinel
-// or wraps it with the detail, so errors.Is matches it.
+// [ErrPreconditionFailed] and [ErrUnavailable], which a [Writer] returns. A
+// refusal is its sentinel or wraps it with the detail, so errors.Is matches it.
 var (
 	// ErrNoEvaluations refuses an Evaluations call with no evaluations.
 	ErrNoEvaluations = errors.New("access: no evaluations")

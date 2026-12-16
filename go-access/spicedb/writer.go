@@ -13,13 +13,12 @@ import (
 	access "github.com/JaimeStill/spike-spicedb/go-access"
 )
 
-// Write applies the write in one WriteRelationships and returns its
-// ZedToken. A write SpiceDB refuses for its precondition matches
+// Write applies the write in one WriteRelationships and returns its ZedToken. A
+// write SpiceDB refuses for its precondition matches
 // access.ErrPreconditionFailed, and one it doesn't answer, as [Client.Clear]
 // tells them apart, access.ErrUnavailable; every other failure is SpiceDB's
-// own. A
-// precondition on a relationship with an empty type, id, or relation is an
-// error before any call, because SpiceDB would match any value there; the
+// own. A precondition on a relationship with an empty type, id, or relation is
+// an error before any call, because SpiceDB would match any value there; the
 // subject's relation may be empty and then matches only the subject itself.
 func (c *Client) Write(ctx context.Context, write access.Write) (string, error) {
 	request := &v1.WriteRelationshipsRequest{
@@ -62,9 +61,9 @@ func (c *Client) Write(ctx context.Context, write access.Write) (string, error) 
 // SpiceDB refuses a type its schema doesn't define. A failure matches
 // access.ErrUnavailable when its code says that SpiceDB can't answer anyone: it
 // is unreachable, out of time, or overloaded, or its datastore failed, which it
-// reports as Internal or Unknown. A refusal of the key is not one. An object with an empty
-// type or id matches access.ErrIncompleteObject before any call, because
-// SpiceDB would match any value there.
+// reports as Internal or Unknown. A refusal of the key is not one. An object
+// with an empty type or id matches access.ErrIncompleteObject before any call,
+// because SpiceDB would match any value there.
 func (c *Client) Clear(ctx context.Context, object access.Resource) (string, error) {
 	if object.Type == "" || object.ID == "" {
 		return "", fmt.Errorf("spicedb: clear: %w: %+v", access.ErrIncompleteObject, object)

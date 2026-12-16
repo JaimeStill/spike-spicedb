@@ -310,9 +310,9 @@ A delete can't be recorded as an event that its request then applies, because wh
 with the item's row. So the row is the record. The delete commits it as being deleted, clears the
 item's relationships, and then removes it ([package changes](../internal/changes/doc.go)). What
 finds the row again is blobfs's sweep, which [package sweeper](../internal/sweeper/doc.go) runs
-through go-database's sweeper. A file's request does all three steps. A directory's
-commits the directory and everything beneath it as being deleted, and wakes the sweeper, which does
-the rest from the bottom up.
+through go-database's sweeper. A file's request does all three steps. A directory's commits the
+directory and everything beneath it as being deleted, and wakes the sweeper, which does the rest
+from the bottom up.
 
 - **The commit ends the item for every caller.** Each route on an item reads PostgreSQL before it
   asks SpiceDB anything, and each list keeps only the items that aren't being deleted. **Observed:**

@@ -25,9 +25,10 @@ var (
 	// that SpiceDB may not: its relationship write failed or never ran. The
 	// error wraps the cause too. A relay over the event applies the change
 	// later. A group's delete has no event, so the sweeper finishes it, and it
-	// can't be run again, because the group is gone. Running a restrict, an unrestrict, or a change to a grant or a
-	// membership again applies it sooner; a create or a move can't be run again,
-	// because the name is taken or the item is already there.
+	// can't be run again, because the group is gone. Running a restrict, an
+	// unrestrict, or a change to a grant or a membership again applies it
+	// sooner; a create or a move can't be run again, because the name is taken
+	// or the item is already there.
 	ErrNotApplied = errors.New("changes: recorded, not yet applied")
 
 	// ErrNotCleared reports a file that is deleted and whose relationships or
