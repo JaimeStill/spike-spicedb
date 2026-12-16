@@ -1,8 +1,8 @@
 # The service
 
-The service serves the tree of directories and files over HTTP, and runs the relay that applies each
-recorded change to SpiceDB again. [The README](../README.md#run-the-service) says how to run it, and
-how a request names its caller.
+The service serves the tree of directories and files, who has access to it, and the groups, over
+HTTP. It also runs the relay that applies each recorded change to SpiceDB again. [The
+README](../README.md#run-the-service) says how to run it, and how a request names its caller.
 
 ## Routes
 
@@ -180,11 +180,14 @@ A search can take a few seconds to show the change; opening an item shows it at 
 
 ### When a change doesn't finish
 
-If an item being granted on or revoked on, or a directory being restricted, unrestricted, created
-in, or moved into, is itself moved, renamed, or marked for deletion between the check and the
-commit, the answer is 409. If that happens to an item being renamed or moved, the answer is 412, as
-for any other version but its own. Nothing is recorded either way. [What that leaves
-open](libraries.md#the-version-guard) is in the libraries as designed.
+Another request can move or rename an item, or mark it for deletion, between a change's check and
+its commit. The change is then refused, and nothing is recorded:
+
+- 409, if it is the item being granted on or revoked on, or the directory being restricted,
+  unrestricted, created in, or moved into.
+- 412, if it is the item being renamed or moved, as for any other version but its own.
+
+[The version guard](libraries.md#the-version-guard) records what can still change in between.
 
 A change commits to PostgreSQL first, then is applied to SpiceDB. A change that fails before the
 commit, or after it, is usually a 503, whose `type` says whether the change was recorded. A rename
@@ -220,8 +223,9 @@ Each page gives the exact `total` of the whole list, but for [who has access](#w
 [a group's members](#a-groups-members). An entry with `name_only` true is a restricted directory
 that the caller manages but can't open.
 
-What a list of items holds can lag a change to a grant by a few seconds. Opening an item never does,
-and neither does the check on a directory before its page ([Freshness](libraries.md#freshness)).
+What a list of items holds can lag a change to a grant or a group by a few seconds. Opening an item
+never does, and neither does the check on a directory before its page
+([Freshness](libraries.md#freshness)).
 
 ### Who has access
 
@@ -312,7 +316,10 @@ Errors are [problem documents](https://www.rfc-editor.org/rfc/rfc9457):
 | 401 | the header is missing, repeated, or malformed |
 | 403 | the operation is refused to a caller who may open or manage the item ([What a refusal reveals](#what-a-refusal-reveals)), or the caller may not administer [groups](#groups) |
 | 404 | the item, or the directory it would move into, is missing, pending, or being deleted, or the caller may neither open nor manage it; or the group, or a group being added to it, is missing |
-| 409 | the caller holds more than 10,000 grants, so a list would be partial; an item changed while a grant or a revoke on it was being checked; a directory changed while a change to it, or a create in it or a move into it, was being checked; the root's last owner who is a user would be revoked or given a lower role; the name is taken, by an item or by another group; a directory would move into itself or beneath itself; a directory would be below the level limit; a group would be inside itself; a chain of nested groups would hold more than 10; or the directories above an item changed between two pages of who has access to it |
+| 409, on a list | the caller holds more than 10,000 grants, so the list would be partial; or the directories above an item changed between two pages of who has access to it |
+| 409, on a change to the tree | the name is taken; a directory would move into itself or beneath itself, or be below the level limit; or a directory changed while a change to it, or a create in it or a move into it, was being checked |
+| 409, on a grant or a revoke | the item changed while the request was being checked; or the root's last owner who is a user would be revoked or given a lower role |
+| 409, on a group | the name is taken; a group would be inside itself; or a chain of nested groups would hold more than 10 |
 | 412 | the item to rename or move isn't at the version in `If-Match` |
 | 413 | the body is over 16 KiB |
 | 428 | a rename or a move has no `If-Match` |

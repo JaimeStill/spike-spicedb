@@ -156,20 +156,12 @@ mise run test:integration
   creates a database of its own.
 - The integration suite, [integration](integration), checks the schema, the changes, the lists, and
   the service. It checks permissions at 32 directory levels and 10 nested groups, at SpiceDB's depth
-  limit, and past it. It checks them again as directories are restricted and moved, grants change,
-  and items, users, and groups are deleted. It restricts and unrestricts directories through
-  [internal/changes](internal/changes), each test in a database of its own, and stalls one request
-  while a later one changes the same directory. It runs the relay over events out of order or
-  replayed, after an outage, and after a timed-out write lands late. It runs the service and reads a
-  tree through it as callers who may and may not see each item, with SpiceDB reachable and cut off.
-  It compares each list, who has access included, with SpiceDB's own checks. It grants and revokes
-  access, stalls a grant while its revoke commits, and races two removals of the root's owners. It
-  creates groups, changes their members, and races nestings at the cap. It creates directories and
-  files down to the level limit, renames and moves them, races moves and creates at that limit,
-  restricts and unrestricts directories, changes an item between a request's check and its commit,
-  and interrupts the built program while its relay holds an event. It prints the depth it measured
-  and how a shallow grant beside a chain too deep answered, which [the ontology](docs/ontology.md)
-  records.
+  limit, and past it, and again as the tree, grants, and groups change. It calls the service as
+  callers who may and may not see each item, and compares each list, who has access included, with
+  SpiceDB's own checks. It stalls, races, and replays changes, cuts SpiceDB off, and interrupts the
+  built program while its relay holds an event. [The ontology](docs/ontology.md), [the libraries as
+  designed](docs/libraries.md), and [the lists](docs/lists.md) record what its tests show. It prints
+  the depth it measured and how a shallow grant beside a chain too deep answered.
 
 The mise task builds and starts two stacks of PostgreSQL and SpiceDB, because the conformance and
 integration suites each write a schema, and one replaces the other. The `go-access/postgres` suite

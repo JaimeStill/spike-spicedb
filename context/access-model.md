@@ -17,13 +17,8 @@ rules they give, the write order for each change, and the depth a check can reac
 ## Access
 
 [The ontology](../docs/ontology.md#rules) covers how access flows, how a restricted directory stops
-it, and what an owner above one can do. [The service](../docs/service.md#what-a-refusal-reveals)
-says what a refused caller learns. The lists show an owner above a restricted directory that
-directory by name only, and leave it out of everyone else's pages and totals ([the
-lists](../docs/lists.md)). An owner above one can grant itself access. Every grant and revoke, and
-every change to a group's members, made through the service is [logged in
-PostgreSQL](../docs/libraries.md#grants-and-the-access-log). An owner of the root administers
-[groups](../docs/service.md#groups), nested ones included, and any owner can grant to them.
+it, and what an owner above one can do. [The service](../docs/service.md) covers what each caller
+may do, see, and learn from a refusal, sharing and groups included.
 
 **Open:** a nesting made while another's removal isn't applied yet can [make some requests
 fail](../docs/ontology.md#a-removal-not-yet-applied) until it is.
@@ -47,14 +42,11 @@ after the first:
 
 1. A create or a move past 32 directory levels is refused, as are an 11th nested group and a group
    inside itself. [The ontology](../docs/ontology.md#depth) measures the depth behind the limits,
-   and records that each is refused. The groups counted are those [PostgreSQL
-   records](../docs/libraries.md#nested-groups), so an import records its own.
+   and records that each is refused, and which links count.
 2. Relationships are written with `TOUCH`, with preconditions where order matters.
 3. Callers check permissions, never relations, and each operation names its own permission.
 4. Every write returns a freshness token, and every check accepts one.
-5. Raw relationship reads stay out of the everyday interface. `go-access` offers one, through a
-   front of its own ([Reading relationships](../docs/libraries.md#reading-relationships)), and only
-   the list of who has access, the list of a group's members, and the rule that the root keeps an
-   owner use it.
+5. Raw relationship reads stay out of the everyday interface. `go-access` keeps its one such read
+   behind a front of its own ([Reading relationships](../docs/libraries.md#reading-relationships)).
 6. Bulk checks are offered beside single ones, and every lookup takes a limit.
 7. IDs are UUIDs. The schema is versioned with the service and tested in the check.

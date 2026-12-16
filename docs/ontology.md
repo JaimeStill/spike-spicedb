@@ -122,13 +122,12 @@ can't be run again, because its name is taken, nor a move, because the item is a
 
 A rename changes no relationship, so it writes nothing to SpiceDB. Neither does creating a group.
 
-SpiceDB holds the grants and the memberships, and every decision reads them there. PostgreSQL logs
-only the changes the service makes to them, so one written straight to SpiceDB has no entry.
+SpiceDB holds the grants and the memberships, and every decision reads them there. PostgreSQL [logs
+only the changes the service makes to them](libraries.md#grants-and-the-access-log), so one written
+straight to SpiceDB has no entry. It also records the groups, and [which is inside
+which](libraries.md#nested-groups).
 
-PostgreSQL records which groups exist, their names, and which group is inside which. SpiceDB's
-memberships between groups derive from that record, as `parent` does from the tree, and a group's
-users are SpiceDB's alone. Nothing deletes a group yet. When one is deleted, its members are removed
-first, then its grants.
+**Planned:** deleting a group removes its members first, then its grants.
 
 The integration suite checks the state these changes leave, finished or stopped partway:
 

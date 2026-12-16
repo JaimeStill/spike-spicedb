@@ -50,15 +50,10 @@ what it leaves open.
    This is proved, by an import rule in the check and a test of the service's import graph
    ([Modules](../docs/libraries.md#modules)).
 6. The API rules in [the access model](access-model.md#the-api-rules) hold, in code or by a
-   conformance test. This is proved in part, as [the conformance
-   suite](../docs/libraries.md#the-conformance-suite) records. The service enforces rule 1 for
-   directories and for nested groups. The suite proves that the SpiceDB
-   provider holds rules 2, 4, and 6. Rule 3 is proved in part: the service's tests check that [each
-   operation asks for its own permission](../internal/items/doc.go), and the provider fails an
-   unknown one, but nothing refuses a relation in place of a permission. The interface holds rule 5
-   by keeping its one relationship read apart from its decisions ([Reading
-   relationships](../docs/libraries.md#reading-relationships)). The service's item ids and the
-   check's schema validation hold rule 7.
+   conformance test. This is proved in part. The gap is in rule 3: the service's tests check that
+   [each operation asks for its own permission](../internal/items/doc.go), and the provider fails an
+   unknown one, but nothing refuses a relation in place of a permission. [The conformance
+   suite](../docs/libraries.md#the-conformance-suite) records what holds each rule.
 7. The cost of running one SpiceDB instance per system of record is known.
 
 ## The answer
