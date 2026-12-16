@@ -2,9 +2,8 @@
 
 The service serves the tree of directories and files, who has access to it, and the groups, over
 HTTP. It also runs the relay that applies each recorded change to SpiceDB again, and the sweeper
-that finishes a delete its request didn't, of [an item](#deleting) or of [a
-group](#deleting-a-group). [The README](../README.md#run-the-service) says how to run it, and how a
-request names its caller.
+that finishes deletes, of [directories and files](#deleting) and of [groups](#deleting-a-group).
+[The README](../README.md#run-the-service) says how to run it, and how a request names its caller.
 
 ## Routes
 
@@ -91,8 +90,8 @@ JSON object with no other members than these:
 
 ### Deleting
 
-A delete takes no body, and takes the item's version in `If-Match`, with the same answers as [a
-rename](#renaming-and-moving) when there is none or it is another one. It checks `delete` on the
+A delete takes no body. It takes the item's version in `If-Match`, and answers a missing or a
+different version as [a rename](#renaming-and-moving) does. It checks `delete` on the
 item, which an owner of it or of any directory above it has. So an owner above a restricted
 directory may delete it, or an item in it, without being able to open either.
 
@@ -247,8 +246,8 @@ its commit. The change is then refused, and nothing is recorded:
 - 409, if it is the item being granted on or revoked on, or the directory being restricted,
   unrestricted, created in, or moved into.
 - 412, if it is the item being renamed, moved, or deleted, as for any other version but its own.
-- 404, if it is the item being deleted, and the other request deleted it. For an item being renamed
-  or moved it is 404 or 412, by which request came first to the item.
+- 404, if both requests delete the item. When the other request deletes an item being renamed or
+  moved, the answer is 404 or 412, depending on when the delete commits.
 
 Deleting a directory marks all it holds, so the same goes for an item beneath it. A create in a
 directory, or a move into it, that commits just before the directory is deleted can be a 404 too,

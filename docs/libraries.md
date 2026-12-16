@@ -197,7 +197,9 @@ service](../internal/service/doc.go).
 - A rename changes no relationship, so it commits to PostgreSQL alone, with no event, and so does a
   group's creation. **Observed:** renaming a directory and a file leaves no outbox row and makes no
   SpiceDB write, where a move makes both (`TestARenameWritesNothingToSpiceDBAndNoEvent`). Creating
-  and renaming groups leaves no event (`TestAnyCallerListsEveryGroupByName`).
+  and renaming groups leaves no event (`TestAnyCallerListsEveryGroupByName`). A delete, of [an
+  item](#deleting-an-item) or of [a group](#deleting-a-group), has no event either, though it
+  changes SpiceDB.
 - An apply locks the item, reads its record, and makes at most one SpiceDB write from what it read
   ([package postgres](../go-access/postgres/doc.go)). The function that turns an item's record into
   relationships is the spike's, [`changes.State`](../internal/changes/service.go), never the
@@ -206,7 +208,7 @@ service](../internal/service/doc.go).
   restricted, when it requires that `access_parent` be gone. It requires no link of the root. When
   the event names a holder, it requires [that holder's grant](#grants-and-the-access-log) or
   membership alone, and that [a deleted group](#deleting-a-group) hold none. It requires nothing of
-  an item that no longer exists.
+  an item that is being deleted or no longer exists.
 - **A file is created without contents, in one transaction.** blobfs writes a file in two steps, a
   pending row before the object is stored and an available one after it. A create here stores no
   object, so [`tree.Service.CreateFile`](../internal/tree/service.go) runs both steps in the
@@ -306,13 +308,12 @@ service](../internal/service/doc.go).
 
 ### Deleting an item
 
-A delete can't be recorded as an event that its request then applies, because what it must do ends
-with the item's row. So the row is the record. The delete commits it as being deleted, clears the
-item's relationships, and then removes it ([package changes](../internal/changes/doc.go)). What
-finds the row again is blobfs's sweep, which [package sweeper](../internal/sweeper/doc.go) runs
-through go-database's sweeper. A file's request does all three steps. A directory's commits the
-directory and everything beneath it as being deleted, and wakes the sweeper, which does the rest
-from the bottom up.
+The item's own row records its delete, so a delete has no event. A delete has three steps: it
+commits the row as being deleted, clears the item's relationships, and removes the row ([package
+changes](../internal/changes/doc.go)). A file's request does all three. A directory's request
+commits the directory and everything beneath it as being deleted, and wakes the sweeper, which does
+the rest from the bottom up. [Package sweeper](../internal/sweeper/doc.go) runs blobfs's sweep,
+which finds the rows still being deleted, through go-database's sweeper.
 
 - **The commit ends the item for every caller.** Each route on an item reads PostgreSQL before it
   asks SpiceDB anything, and each list keeps only the items that aren't being deleted. **Observed:**
@@ -383,7 +384,10 @@ from the bottom up.
   - A write from an earlier apply that timed out can land after the clearing. Until the row goes,
     the next sweep clears it. After that nothing does, and SpiceDB keeps a relationship that names a
     missing item. It gives no one anything through the service, because PostgreSQL has no such item
-    and the service never uses an id twice.
+    and the service never uses an id twice. If it is a grant, it still counts toward its holder's
+    [cap of 10,000](lists.md#how-the-lists-are-computed).
+  - A deleted directory's grants, and those on everything it held, count toward that cap until the
+    sweep clears them.
   - An item whose clearing always looks like an outage ends every pass, and the rows behind it wait.
     That is one that always runs out of time, or that SpiceDB always answers with `Internal` or
     `Unknown`, which the provider reports as SpiceDB being unreachable. None is known: a clearing is
@@ -395,10 +399,11 @@ from the bottom up.
 
 ### Deleting a group
 
-A group's delete removes its row at once, so its name is free while SpiceDB may still name it. What
-finds it again is a row in a table of deleted groups, which the same statement adds ([package
+A group's delete removes its row at once, so its name is free while SpiceDB may still name the
+group. The same statement adds the group to a table of deleted groups ([package
 groups](../internal/groups/doc.go)). The request then clears the group, as a file's does. Once the
-delete is 5 seconds old, the sweeper clears the group again and removes that row.
+delete is 5 seconds old, the sweeper finds the group in that table, clears it again, and removes its
+row there.
 
 - **The clearing covers both sides of the group**: its members, and, as a subject, its grants and
   its place in other groups. It needs no list of them, so imported ones go too. **Observed:** after
@@ -430,8 +435,8 @@ delete is 5 seconds old, the sweeper clears the group again and removes that row
   at most. **Observed:** with the delete held before its commit, an add, a removal, a second delete,
   a grant, a revoke, and a rename each wait for it and are answered. When the delete takes the row
   before the lock, PostgreSQL ends one of the two as a deadlock, for each change that takes the lock
-  (`TestAChangeThatMeetsAGroupsDeleteNeverDeadlocks`). Two renames that each take the other group's
-  name can still deadlock with each other, as two files' can, which is read from the statements.
+  (`TestAChangeThatMeetsAGroupsDeleteNeverDeadlocks`). [Two renames](#the-version-guard) can still
+  deadlock with each other.
 - **The sweeper waits 5 seconds**, because a write to SpiceDB that timed out can land until then, as
   [the relay](#derived-relationships) waits for it. **Observed:** a grant that timed out lands after
   its group's delete, and after the relay has applied its event. The sweeper takes the group no
@@ -453,6 +458,8 @@ delete is 5 seconds old, the sweeper clears the group again and removes that row
     membership landed as late.
   - A delete that SpiceDB missed leaves its members' access until the sweeper finishes it, and a
     group that SpiceDB always refuses to clear keeps it. The log names that group at every pass.
+  - A group whose clearing always looks like an outage ends every pass of the groups' sweeper, as
+    such [an item](#deleting-an-item) ends the items'.
 - Rejected: an event for the delete, for [the reason an item's has none](#deleting-an-item).
 - Rejected: refusing to delete a group that has members. The members would have to be removed one by
   one, and another could be added meanwhile.
@@ -461,7 +468,8 @@ delete is 5 seconds old, the sweeper clears the group again and removes that row
 
 SpiceDB holds the grants. PostgreSQL holds a log of the changes the service made to them, one entry
 for each ([package sharing](../internal/sharing/doc.go)). An entry commits in the transaction that
-records its event, and the log is only ever added to.
+records its event, and the log is only ever added to. A delete adds none, because an entry names a
+holder and a role.
 
 - **An apply covers one holder on one item.** A grant's `Change` names its holder in `Subject`, and
   the library passes that to the state function. The state is then the holder's three roles on the
@@ -587,8 +595,9 @@ same way.
   comparison waits for the commit, and without the lock it doesn't
   (`TestAnEditWaitsForAChangeToCommit`, and for a grant on a file
   `TestAnEditOfAFileWaitsForAGrantOnItToCommit`).
-- The item's lock is shared, so grants on it, changes to a directory's restriction, and creates of
-  files in it, moves of files into it, and renames of files in it, don't wait on each other for it.
+- The item's lock is shared, so these don't wait on each other for it: grants on the item, and, for
+  a directory, changes to its restriction, creates of files in it, moves of files into it, and
+  renames of files in it.
   Changes to the root's grants do wait, for [the root's owners](#grants-and-the-access-log).
 - **The level limit needs a second lock.** A directory's level changes when any directory above it
   moves, which the version guard doesn't see. So a directory's create and its move first take
@@ -602,6 +611,10 @@ same way.
   moves race, and either alone would fit the limit, the second to take the lock is refused; without
   the lock both commit, and a directory is below the limit
   (`TestRacingChangesNeverPassTheLevelLimitTogether`).
+- **Two renames that swap names can deadlock.** When two files in one directory, or two groups, each
+  take the other's name at once, each rename waits for the other. PostgreSQL ends one, which answers
+  500 and changes nothing. A stress run saw this once, for two files. For two groups it is read from
+  the statements. No test forces either.
 - **What remains.** A request past its check can finish under access that its caller has just lost,
   because these can still change in between:
   - A grant or a group membership is revoked. The next check sees it at once. So an owner whose own

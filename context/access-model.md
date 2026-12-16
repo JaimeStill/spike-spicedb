@@ -20,8 +20,8 @@ rules they give, the write order for each change, and the depth a check can reac
 it, and what an owner above one can do. [The service](../docs/service.md) covers what each caller
 may do, see, and learn from a refusal, sharing and groups included.
 
-**Open:** a nesting made while another's removal isn't applied yet can [make some requests
-fail](../docs/ontology.md#a-removal-not-yet-applied) until it is.
+**Open:** a nesting made while another's removal, or a group's delete, hasn't reached SpiceDB can
+[make some requests fail](../docs/ontology.md#a-removal-not-yet-applied) until it does.
 
 ## Lists
 

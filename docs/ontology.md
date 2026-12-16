@@ -291,10 +291,10 @@ holds one link and no cycle, but SpiceDB holds both links until the relay applie
   (`TestAGroupsRemovalNotYetAppliedCanLeaveAChainPastTheCapInSpiceDB`).
 - It lasts until the relay reaches the removal: at least 5 seconds after it was recorded, and longer
   if an event before it is failing. Repeating the removal ends it as soon as SpiceDB answers.
-- A group's delete that SpiceDB missed leaves the same, until the sweeper finishes it. Take a group
-  between two others, and delete it: the inner one can then hold the outer, while SpiceDB still
-  holds both links of the deleted group. **Observed:** a caller who would be refused then gets a
-  503, and the 404 is back once the sweeper is done
+- A group's delete that SpiceDB missed has the same effect, until the sweeper finishes it. Take a
+  group between two others, and delete it: the inner one can then hold the outer, while SpiceDB
+  still holds both links of the deleted group. **Observed:** a caller who would be refused then gets
+  a 503, and the 404 is back once the sweeper is done
   (`TestAGroupsDeleteNotYetClearedCanLeaveACycleInSpiceDB`).
 - It isn't prevented. An add would have to wait for every earlier removal to be applied, so one
   that fails would stop all nesting.

@@ -22,8 +22,9 @@ measurement, and [internal/service](internal/service) for the service. Every oth
 [internal/changes](internal/changes) changes the tree, its grants, and its groups. It applies each
 change that touches a relationship to SpiceDB through `go-access/postgres`, and
 [internal/relay](internal/relay) applies that change again from its event.
-[internal/sweeper](internal/sweeper) finishes a delete that its request didn't, cleans up after a
-directory's, and repeats a group's cleanup. The service runs all three packages.
+[internal/sweeper](internal/sweeper) finishes deletes: it cleans up what a deleted directory held,
+what a request's own cleanup missed, and each deleted group a second time. The service runs all
+three packages.
 
 ## Run the stack
 
@@ -77,8 +78,8 @@ Start from an empty stack, with `mise run db:reset` and then `mise run db:up`, i
 
 The service reads and changes the tree, who has access to it, and the groups, over HTTP. In the same
 process, a relay applies each recorded change to SpiceDB again, so a change that SpiceDB missed
-still reaches it, and a sweeper finishes each delete that SpiceDB missed. Run the scenario first: it
-makes `olivia` the root's owner. Then, with the stack running:
+still reaches it, and a sweeper finishes the deletes that their requests didn't. Run the scenario
+first: it makes `olivia` the root's owner. Then, with the stack running:
 
 ```sh
 mise run serve

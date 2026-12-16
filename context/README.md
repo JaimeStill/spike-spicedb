@@ -84,8 +84,8 @@ what it leaves open.
   both](../internal/sharing/doc.go), and [which groups exist and which are inside
   which](../internal/groups/doc.go), with the cap on nesting
 - **deletes** (built): [deleting files and directories](../docs/libraries.md#deleting-an-item) and
-  [groups](../docs/libraries.md#deleting-a-group) through the service, with nothing left in SpiceDB
-  that names them
+  [groups](../docs/libraries.md#deleting-a-group) through the service, and clearing what names them
+  from SpiceDB
 - **proof** (planned): the independent evaluator, the 1M-item run, failures, delay, and operating
   cost
 
