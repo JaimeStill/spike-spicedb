@@ -12,6 +12,7 @@ import (
 
 	access "github.com/JaimeStill/spike-spicedb/go-access"
 	accesspg "github.com/JaimeStill/spike-spicedb/go-access/postgres"
+	"github.com/JaimeStill/spike-spicedb/internal/groups"
 	"github.com/JaimeStill/spike-spicedb/internal/sharing"
 	"github.com/JaimeStill/spike-spicedb/internal/tree"
 )
@@ -19,6 +20,7 @@ import (
 const (
 	directory = "directory"
 	file      = "file"
+	group     = "group"
 )
 
 // MaxLevelLimit is the greatest level limit, and the default. SpiceDB answers
@@ -63,8 +65,21 @@ type Tree interface {
 	Unrestrict(ctx context.Context, session sqlate.Session, directoryID string) error
 }
 
-// Grants is the log of changes to grants in PostgreSQL, which package sharing
-// keeps, through the session it is given.
+// Groups is the record in PostgreSQL of which groups exist, which package
+// groups keeps, through the session it is given. A missing group is
+// groups.ErrNotFound to Rename, Find, and Hold, and a name another group has
+// groups.ErrNameTaken to Create and Rename.
+type Groups interface {
+	Create(ctx context.Context, session sqlate.Session, name string) (groups.Group, error)
+	Rename(ctx context.Context, session sqlate.Session, groupID, name string) error
+	Find(ctx context.Context, session sqlate.Session, groupID string) (groups.Group, error)
+
+	// Hold keeps the group from being deleted until session's transaction ends.
+	Hold(ctx context.Context, session sqlate.Session, groupID string) error
+}
+
+// Grants is the log of changes to grants and memberships in PostgreSQL, which
+// package sharing keeps, through the session it is given.
 type Grants interface {
 	// LockOwners makes changes to the root's grants run one at a time until tx
 	// ends. A change takes it after Hold.
@@ -89,11 +104,12 @@ type Applier interface {
 }
 
 // Service runs the changes: each commits to the Tree or to the Grants with its
-// event, then is applied. A rename changes no relationship, so it has no event
-// and nothing to apply.
+// event, then is applied. A rename and a group's creation change no
+// relationship, so they have no event and nothing to apply.
 type Service struct {
 	db       sqlate.Beginner
 	tree     Tree
+	groups   Groups
 	grants   Grants
 	recorder *Recorder
 	applier  Applier
@@ -103,20 +119,23 @@ type Service struct {
 // Dependencies is what a [Service] is built from. Every field is required.
 type Dependencies struct {
 	// DB begins the changes' transactions. It is the database of Tree, of
-	// Grants, and of the sink Recorder writes through.
+	// Groups, of Grants, and of the sink Recorder writes through.
 	DB sqlate.Beginner
 
 	// Tree is the record of the tree.
 	Tree Tree
 
-	// Grants is the log of changes to grants.
+	// Groups is the record of which groups exist.
+	Groups Groups
+
+	// Grants is the log of changes to grants and memberships.
 	Grants Grants
 
 	// Recorder emits each change's event.
 	Recorder *Recorder
 
 	// Applier applies each change. Its state function is [State] over the same
-	// Tree and Grants.
+	// Tree, Groups, and Grants.
 	Applier Applier
 }
 
@@ -137,6 +156,8 @@ func New(d Dependencies, opts Options) *Service {
 		panic("changes: New requires a DB")
 	case d.Tree == nil:
 		panic("changes: New requires a Tree")
+	case d.Groups == nil:
+		panic("changes: New requires Groups")
 	case d.Grants == nil:
 		panic("changes: New requires Grants")
 	case d.Recorder == nil:
@@ -150,7 +171,7 @@ func New(d Dependencies, opts Options) *Service {
 	if opts.LevelLimit < 1 || opts.LevelLimit > MaxLevelLimit {
 		panic(fmt.Sprintf("changes: New requires an Options.LevelLimit from 1 to %d", MaxLevelLimit))
 	}
-	return &Service{db: d.DB, tree: d.Tree, grants: d.Grants, recorder: d.Recorder, applier: d.Applier, limit: opts.LevelLimit}
+	return &Service{db: d.DB, tree: d.Tree, groups: d.Groups, grants: d.Grants, recorder: d.Recorder, applier: d.Applier, limit: opts.LevelLimit}
 }
 
 // CreateDirectory creates the directory named name in the directory with
@@ -416,7 +437,10 @@ func (s *Service) change(ctx context.Context, id string, version int64, record r
 // for every other one there to commit, and is sharing.ErrLastOwner when it
 // would leave the root with no user as its owner.
 //
-// A missing item is blobfs.ErrNotFound. No refusal leaves an entry or an event.
+// A role given to a group that the Groups don't hold is groups.ErrNotFound, and
+// the group can't be deleted before the commit. A revoke doesn't look for the
+// group, so one from an imported group works. A missing item is
+// blobfs.ErrNotFound. No refusal leaves an entry or an event.
 // An error matching [ErrNotApplied] means the change is recorded and the holder
 // may still have what it had, and one matching [ErrUncertain] that it may be
 // recorded. An item deleted before the apply is [Service.Unrestrict]'s case.
@@ -424,6 +448,11 @@ func (s *Service) ChangeGrant(ctx context.Context, e sharing.Entry, version int6
 	token, err := s.commit(ctx, func(tx *sqlate.Tx) (accesspg.Change, error) {
 		if err := s.hold(ctx, tx, e.On, version); err != nil {
 			return accesspg.Change{}, err
+		}
+		if e.Holder.Type == group && e.Role != sharing.NoRole {
+			if err := s.groups.Hold(ctx, tx, e.Holder.ID); err != nil {
+				return accesspg.Change{}, err
+			}
 		}
 		if e.On.ID == blobfs.RootID {
 			if err := s.grants.LockOwners(ctx, tx); err != nil {
@@ -437,6 +466,59 @@ func (s *Service) ChangeGrant(ctx context.Context, e sharing.Entry, version int6
 	})
 	if err != nil {
 		return "", fmt.Errorf("changes: change the grant of %s %s on %s %s: %w", e.Holder.Type, e.Holder.ID, e.On.Type, e.On.ID, err)
+	}
+	return token, nil
+}
+
+// CreateGroup records a group named name and returns it. The group has no
+// members and no grants, so it records no event and writes nothing to SpiceDB.
+//
+// A name another group has is groups.ErrNameTaken, and leaves no group. An
+// error matching [ErrUncertain] means that the group may be recorded. The name
+// is one groups.ValidateName takes.
+func (s *Service) CreateGroup(ctx context.Context, name string) (groups.Group, error) {
+	created, err := transact(ctx, s.db, func(tx *sqlate.Tx) (groups.Group, error) {
+		return s.groups.Create(ctx, tx, name)
+	})
+	if err != nil {
+		return groups.Group{}, fmt.Errorf("changes: create group: %w", err)
+	}
+	return created, nil
+}
+
+// RenameGroup gives the group with id the name. Its members and grants stay, so
+// it records no event and writes nothing to SpiceDB. A missing group is
+// groups.ErrNotFound, and a name is refused as [Service.CreateGroup] refuses
+// it.
+func (s *Service) RenameGroup(ctx context.Context, id, name string) error {
+	_, err := transact(ctx, s.db, func(tx *sqlate.Tx) (struct{}, error) {
+		return struct{}{}, s.groups.Rename(ctx, tx, id, name)
+	})
+	if err != nil {
+		return fmt.Errorf("changes: rename group %s: %w", id, err)
+	}
+	return nil
+}
+
+// ChangeMember puts e.Holder in the group e.On when e's role is
+// sharing.RoleMember, or takes it out when e names none, and returns the token
+// of its relationship write, as [Service.Restrict] does. It records e in the
+// log with the event, which names the group and the member. A change already
+// made is recorded and applied again.
+//
+// A group that the Groups don't hold is groups.ErrNotFound, with no entry and
+// no event, and the group can't be deleted before the commit. An error matching
+// [ErrNotApplied] means the change is recorded and the member may still have
+// what it had, and one matching [ErrUncertain] that it may be recorded.
+func (s *Service) ChangeMember(ctx context.Context, e sharing.Entry) (string, error) {
+	token, err := s.commit(ctx, func(tx *sqlate.Tx) (accesspg.Change, error) {
+		if err := s.groups.Hold(ctx, tx, e.On.ID); err != nil {
+			return accesspg.Change{}, err
+		}
+		return accesspg.Change{Item: e.On, Subject: e.Holder}, s.grants.Record(ctx, tx, e)
+	})
+	if err != nil {
+		return "", fmt.Errorf("changes: change the membership of %s %s in %s: %w", e.Holder.Type, e.Holder.ID, e.On.ID, err)
 	}
 	return token, nil
 }
@@ -485,7 +567,7 @@ func transact[T any](ctx context.Context, db sqlate.Beginner, run func(tx *sqlat
 }
 
 // State returns the state function go-access/postgres's Applier reads an
-// item's record in records and grants with.
+// item's record in records, known, and grants with.
 //
 // With no subject it requires the item's links alone, and never a grant, so a
 // move or a restrict writes no more on an item with many grants. An inheriting
@@ -497,17 +579,34 @@ func transact[T any](ctx context.Context, db sqlate.Beginner, run func(tx *sqlat
 // With a subject it requires what grants does between the item and that holder,
 // and nothing once the item no longer exists.
 //
+// A group has no links, so with no subject it requires nothing. With one it
+// requires what grants does between the group and that member, and nothing once
+// the group no longer exists.
+//
 // An item of another type is an error, so a relay would hold every later event
-// behind that item's; only directories and files may be recorded. A nil
-// argument panics.
-func State(records Tree, grants Grants) accesspg.State {
+// behind that item's; only directories, files, and groups may be recorded. A
+// nil argument panics.
+func State(records Tree, known Groups, grants Grants) accesspg.State {
 	if records == nil {
 		panic("changes: State requires a Tree")
+	}
+	if known == nil {
+		panic("changes: State requires Groups")
 	}
 	if grants == nil {
 		panic("changes: State requires Grants")
 	}
 	return func(ctx context.Context, session sqlate.Session, item access.Resource, holder access.Subject) ([]access.Update, error) {
+		if item.Type == group {
+			_, err := known.Find(ctx, session, item.ID)
+			if errors.Is(err, groups.ErrNotFound) || err == nil && holder == (access.Subject{}) {
+				return nil, nil
+			}
+			if err != nil {
+				return nil, err
+			}
+			return grants.Required(ctx, session, item, holder)
+		}
 		placement, err := placementOf(ctx, records, session, item)
 		if errors.Is(err, blobfs.ErrNotFound) {
 			return nil, nil
@@ -540,7 +639,7 @@ func placementOf(ctx context.Context, records Tree, session sqlate.Session, item
 	case file:
 		return records.FilePlacement(ctx, session, item.ID)
 	}
-	return tree.Placement{}, fmt.Errorf("changes: an item of type %q is neither a directory nor a file", item.Type)
+	return tree.Placement{}, fmt.Errorf("changes: an item of type %q is not a directory, a file, or a group", item.Type)
 }
 
 func link(item access.Resource, relation, parentID string) access.Relationship {

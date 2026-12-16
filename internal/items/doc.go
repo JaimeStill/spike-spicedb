@@ -1,22 +1,25 @@
 // Package items is what a caller does with the directories and files of the
-// tree, each operation checked against the access authority first, and the
-// HTTP routes over it:
+// tree, and with the groups that hold access to them, each operation checked
+// against the access authority first, and the HTTP routes over it:
 //
 //   - Service opens a directory or a file, lists a directory's page, what is
 //     shared with the caller, and what the caller's search finds, creates,
 //     renames, and moves a directory or a file, restricts and unrestricts a
-//     directory, and lists, grants, and revokes access to either. New builds it over its
-//     Dependencies: the tree's session, go-access's Authority, and packages
-//     lists, changes, and sharing.
+//     directory, and lists, grants, and revokes access to either. It lists,
+//     creates, and renames groups, and lists, adds, and removes their members.
+//     New builds it over its Dependencies: the tree's session, go-access's
+//     Authority, and packages lists, changes, groups, and sharing.
 //   - Directory and File are the records opening and creating return.
 //   - CreateDirectory and CreateFile are what creating takes, Rename what
 //     renaming does, and Move what moving does. Grant and Revoke are what
-//     those take, each with its Holder, a user or a group.
+//     those take, each with its Holder, a user or a group. NameGroup is what
+//     creating and renaming a group take, and ChangeMember what adding and
+//     removing a member do.
 //   - Routes returns the HTTP routes, one group for each resource.
 //   - ErrNotFound and ErrForbidden are the two refusals, and ErrUnanswered
 //     reports a check that failed.
 //   - InvalidError refuses a name, a type, the id of a directory to move
-//     into, or the holder or the role of a grant.
+//     into, the holder or the role of a grant, or a group's member.
 //   - NotAppliedError is a change that is recorded and not yet applied, and
 //     NotAppliedType is the type of the problem that answers it.
 //
@@ -29,6 +32,13 @@
 // take the authority's fastest answer, which may lag a write, except the list
 // of who has access to an item, which is an operation on that item: every page
 // of it checks share, and reads the grants fully consistent.
+//
+// Every operation on groups but listing them asks for administer_groups on the
+// root, fully consistent, and a caller refused it gets ErrForbidden whether or
+// not the group exists. Any caller may list the groups' ids and names, so that
+// list asks the authority nothing, and who is in a group is all that a refusal
+// keeps back. Every page of a group's members checks again, and reads them
+// fully consistent.
 //
 // A create, a restrict, and an unrestrict carry the version their directory's
 // record had before the check, a grant and a revoke their item's, and a move its

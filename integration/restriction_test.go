@@ -22,6 +22,7 @@ import (
 	access "github.com/JaimeStill/spike-spicedb/go-access"
 	accesspg "github.com/JaimeStill/spike-spicedb/go-access/postgres"
 	"github.com/JaimeStill/spike-spicedb/internal/changes"
+	"github.com/JaimeStill/spike-spicedb/internal/groups"
 	"github.com/JaimeStill/spike-spicedb/internal/relay"
 	"github.com/JaimeStill/spike-spicedb/internal/sharing"
 	"github.com/JaimeStill/spike-spicedb/internal/tree"
@@ -45,6 +46,7 @@ type applier interface {
 type subject struct {
 	t        *testing.T
 	records  *tree.Service
+	known    *groups.Service
 	grants   *sharing.Service
 	pool     *sql.DB
 	box      *outbox.Outbox
@@ -81,9 +83,14 @@ func newSubject(t *testing.T) *subject {
 	if err != nil {
 		t.Fatal(err)
 	}
+	known, err := groups.New(records.DB())
+	if err != nil {
+		t.Fatal(err)
+	}
 	s := &subject{
 		t:        t,
 		records:  records,
+		known:    known,
 		grants:   sharer,
 		pool:     pool,
 		box:      box,
@@ -128,7 +135,7 @@ func (s *subject) applier(writer access.Writer) applier {
 }
 
 func (s *subject) applierWith(writer access.Writer, opts accesspg.Options) applier {
-	return accesspg.New(s.records.DB(), access.NewRelationships(writer), changes.State(s.records, s.grants), opts)
+	return accesspg.New(s.records.DB(), access.NewRelationships(writer), changes.State(s.records, s.known, s.grants), opts)
 }
 
 func (s *subject) service(applier changes.Applier) *changes.Service {
@@ -136,7 +143,7 @@ func (s *subject) service(applier changes.Applier) *changes.Service {
 }
 
 func (s *subject) dependencies(over changes.Tree, recorder *changes.Recorder, applier changes.Applier) changes.Dependencies {
-	return changes.Dependencies{DB: s.records.DB(), Tree: over, Grants: s.grants, Recorder: recorder, Applier: applier}
+	return changes.Dependencies{DB: s.records.DB(), Tree: over, Groups: s.known, Grants: s.grants, Recorder: recorder, Applier: applier}
 }
 
 func (s *subject) links() links {

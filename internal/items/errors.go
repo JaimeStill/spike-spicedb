@@ -12,7 +12,8 @@ var (
 	ErrNotFound = errors.New("items: not found")
 
 	// ErrForbidden refuses an operation to a caller who may open or manage the
-	// item but may not do that to it.
+	// item but may not do that to it, and an operation on groups to a caller who
+	// may not administer them.
 	ErrForbidden = errors.New("items: forbidden")
 
 	// ErrUnanswered reports that the access authority failed to answer a
@@ -20,7 +21,8 @@ var (
 	ErrUnanswered = errors.New("items: the access authority did not answer")
 )
 
-// InvalidError refuses a command that gives an item a value it can't have.
+// InvalidError refuses a command that gives an item or a group a value it can't
+// have.
 type InvalidError struct {
 	// Field is the command's field, as JSON names it.
 	Field string
@@ -34,12 +36,13 @@ func (e *InvalidError) Error() string {
 	return fmt.Sprintf("items: the %s %s", e.Field, e.Reason)
 }
 
-// NotAppliedError reports a change to an item that PostgreSQL holds and the
-// access authority may not, so the old access can last until the relay
+// NotAppliedError reports a change to an item or a group that PostgreSQL holds
+// and the access authority may not, so the old access can last until the relay
 // applies the change. An item just created had none, so no one can open it
 // until then.
 type NotAppliedError struct {
-	// ID is the changed or created item's id.
+	// ID is the id of the changed or created item, or of the group whose member
+	// was added or removed.
 	ID string
 
 	// Err is the cause, which matches changes.ErrNotApplied.

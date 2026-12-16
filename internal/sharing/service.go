@@ -24,18 +24,18 @@ const (
 	ownersTimeout = 2 * time.Second
 )
 
-// Service reads who has access to an item, and keeps the log of changes to
-// grants. Its methods are safe for
-// concurrent use.
+// Service reads who has access to an item and who is in a group, and keeps the
+// log of changes to grants and memberships. Its methods are safe for concurrent
+// use.
 type Service struct {
 	db        sqlate.Session
 	inspector *access.Inspector
 	store     *store
 }
 
-// New returns the Service that reads the tree through db and grants through
-// inspector, and panics when either is nil. It compiles the statements and
-// reaches neither store.
+// New returns the Service that reads the tree through db, and grants and
+// members through inspector, and panics when either is nil. It compiles the
+// statements and reaches neither store.
 func New(db sqlate.Session, inspector *access.Inspector) (*Service, error) {
 	if db == nil {
 		panic("sharing: New requires a DB")
@@ -90,12 +90,9 @@ func (s *Service) AccessList(ctx context.Context, item access.Resource, page Pag
 	var grants []Grant
 	for at.Place < len(c) {
 		here, room := c[at.Place], page.Size-len(grants)
-		found, err := s.inspector.Relationships(ctx, access.Consistent(), here.inspection(s.limit(room), at.Token))
-		if errors.Is(err, access.ErrInvalidToken) || errors.Is(err, access.ErrTokenMismatch) {
-			return AccessPage{}, ErrCursor
-		}
+		found, err := s.read(ctx, here.inspection(s.limit(room), at.Token))
 		if err != nil {
-			return AccessPage{}, fmt.Errorf("sharing: access to %s %s: %w: %w", item.Type, item.ID, ErrUnanswered, err)
+			return AccessPage{}, fmt.Errorf("sharing: access to %s %s: %w", item.Type, item.ID, err)
 		}
 		held := here.grants(found.Relationships)
 		if room == 0 && len(held) > 0 {
@@ -105,6 +102,48 @@ func (s *Service) AccessList(ctx context.Context, item access.Resource, page Pag
 		at = at.after(found.Token)
 	}
 	return AccessPage{Grants: grants}, nil
+}
+
+// Members returns one page of the direct members of the group with id, users
+// and groups, in the access engine's order. A group among them is one member,
+// never its own members. It checks no one's access, and doesn't look for the
+// group's record, so a group with no members and one that doesn't exist are
+// both empty.
+//
+// The members are read fully consistent, so the first page shows an applied
+// change at once. Later pages read them as they were for the first, so they
+// neither skip nor repeat one.
+func (s *Service) Members(ctx context.Context, id string, page MemberPage) (MemberList, error) {
+	var members []access.Subject
+	inspection := access.Inspection{Resource: GroupResource(id), Relation: string(RoleMember), Token: string(page.After)}
+	for {
+		room := page.Size - len(members)
+		inspection.Limit = s.limit(room)
+		found, err := s.read(ctx, inspection)
+		if err != nil {
+			return MemberList{}, fmt.Errorf("sharing: members of %s: %w", id, err)
+		}
+		if room == 0 && len(found.Relationships) > 0 {
+			return MemberList{Members: members, Next: MemberCursor(inspection.Token)}, nil
+		}
+		for _, r := range found.Relationships {
+			members = append(members, r.Subject)
+		}
+		if inspection.Token = found.Token; inspection.Token == "" {
+			return MemberList{Members: members}, nil
+		}
+	}
+}
+
+func (s *Service) read(ctx context.Context, inspection access.Inspection) (access.RelationshipPage, error) {
+	found, err := s.inspector.Relationships(ctx, access.Consistent(), inspection)
+	if errors.Is(err, access.ErrInvalidToken) || errors.Is(err, access.ErrTokenMismatch) {
+		return access.RelationshipPage{}, ErrCursor
+	}
+	if err != nil {
+		return access.RelationshipPage{}, fmt.Errorf("%w: %w", ErrUnanswered, err)
+	}
+	return found, nil
 }
 
 func (s *Service) limit(room int) int {
@@ -123,9 +162,10 @@ func (s *Service) Record(ctx context.Context, session sqlate.Session, e Entry) e
 // Required returns what the log requires SpiceDB to hold between item and
 // holder, read through session: a Touch for the role of the newest entry, and a
 // Delete for every other role, so one write leaves the holder that role alone,
-// or none after a revoke. The newest entry is the one added last, whatever
-// order the entries committed in. With no entry it requires nothing, so a grant
-// the service never changed stays as it is.
+// or none after a revoke. On a group, [RoleMember] is the one role there is.
+// The newest entry is the one added last, whatever order the entries committed
+// in. With no entry it requires nothing, so a grant or a membership the service
+// never changed stays as it is.
 func (s *Service) Required(ctx context.Context, session sqlate.Session, item access.Resource, holder access.Subject) ([]access.Update, error) {
 	newest, err := s.store.newest(ctx, session, item, holder.Type, holder.ID)
 	if err != nil {
@@ -135,8 +175,9 @@ func (s *Service) Required(ctx context.Context, session sqlate.Session, item acc
 	if !recorded {
 		return nil, nil
 	}
-	updates := make([]access.Update, len(roles))
-	for i, role := range roles {
+	possible := rolesOn(item.Type)
+	updates := make([]access.Update, len(possible))
+	for i, role := range possible {
 		operation := access.Delete
 		if role == given {
 			operation = access.Touch

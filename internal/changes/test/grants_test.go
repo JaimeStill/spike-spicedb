@@ -16,6 +16,7 @@ import (
 	access "github.com/JaimeStill/spike-spicedb/go-access"
 	accesspg "github.com/JaimeStill/spike-spicedb/go-access/postgres"
 	"github.com/JaimeStill/spike-spicedb/internal/changes"
+	"github.com/JaimeStill/spike-spicedb/internal/groups"
 	"github.com/JaimeStill/spike-spicedb/internal/sharing"
 	"github.com/JaimeStill/spike-spicedb/internal/tree"
 )
@@ -65,10 +66,10 @@ var granted = map[string]struct {
 	on    access.Resource
 	steps []string
 }{
-	"a directory": {child, []string{holdDirectory, recordEntry}},
-	"a file":      {access.Resource{Type: "file", ID: fileID}, []string{holdFile, recordEntry}},
+	"a directory": {child, []string{holdDirectory, holdGroup, recordEntry}},
+	"a file":      {access.Resource{Type: "file", ID: fileID}, []string{holdFile, holdGroup, recordEntry}},
 	"the root": {access.Resource{Type: "directory", ID: blobfs.RootID},
-		[]string{holdDirectory, lockOwners, keepOwner, recordEntry}},
+		[]string{holdDirectory, holdGroup, lockOwners, keepOwner, recordEntry}},
 }
 
 func TestAChangeToAGrantCommitsItsEntryWithItsEventThenIsApplied(t *testing.T) {
@@ -137,10 +138,46 @@ func TestARefusedChangeToAGrantRecordsNothing(t *testing.T) {
 		if _, err := f.service.ChangeGrant(t.Context(), entryOn(granted["the root"].on), readVersion); !errors.Is(err, sharing.ErrLastOwner) {
 			t.Errorf("error %v, want sharing.ErrLastOwner", err)
 		}
-		if want := []string{"begin", holdDirectory, lockOwners, keepOwner, "rollback"}; !slices.Equal(f.steps(), want) {
+		if want := []string{"begin", holdDirectory, holdGroup, lockOwners, keepOwner, "rollback"}; !slices.Equal(f.steps(), want) {
 			t.Errorf("steps %q, want %q", f.steps(), want)
 		}
 	})
+}
+
+func TestAGrantToAMissingGroupRecordsNothingAndARevokeFromOneDoes(t *testing.T) {
+	for name, c := range granted {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.known.missing = true
+			e := entryOn(c.on)
+			if _, err := f.service.ChangeGrant(t.Context(), e, readVersion); !errors.Is(err, groups.ErrNotFound) {
+				t.Errorf("error %v, want groups.ErrNotFound", err)
+			}
+			if want := []string{"begin", c.steps[0], holdGroup, "rollback"}; !slices.Equal(f.steps(), want) {
+				t.Errorf("steps %q, want %q", f.steps(), want)
+			}
+			e.Role = sharing.NoRole
+			if token, err := f.service.ChangeGrant(t.Context(), e, readVersion); err != nil || token != "written" {
+				t.Errorf("the revoke: %q, %v, want the apply's token", token, err)
+			}
+			if !slices.Equal(f.grants.entries, []sharing.Entry{e}) {
+				t.Errorf("recorded %+v, want the revoke alone", f.grants.entries)
+			}
+		})
+	}
+}
+
+func TestAGrantToAUserLooksForNoGroup(t *testing.T) {
+	f := newFixture(t)
+	f.known.missing = true
+	e := entryOn(child)
+	e.Holder = sharing.User("paula")
+	if _, err := f.service.ChangeGrant(t.Context(), e, readVersion); err != nil {
+		t.Error(err)
+	}
+	if slices.Contains(f.steps(), holdGroup) {
+		t.Errorf("steps %q, want none that holds a group", f.steps())
+	}
 }
 
 func TestAChangeReadsWhatCommittedWhileItWaitedForItsLocks(t *testing.T) {
@@ -157,7 +194,7 @@ func TestStateRequiresOneHoldersGrantAloneAndAnItemsLinksAlone(t *testing.T) {
 	staff := sharing.Group("staff")
 	update := access.Update{Operation: access.Touch, Relationship: access.Relationship{Resource: child, Relation: "viewer", Subject: staff}}
 	g := &grants{required: []access.Update{update}}
-	state := changes.State(&records{}, g)
+	state := changes.State(&records{}, &known{}, g)
 
 	got, err := state(t.Context(), nil, child, staff)
 	if err != nil || !slices.Equal(got, g.required) || !slices.Equal(g.asked, []access.Subject{staff}) {

@@ -230,6 +230,7 @@ func (a *applier) Apply(ctx context.Context, change accesspg.Change) (string, er
 type fixture struct {
 	*journal
 	records *records
+	known   *known
 	grants  *grants
 	sink    *sink
 	applier *applier
@@ -240,13 +241,13 @@ func newFixture(t *testing.T) *fixture {
 	pool, log := sqltest.Open(t)
 	j := &journal{t: t, db: sqlate.Wrap(pool, sqltest.Dialect{}), log: log}
 	f := &fixture{journal: j, records: &records{journal: j}, sink: &sink{journal: j}, applier: &applier{journal: j, token: "written"}}
-	f.grants = &grants{journal: j}
+	f.known, f.grants = &known{journal: j}, &grants{journal: j}
 	f.service = changes.New(f.over(f.records), changes.Options{})
 	return f
 }
 
 func (f *fixture) over(tree changes.Tree) changes.Dependencies {
-	return changes.Dependencies{DB: f.db, Tree: tree, Grants: f.grants, Recorder: newRecorder(f.sink), Applier: f.applier}
+	return changes.Dependencies{DB: f.db, Tree: tree, Groups: f.known, Grants: f.grants, Recorder: newRecorder(f.sink), Applier: f.applier}
 }
 
 func newRecorder(s event.Sink[*sqlate.Tx]) *event.Recorder[*sqlate.Tx] {
@@ -425,7 +426,7 @@ func TestStateRequiresTheLinksOfTheRecord(t *testing.T) {
 		{"a missing directory", parentID, false, nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			got, err := changes.State(&records{restricted: c.restricted}, &grants{})(t.Context(), nil, access.Resource{Type: "directory", ID: c.id}, access.Subject{})
+			got, err := changes.State(&records{restricted: c.restricted}, &known{}, &grants{})(t.Context(), nil, access.Resource{Type: "directory", ID: c.id}, access.Subject{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -437,7 +438,7 @@ func TestStateRequiresTheLinksOfTheRecord(t *testing.T) {
 }
 
 func TestStateRequiresAFilesParentAlone(t *testing.T) {
-	state := changes.State(&records{}, &grants{})
+	state := changes.State(&records{}, &known{}, &grants{})
 	got, err := state(t.Context(), nil, access.Resource{Type: "file", ID: fileID}, access.Subject{})
 	if err != nil {
 		t.Fatal(err)
@@ -457,14 +458,14 @@ func TestStateRequiresAFilesParentAlone(t *testing.T) {
 
 func TestStateFails(t *testing.T) {
 	unreachable := errors.New("the database is unreachable")
-	if _, err := changes.State(&records{err: unreachable}, &grants{})(t.Context(), nil, child, access.Subject{}); !errors.Is(err, unreachable) {
+	if _, err := changes.State(&records{err: unreachable}, &known{}, &grants{})(t.Context(), nil, child, access.Subject{}); !errors.Is(err, unreachable) {
 		t.Errorf("error %v, want %v", err, unreachable)
 	}
-	if _, err := changes.State(&records{err: unreachable}, &grants{})(t.Context(), nil, access.Resource{Type: "file", ID: fileID}, access.Subject{}); !errors.Is(err, unreachable) {
+	if _, err := changes.State(&records{err: unreachable}, &known{}, &grants{})(t.Context(), nil, access.Resource{Type: "file", ID: fileID}, access.Subject{}); !errors.Is(err, unreachable) {
 		t.Errorf("a file: error %v, want %v", err, unreachable)
 	}
-	if updates, err := changes.State(&records{}, &grants{})(t.Context(), nil, access.Resource{Type: "group", ID: childID}, access.Subject{}); err == nil {
-		t.Errorf("a group's state is %+v, want an error", updates)
+	if updates, err := changes.State(&records{}, &known{}, &grants{})(t.Context(), nil, access.Resource{Type: "user", ID: childID}, access.Subject{}); err == nil {
+		t.Errorf("a user's state is %+v, want an error", updates)
 	}
 }
 
@@ -484,11 +485,13 @@ func TestConstructorsRequireEachDependency(t *testing.T) {
 	}{
 		{"database", lacking(func(d *changes.Dependencies) { d.DB = nil }), "changes: New requires a DB"},
 		{"tree", lacking(func(d *changes.Dependencies) { d.Tree = nil }), "changes: New requires a Tree"},
+		{"groups", lacking(func(d *changes.Dependencies) { d.Groups = nil }), "changes: New requires Groups"},
 		{"grants", lacking(func(d *changes.Dependencies) { d.Grants = nil }), "changes: New requires Grants"},
 		{"recorder", lacking(func(d *changes.Dependencies) { d.Recorder = nil }), "changes: New requires a Recorder"},
 		{"applier", lacking(func(d *changes.Dependencies) { d.Applier = nil }), "changes: New requires an Applier"},
-		{"state's tree", func() { changes.State(nil, f.grants) }, "changes: State requires a Tree"},
-		{"state's grants", func() { changes.State(f.records, nil) }, "changes: State requires Grants"},
+		{"state's tree", func() { changes.State(nil, f.known, f.grants) }, "changes: State requires a Tree"},
+		{"state's groups", func() { changes.State(f.records, nil, f.grants) }, "changes: State requires Groups"},
+		{"state's grants", func() { changes.State(f.records, f.known, nil) }, "changes: State requires Grants"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			defer func() {

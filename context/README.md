@@ -36,11 +36,11 @@ what it leaves open.
 2. Lists match an independent evaluator exactly, with no copy of SpiceDB's relationships:
    [the lists at 100,000 items](../docs/lists.md).
 3. A failure in either store never leaves access wrong for good. This is proved for creating and
-   moving directories and files, for granting and revoking access to them, and for restricting and
-   unrestricting a directory, under forced interleavings and a SpiceDB outage. [Derived
-   relationships](../docs/libraries.md#derived-relationships) records the tests and the cases that
-   remain open. `proof` must still stop real processes and both stores under load, and measure how
-   long access stays wrong.
+   moving directories and files, for granting and revoking access to them, for adding and removing a
+   group's members, and for restricting and unrestricting a directory, under forced interleavings
+   and a SpiceDB outage. [Derived relationships](../docs/libraries.md#derived-relationships) records
+   the tests and the cases that remain open. `proof` must still stop real processes and both stores
+   under load, and measure how long access stays wrong.
 4. A revoke applies the next time an item is opened, and the delay in lists is measured. The first
    half is proved: the service checks every open and every change with full consistency, and
    [a test](../docs/libraries.md#freshness) sees a revoke at the next open. `proof` must still
@@ -81,11 +81,11 @@ what it leaves open.
   the service's changes and its [relay](../internal/relay/doc.go) use it
 - **service** (built): [the service](../docs/service.md), which opens, lists, creates, renames, and
   moves directories and files over HTTP, restricts and unrestricts directories, grants and revokes
-  access, lists who has access to each, and runs the relay; it changes no groups, and deletes
-  nothing
-- **sharing** (built): [who has access, and the log of grants and
-  revokes](../internal/sharing/doc.go)
-- **groups and deletes** (planned): groups with their nesting cap, grants to them, and deletes,
+  access, lists who has access to each, creates and renames groups, changes the users in them, and
+  runs the relay; it puts no group in a group, and deletes nothing
+- **sharing** (built): [who has access, who is in a group, and the log of changes to
+  both](../internal/sharing/doc.go), and [which groups exist](../internal/groups/doc.go)
+- **nested groups and deletes** (planned): groups in groups, with their nesting cap, and deletes,
   through the service
 - **proof** (planned): the independent evaluator, the 1M-item run, failures, delay, and operating
   cost

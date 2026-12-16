@@ -20,6 +20,7 @@ import (
 	"github.com/standards-lab/sqlate/sqltest"
 
 	access "github.com/JaimeStill/spike-spicedb/go-access"
+	"github.com/JaimeStill/spike-spicedb/internal/groups"
 	"github.com/JaimeStill/spike-spicedb/internal/identity"
 	"github.com/JaimeStill/spike-spicedb/internal/items"
 	"github.com/JaimeStill/spike-spicedb/internal/lists"
@@ -32,6 +33,7 @@ const (
 	directoryID = "01a2b3c4-0000-4000-8000-0000000000d1"
 	childID     = "01a2b3c4-0000-4000-8000-0000000000d2"
 	fileID      = "01a2b3c4-0000-4000-8000-0000000000f1"
+	groupID     = "01a2b3c4-0000-4000-8000-0000000000a1"
 
 	directoryVersion = int64(3)
 	fileVersion      = int64(5)
@@ -116,7 +118,13 @@ func newService(t *testing.T, e *engine, st *store, responses ...sqltest.Respons
 	if err != nil {
 		t.Fatal(err)
 	}
-	service, err := items.New(items.Dependencies{DB: db, Authority: authority, Lists: lister, Changes: st.changes(db), Sharing: sharer})
+	known, err := groups.New(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, err := items.New(items.Dependencies{
+		DB: db, Authority: authority, Lists: lister, Changes: st.changes(db), Groups: known, Sharing: sharer,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

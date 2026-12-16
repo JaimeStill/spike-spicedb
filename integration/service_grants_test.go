@@ -252,8 +252,17 @@ func TestTheServiceRefusesToChangeAGrant(t *testing.T) {
 			}
 		})
 	}
-	t.Run("a grant to a group", func(t *testing.T) {
-		_ = s.grantRole(t, s.owner, s.paths["/projects"], sharing.Group(newID()), "viewer").Problem(t, http.StatusBadRequest)
+	t.Run("a grant to a group that doesn't exist", func(t *testing.T) {
+		missingGroup := sharing.Group(newID())
+		for _, path := range []string{"/projects", "/projects/roadmap.md", "/"} {
+			if p := s.grantRole(t, s.owner, s.paths[path], missingGroup, "viewer").Problem(t, missing); p.Detail != noGroupDetail {
+				t.Errorf("refused on %s as %q, want %q", path, p.Detail, noGroupDetail)
+			}
+			expectRoles(t, s.resource(path), missingGroup)
+			if log := s.logOf(t, s.resource(path)); len(log) != 0 {
+				t.Errorf("the refusal on %s left the entries %v", path, log)
+			}
+		}
 	})
 	if events := s.recorded(t).events; events != before {
 		t.Errorf("the refusals left %d events", events-before)
@@ -290,6 +299,8 @@ func TestNoDecisionAndNoListReadsTheAccessLog(t *testing.T) {
 	s := serveTree(t)
 	holder := userSubject(newID())
 	s.grantRole(t, s.owner, s.paths["/projects"], holder, "viewer").Expect(t, http.StatusNoContent)
+	staff := s.createGroup(t, "staff")
+	s.add(t, s.owner, staff, holder).Expect(t, http.StatusNoContent)
 	processtest.WaitFor(t, "the relay to apply the grant again", func() bool { return s.unpublishedEvents(t) == 0 })
 	if _, err := s.pool.ExecContext(t.Context(), "ALTER TABLE spike_access_log RENAME TO spike_access_log_away"); err != nil {
 		t.Fatal(err)
@@ -299,11 +310,13 @@ func TestNoDecisionAndNoListReadsTheAccessLog(t *testing.T) {
 		s.as(t, s.stranger, s.paths[path]).Expect(t, http.StatusNotFound)
 		s.as(t, s.owner, s.paths[path]+"/access").Expect(t, http.StatusOK)
 	}
-	for _, list := range []string{s.paths["/projects"] + "/entries", "/api/shared", "/api/search"} {
+	for _, list := range []string{s.paths["/projects"] + "/entries", "/api/shared", "/api/search", "/api/groups"} {
 		s.as(t, holder.ID, list).Expect(t, http.StatusOK)
 	}
+	s.as(t, s.owner, groupPath(staff)+"/members").Expect(t, http.StatusOK)
 	s.change(t, s.owner, "/projects", "restrict").Expect(t, http.StatusNoContent)
 	_ = s.grantRole(t, s.owner, s.paths["/projects"], holder, "editor").Problem(t, http.StatusInternalServerError)
+	_ = s.remove(t, s.owner, staff, holder).Problem(t, http.StatusInternalServerError)
 }
 
 func TestTheServiceRefusesAGrantOnAnItemThatChangedSinceItsCheck(t *testing.T) {

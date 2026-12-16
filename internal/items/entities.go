@@ -10,6 +10,7 @@ import (
 	"github.com/standards-lab/blobfs"
 
 	access "github.com/JaimeStill/spike-spicedb/go-access"
+	"github.com/JaimeStill/spike-spicedb/internal/groups"
 	"github.com/JaimeStill/spike-spicedb/internal/sharing"
 )
 
@@ -96,7 +97,7 @@ type Move struct {
 	ParentID string `json:"parent_id"`
 }
 
-// Holder names a user or a group that a grant is made to.
+// Holder names a user or a group: one that a grant is made to, or a member.
 type Holder struct {
 	// Kind is user or group.
 	Kind string `json:"kind"`
@@ -107,11 +108,15 @@ type Holder struct {
 // Validate refuses a kind that is neither user nor group, and an id that isn't
 // a sharing.ValidHolderID. A refusal is an [InvalidError].
 func (h Holder) Validate() error {
+	return h.validate("holder")
+}
+
+func (h Holder) validate(field string) error {
 	if h.Kind != userKind && h.Kind != groupKind {
-		return &InvalidError{Field: "holder.kind", Reason: "must be user or group"}
+		return &InvalidError{Field: field + ".kind", Reason: "must be user or group"}
 	}
 	if !sharing.ValidHolderID(h.ID) {
-		return &InvalidError{Field: "holder.id", Reason: "must be 1 to 1,024 ASCII letters, digits, and the characters / _ | - = +"}
+		return &InvalidError{Field: field + ".id", Reason: "must be 1 to 1,024 ASCII letters, digits, and the characters / _ | - = +"}
 	}
 	return nil
 }
@@ -131,15 +136,15 @@ type Grant struct {
 	Role sharing.Role `json:"role"`
 }
 
-// Validate refuses a holder as [Holder.Validate] does, a holder that is a
-// group, because no record shows which groups exist, and a role that isn't one.
-// A refusal is an [InvalidError].
+// Validate refuses a holder as [Holder.Validate] does, a group whose id isn't a
+// UUID as the service writes one, in lower case, and a role that isn't one. A
+// refusal is an [InvalidError].
 func (g Grant) Validate() error {
 	if err := g.Holder.Validate(); err != nil {
 		return err
 	}
-	if g.Holder.Kind == groupKind {
-		return &InvalidError{Field: "holder.kind", Reason: "must be user: the service has no record of groups to find this one in"}
+	if id, err := uuid.Parse(g.Holder.ID); g.Holder.Kind == groupKind && (err != nil || id.String() != g.Holder.ID) {
+		return &InvalidError{Field: "holder.id", Reason: "must be a group's id, a UUID in lower case"}
 	}
 	if !g.Role.Valid() {
 		return &InvalidError{Field: "role", Reason: "must be viewer, editor, or owner"}
@@ -156,6 +161,41 @@ type Revoke struct {
 // Validate refuses a holder as [Holder.Validate] does.
 func (r Revoke) Validate() error {
 	return r.Holder.Validate()
+}
+
+// NameGroup is what creating a group takes, and what renaming one does.
+type NameGroup struct {
+	// Name is one that no other group has.
+	Name string `json:"name"`
+}
+
+// Validate refuses a name as groups.ValidateName does. A refusal is an
+// [InvalidError].
+func (n NameGroup) Validate() error {
+	err := groups.ValidateName(n.Name)
+	if refused, ok := errors.AsType[*groups.NameError](err); ok {
+		return &InvalidError{Field: "name", Reason: refused.Reason}
+	}
+	return err
+}
+
+// ChangeMember is what adding a member to a group takes, and what removing one
+// does.
+type ChangeMember struct {
+	Member Holder `json:"member"`
+}
+
+// Validate refuses a member as [Holder.Validate] refuses a holder, and a member
+// that is a group, because the service changes the membership of users alone. A
+// refusal is an [InvalidError].
+func (c ChangeMember) Validate() error {
+	if err := c.Member.validate("member"); err != nil {
+		return err
+	}
+	if c.Member.Kind != userKind {
+		return &InvalidError{Field: "member.kind", Reason: "must be user: the service doesn't change which groups are in a group"}
+	}
+	return nil
 }
 
 func (m Move) destination() (access.Resource, error) {

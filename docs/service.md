@@ -20,8 +20,13 @@ how a request names its caller.
 | `POST /api/directories/{id}/move`, `POST /api/files/{id}/move` | 204: the item is in the new directory |
 | `POST /api/directories/{id}/restrict` | 204: the directory now uses its own grants alone |
 | `POST /api/directories/{id}/unrestrict` | 204: the directory inherits access again |
-| `POST /api/directories/{id}/grant`, `POST /api/files/{id}/grant` | 204: the user has the role on the item ([Granting and revoking](#granting-and-revoking)) |
+| `POST /api/directories/{id}/grant`, `POST /api/files/{id}/grant` | 204: the user or the group has the role on the item ([Granting and revoking](#granting-and-revoking)) |
 | `POST /api/directories/{id}/revoke`, `POST /api/files/{id}/revoke` | 204: the user or the group has no grant on the item |
+| `GET /api/groups` | one page of every group's id and name ([Groups](#groups)) |
+| `GET /api/groups/{id}/members` | one page of the group's direct members ([A group's members](#a-groups-members)) |
+| `POST /api/groups` | 201: the id and the name of the group created |
+| `POST /api/groups/{id}/rename` | 204: the group has the new name |
+| `POST /api/groups/{id}/add`, `POST /api/groups/{id}/remove` | 204: the user is, or isn't, a direct member of the group |
 | `GET /healthz`, `GET /readyz` | whether the process is up, and whether it is ready; neither needs a caller |
 
 The root directory's id is `00000000-0000-0000-0000-000000000000`. Opening, creating, renaming, or
@@ -105,11 +110,14 @@ above a restricted directory, who can't open it, can grant itself access and the
   touch what the holder has through a directory above or through a group.
 - Making either change again succeeds, is recorded, and is applied again. So does revoking a holder
   that has nothing there.
-- A revoke takes a `kind` of `user` or `group`. A grant takes a `user` alone, and one to a group is
-  400, because the service has no record of groups to show that one exists.
-- A holder's `id` is 1 to 1,024 of the letters `a` to `z` in either case, digits, and `/`, `_`, `|`,
+- `kind` is `user` or `group`. A grant to a group gives its role to every member, through nested
+  groups too.
+- A grant to a group names it by its id, as [the list of groups](#groups) gives it. One to a group
+  the service has no record of is 404, and records nothing. A revoke doesn't look for the group, so
+  it can take back an imported group's grant.
+- A user's `id` is 1 to 1,024 of the letters `a` to `z` in either case, digits, and `/`, `_`, `|`,
   `-`, `=`, and `+`, which is what SpiceDB takes. `*`, SpiceDB's name for every user, is refused.
-  The service has no list of users either, so it doesn't check that a user exists.
+  The service has no list of users, so it doesn't check that a user exists.
 - The root keeps at least one user who is its owner in a grant of their own. Revoking the last one,
   or giving it a lower role, is 409. An owner through a group doesn't count, nor does one whose
   grant is recorded and not yet applied. An owner whose removal is recorded counts as removed.
@@ -118,6 +126,50 @@ above a restricted directory, who can't open it, can grant itself access and the
   decision and no list reads the log.
 - A grant the service never changed, such as an imported one, has no entry. It stays as it is until
   the service changes that holder's grant on that item.
+
+### Groups
+
+Creating, renaming, and changing the members of a group each check `administer_groups` on the root,
+which an owner of the root has, in a grant of their own or through a group. Anyone else gets 403,
+whether or not the group exists. Each takes a JSON object with no other members than these:
+
+| Change | Body |
+|---|---|
+| create, rename | `{"name": "engineering"}` |
+| add, remove | `{"member": {"kind": "user", "id": "nora"}}` |
+
+- PostgreSQL records which groups exist and their names. SpiceDB holds who is in each, and
+  PostgreSQL keeps no copy of that.
+- A name is 1 to 255 characters, with no control character and no white space at either end. No two
+  groups have the same name, because the name is how people tell them apart. Names that differ only
+  in case are different. A taken name is 409, which reveals nothing, because every caller may list
+  the names.
+- A new group has no members and no grants, and its creator isn't put in it. A rename changes no
+  one's access, so it takes no version, and the last one wins.
+- A member gets what the group is granted, and a removed one loses it at the next check. What the
+  user is granted directly, or through another group, stays.
+- An added or removed member is a `user`, whose `id` follows [the rules of a
+  holder's](#granting-and-revoking). A `group` is 400.
+- Adding or removing the same member again succeeds, is recorded, and is applied again.
+- Each add and removal makes one entry in the access log: the group, the member, whether it was
+  added or removed, the caller, and the time. Creating or renaming a group makes none.
+- A membership the service never changed, such as an imported one, has no entry. It stays as it is
+  until the service changes it.
+- A group that the service has no record of is 404, and nothing is recorded. That includes one whose
+  members were written straight to SpiceDB.
+
+After [the scenario](../README.md#run-the-scenario), `staff` reads `/projects`, and `olivia` owns
+the root. List the groups, add `sam` to `staff` by its id, and search as `sam` before and after:
+
+```sh
+curl -H 'X-Development-Caller: olivia' http://127.0.0.1:8086/api/groups
+curl -H 'X-Development-Caller: olivia' -H 'Content-Type: application/json' \
+  -d '{"member": {"kind": "user", "id": "sam"}}' \
+  http://127.0.0.1:8086/api/groups/<id of staff>/add
+curl -H 'X-Development-Caller: sam' http://127.0.0.1:8086/api/search
+```
+
+A search can take a few seconds to show the change; opening an item shows it at once.
 
 ### When a change doesn't finish
 
@@ -129,22 +181,24 @@ open](libraries.md#the-version-guard) is in the libraries as designed.
 
 A change commits to PostgreSQL first, then is applied to SpiceDB. A change that fails before the
 commit, or after it, is usually a 503, whose `type` says whether the change was recorded. A rename
-has nothing to apply, so its 503 always means that nothing was recorded. When the commit itself
-fails, the answer is a 500 that says the change may be recorded, because the service can't tell.
-Making that change again is safe. If a create was recorded, the second is refused because its name
-is taken. If a rename or a move was recorded, the second, with the same `If-Match`, is refused
-because the version has changed.
+and a group's creation have nothing to apply, so their 503 always means that nothing was recorded.
+When the commit itself fails, the answer is a 500 that says the change may be recorded, because the
+service can't tell. Making that change again is safe. If a create was recorded, the second is
+refused because its name is taken. If a rename or a move was recorded, the second, with the same
+`If-Match`, is refused because the version has changed.
 
 ### Recorded, not yet applied
 
 When PostgreSQL has the change and SpiceDB may not, the 503's `type` is
 `https://github.com/JaimeStill/spike-spicedb/blob/main/docs/service.md#recorded-not-yet-applied`,
-and its `id` is the changed or created item's. The relay applies the change once it is 5 seconds old
-and SpiceDB answers. Until then access may be as it was: after a restrict, readers above can still
-open the directory; after a create, no one can open the new item; and after a move, the item is
-still open to the readers of the directory it left, and not to those of its new one. After a grant
-or a revoke, the holder still has the role it had before, or none. Don't repeat a create or a move:
-the name is taken, or the item has a new version. Any other change can be repeated.
+and its `id` is the changed or created item's, or the group's whose member changed. The relay
+applies the change once it is 5 seconds old and SpiceDB answers. Until then access may be as it was:
+after a restrict, readers above can still open the directory; after a create, no one can open the
+new item; and after a move, the item is still open to the readers of the directory it left, and not
+to those of its new one. After a grant or a revoke, the holder still has the role it had before, or
+none. After an add, the member doesn't have what the group is granted yet, and after a removal, it
+still does. Don't repeat a create or a move: the name is taken, or the item has a new version. Any
+other change can be repeated.
 
 ### Nothing recorded
 
@@ -154,8 +208,9 @@ made again.
 ## Lists
 
 A list takes `size`, from 1 to 1,000 and 50 by default, and `cursor`, the `next` of the page before.
-Each page but one of [who has access](#who-has-access) gives the exact `total` of the whole list. An
-entry with `name_only` true is a restricted directory that the caller manages but can't open.
+Each page gives the exact `total` of the whole list, but for [who has access](#who-has-access) and
+[a group's members](#a-groups-members). An entry with `name_only` true is a restricted directory
+that the caller manages but can't open.
 
 What a list of items holds can lag a change to a grant by a few seconds. Opening an item never does,
 and neither does the check on a directory before its page ([Freshness](libraries.md#freshness)).
@@ -208,17 +263,48 @@ change between two pages:
   Directories the list hasn't reached are read as they are by then. A list begun again shows the
   change.
 
+### All groups
+
+`GET /api/groups` lists every group's `id` and `name`, ordered by name, byte by byte, so capitals
+come before small letters. Any caller may list them. The names are public to callers; who is in a
+group isn't. It comes from PostgreSQL alone, so it shows a create or a rename at once.
+
+### A group's members
+
+`GET /api/groups/{id}/members` lists a group's direct members, for a caller who has
+`administer_groups` on the root.
+
+```json
+{
+  "items": [
+    {"kind": "group", "id": "01a275db-9d2e-70a4-ac85-90dc5cc3327a"},
+    {"kind": "user", "id": "nora"}
+  ],
+  "page": 1,
+  "size": 50,
+  "more": false
+}
+```
+
+- It shows what SpiceDB holds, an imported member included. A group in it is one member, and its own
+  members aren't listed.
+- It shows an applied add or removal at once. One that is [recorded and not yet
+  applied](#recorded-not-yet-applied) doesn't show.
+- There is no `total`, as for [who has access](#who-has-access).
+- Every page checks `administer_groups` again. Later pages show the members as they were for the
+  first, so none is skipped or repeated, and a list begun again shows what changed since.
+
 ## Errors
 
 Errors are [problem documents](https://www.rfc-editor.org/rfc/rfc9457):
 
 | Status | When |
 |---|---|
-| 400 | the id, the body, a name, a type, a holder, a role, `If-Match`, the size, the cursor, or another parameter is malformed; a grant is to a group; the root is renamed, moved, restricted, or unrestricted; or an item is moved to the directory it is in |
+| 400 | the id, the body, a name, a type, a holder, a member, a role, `If-Match`, the size, the cursor, or another parameter is malformed; a group is added to a group, or removed from one; the root is renamed, moved, restricted, or unrestricted; or an item is moved to the directory it is in |
 | 401 | the header is missing, repeated, or malformed |
-| 403 | the operation is refused to a caller who may open or manage the item ([What a refusal reveals](#what-a-refusal-reveals)) |
-| 404 | the item, or the directory it would move into, is missing, pending, or being deleted, or the caller may neither open nor manage it |
-| 409 | the caller holds more than 10,000 grants, so a list would be partial; an item changed while a grant or a revoke on it was being checked; a directory changed while a change to it, or a create in it or a move into it, was being checked; the root's last owner who is a user would be revoked or given a lower role; the name is taken; a directory would move into itself or beneath itself; a directory would be below the level limit; or the directories above an item changed between two pages of who has access to it |
+| 403 | the operation is refused to a caller who may open or manage the item ([What a refusal reveals](#what-a-refusal-reveals)), or the caller may not administer [groups](#groups) |
+| 404 | the item, or the directory it would move into, is missing, pending, or being deleted, or the caller may neither open nor manage it; or the group is missing |
+| 409 | the caller holds more than 10,000 grants, so a list would be partial; an item changed while a grant or a revoke on it was being checked; a directory changed while a change to it, or a create in it or a move into it, was being checked; the root's last owner who is a user would be revoked or given a lower role; the name is taken, by an item or by another group; a directory would move into itself or beneath itself; a directory would be below the level limit; or the directories above an item changed between two pages of who has access to it |
 | 412 | the item to rename or move isn't at the version in `If-Match` |
 | 413 | the body is over 16 KiB |
 | 428 | a rename or a move has no `If-Match` |
@@ -235,6 +321,9 @@ the directory it creates in. A move is one on the item and one on its new direct
 
 A taken name is the exception. `blobfs` keeps names unique in a directory, so a create, a rename, or
 a move to a name that a hidden item holds is a 409, which reveals that the name is in use.
+
+Groups hide only their members. Every caller may list their ids and names, so a grant to a missing
+group says that the group is what is missing.
 
 ## Limits and shutdown
 

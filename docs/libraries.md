@@ -112,9 +112,10 @@ tier offers one paged read of the relationships written on one resource,
 `parent` and `access_parent` derive from the tree, so both are written to SpiceDB from PostgreSQL's
 record: first by the request that changes the tree, then again by a relay. [Package
 changes](../internal/changes/doc.go) creates and moves a directory or a file this way, and restricts
-and unrestricts a directory. It grants and revokes this way too, from [the access
-log](#grants-and-the-access-log) in place of the tree, and [package relay](../internal/relay/doc.go)
-wires the relay, which runs in [the service](../internal/service/doc.go).
+and unrestricts a directory. It grants and revokes, and changes a group's members, this way too,
+from [the access log](#grants-and-the-access-log) in place of the tree, and [package
+relay](../internal/relay/doc.go) wires the relay, which runs in [the
+service](../internal/service/doc.go).
 
 - The transaction that changes the tree also inserts one event into go-messaging's outbox. Right
   after the commit, the request that made the change applies it to SpiceDB through
@@ -122,9 +123,11 @@ wires the relay, which runs in [the service](../internal/service/doc.go).
 - The event names the item and the relationships the change ended, and never what SpiceDB should
   hold. A restrict ends the directory's `access_parent`; an unrestrict and a create end nothing. A
   move ends the item's `parent` and, for a directory, its `access_parent`, restricted or not. A
-  grant and a revoke end nothing, and their event names the holder too. A restrict and an unrestrict
-  are recorded and applied even when the directory is already as asked.
-- A rename changes no relationship, so it commits to PostgreSQL alone, with no event. **Observed:**
+  grant and a revoke end nothing, and their event names the holder too. An add or a removal of a
+  group's member names the group as its item and the member as its holder. A restrict and an
+  unrestrict are recorded and applied even when the directory is already as asked.
+- A rename changes no relationship, so it commits to PostgreSQL alone, with no event. Neither does
+  creating a group (`TestAnyCallerListsEveryGroupByName`). **Observed:**
   renaming a directory and a file leaves no outbox row and makes no SpiceDB write, where a move
   makes both (`TestARenameWritesNothingToSpiceDBAndNoEvent`).
 - An apply locks the item, reads its record, and makes at most one SpiceDB write from what it read
@@ -170,6 +173,7 @@ wires the relay, which runs in [the service](../internal/service/doc.go).
 | The same over SpiceDB, through package changes: a create's or an earlier move's event applied again after later moves, for a directory and a file | `TestAnEarlierEventReplayedAfterAMoveLeavesTheLatestDirectoryAlone` | a write of the recorded change links the item to two directories |
 | A grant that stalls before its commit, after it, or in its SpiceDB write, while a revoke commits | `TestAStalledGrantNeverOutlivesALaterRevoke` | requests that apply their recorded changes leave the grant in place |
 | A timed-out grant that lands after its revoke | `TestTheRelayTakesBackAGrantThatLandsAfterItsRevoke` | with no relay pass, the grant stays |
+| A timed-out add to a group that lands after the member's removal | `TestTheRelayTakesBackAnAddThatLandsAfterItsRemoval` | with no relay pass, the member stays |
 | SpiceDB unreachable for the request | `TestTheRelayAppliesAChangeRecordedWhileSpiceDBWasUnreachable` | with no relay, SpiceDB keeps the old link |
 | A timed-out write that lands after a newer one | `TestTheRelayCorrectsATimedOutWriteThatLandsAfterANewerOne` | a relay that doesn't wait runs too early, and the directory stays open |
 
@@ -178,8 +182,9 @@ wires the relay, which runs in [the service](../internal/service/doc.go).
   (`TestTheServicesRelayAppliesAChangeSpiceDBMissed`). It does the same for a create of either kind,
   and then applies the change recorded behind it
   (`TestTheServicesRelayAppliesACreateSpiceDBMissed`), and for a move of either kind
-  (`TestTheServicesRelayAppliesAMoveSpiceDBMissed`), and for a grant and a revoke
-  (`TestTheServicesRelayAppliesAGrantAndARevokeSpiceDBMissed`).
+  (`TestTheServicesRelayAppliesAMoveSpiceDBMissed`), for a grant and a revoke
+  (`TestTheServicesRelayAppliesAGrantAndARevokeSpiceDBMissed`), and for an add and a removal of a
+  group's member (`TestTheServicesRelayAppliesAMembershipSpiceDBMissed`).
 - **The relay waits before it applies an event.** A SpiceDB write that timed out can still land,
   after a newer one. So `Handle` waits until its event is 5 seconds old, and an apply's state read
   and write share 2 seconds. The 3 seconds between are the relay's margin: a timed-out write that
@@ -197,7 +202,8 @@ wires the relay, which runs in [the service](../internal/service/doc.go).
   (`TestChange_KeepsItsJSONForm`). An event recorded before `Change` had a `Subject` decodes as one
   with none. The reverse isn't safe: a program from before it ignores the member, so it applies the
   item's links and drops the grant's event without applying it. Stop every older program before a
-  newer one records a grant.
+  newer one records a grant. The same goes for a change to a group's members: an older program's
+  state function fails on a group, so its relay holds that event and every later one.
 - **What remains.** The relay doesn't close these:
   - A SpiceDB write that lands after the relay's margin. It can undo a newer change, and nothing
     corrects it until the item is applied again. The margin counts from when the event is
@@ -242,13 +248,31 @@ records its event, and the log is only ever added to.
   answer, and every apply after both commits writes it.
 - **A grant with no entry is left alone**, so an imported one stays until the service changes it.
   **Observed:** `TestAnImportedGrantStaysUntilItIsChanged`.
+- **A membership is logged and applied the same way**, with the group as the item, the member as the
+  holder, and `member` as the only role. So one log, one state function, and one kind of lock serve
+  both, and no table lists a group's current members. A member with no entry is left alone.
+  **Observed:** `TestAnImportedMemberStaysUntilItIsChanged`. The lock is the group's, so a change to
+  a group's members waits for another there, and not for a grant to the group, whose lock is the
+  item's.
+- **A group being granted to, or having a member added or removed, exists at the commit.** The
+  change takes a shared lock on the group's row, which the row's delete conflicts with. Creating one
+  makes its id, so no id is used twice. **Observed:** a delete waits for a grant and for an add to
+  commit, and without the lock it doesn't (`TestAGroupsDeleteWaitsForAChangeThatNamesItToCommit`). A
+  grant that waited for a delete is refused
+  (`TestAChangeThatNamesAGroupWaitsForItsDeleteAndIsRefused`). Nothing in the service deletes a
+  group yet.
+- **A program that writes groups to SpiceDB records their names first**, with
+  [`groups.Service.Ensure`](../internal/groups/service.go), when the service must know them. It
+  returns the id to write under. The scenario does this. The generated dataset doesn't, because only
+  the lists run over it, and they need no record of its groups.
 - **Every holder the service records can be applied.** A write that SpiceDB always refuses would
   hold up every later event, so a holder's id is checked before anything is recorded, against the
   rule SpiceDB's API has for an object id, without its wildcard. **Observed:** ids of every allowed
   character, and of 1,024, are granted and revoked (`TestEveryHolderIDTheServiceTakesIsApplied`).
-- **No decision and no list reads the log.** **Observed:** with the table gone, opens, lists, and
-  access lists answer as before (`TestNoDecisionAndNoListReadsTheAccessLog`). An apply reads it, and
-  so does the rule below, which can refuse a change and never allows anyone anything.
+- **No decision and no list reads the log.** **Observed:** with the table gone, opens, lists, access
+  lists, and lists of groups and members answer as before
+  (`TestNoDecisionAndNoListReadsTheAccessLog`). An apply reads it, and so does the rule below, which
+  can refuse a change and never allows anyone anything.
 - **The root keeps an owner who is a user.** The owners are in SpiceDB, imported ones included, and
   a removal can be in the log alone. So a change to the root's grants takes a lock that lasts until
   its commit. One that would take a user's `owner` role then reads the root's owners, fully

@@ -16,6 +16,7 @@ import (
 
 	access "github.com/JaimeStill/spike-spicedb/go-access"
 	"github.com/JaimeStill/spike-spicedb/internal/changes"
+	"github.com/JaimeStill/spike-spicedb/internal/groups"
 	"github.com/JaimeStill/spike-spicedb/internal/identity"
 	"github.com/JaimeStill/spike-spicedb/internal/lists"
 	"github.com/JaimeStill/spike-spicedb/internal/sharing"
@@ -23,8 +24,9 @@ import (
 )
 
 // NotAppliedType is the type of the 503 problem that answers a change that is
-// recorded and not yet applied. Its id member is the changed item's id. A 503
-// of any other type means that nothing was recorded.
+// recorded and not yet applied. Its id member is the changed item's id, or the
+// id of the group whose member changed. A 503 of any other type means that
+// nothing was recorded.
 const NotAppliedType = "https://github.com/JaimeStill/spike-spicedb/blob/main/docs/service.md#recorded-not-yet-applied"
 
 const (
@@ -57,13 +59,21 @@ type handler struct {
 //   - POST /directories/{id}/restrict restricts a directory, and POST
 //     /directories/{id}/unrestrict lets it inherit again. Each takes no body
 //     and answers 204.
-//   - POST /directories/{id}/grant and POST /files/{id}/grant give a user one
-//     role on the item, and POST /directories/{id}/revoke and POST
-//     /files/{id}/revoke take back a user's or a group's. Each takes a JSON
-//     object, a [Grant] or a [Revoke], and answers 204.
+//   - POST /directories/{id}/grant and POST /files/{id}/grant give a user or a
+//     group one role on the item, and POST /directories/{id}/revoke and POST
+//     /files/{id}/revoke take it back. Each takes a JSON object, a [Grant] or a
+//     [Revoke], and answers 204.
 //   - GET /shared is one page of what is shared with the caller.
 //   - GET /search?q= is one page of what the caller's search finds; with no
 //     q it finds every item the caller may see.
+//   - GET /groups is one page of every group's id and name, for any caller.
+//   - POST /groups creates a group and answers 201 with its record, and POST
+//     /groups/{id}/rename renames one and answers 204. Each takes a JSON
+//     object, a [NameGroup].
+//   - GET /groups/{id}/members is one page of a group's direct members.
+//   - POST /groups/{id}/add puts a user in a group, and POST
+//     /groups/{id}/remove takes one out. Each takes a JSON object, a
+//     [ChangeMember], and answers 204.
 //
 // Each list takes a size and the cursor its last page returned, and refuses
 // any other parameter. logger receives the cause of every 5xx. Routes panics
@@ -80,6 +90,7 @@ func Routes(service *Service, logger *slog.Logger) []*web.Group {
 		return g
 	}
 	directories, files, shared, search := group("/directories"), group("/files"), group("/shared"), group("/search")
+	known := group("/groups")
 	directories.HandleErr("GET", "/{id}", h.openDirectory)
 	directories.HandleErr("GET", "/{id}/entries", h.directoryPage)
 	directories.HandleErr("GET", "/{id}/access", h.accessList(directoryType))
@@ -99,7 +110,13 @@ func Routes(service *Service, logger *slog.Logger) []*web.Group {
 	files.HandleErr("POST", "/{id}/move", atVersion(fileType, service.Move))
 	shared.HandleErr("GET", "", h.sharedWithMe)
 	search.HandleErr("GET", "", h.search)
-	return []*web.Group{directories, files, shared, search}
+	known.HandleErr("GET", "", h.groups)
+	known.HandleErr("POST", "", h.createGroup)
+	known.HandleErr("POST", "/{id}/rename", onGroup(service.RenameGroup))
+	known.HandleErr("GET", "/{id}/members", h.members)
+	known.HandleErr("POST", "/{id}/add", onGroup(service.AddMember))
+	known.HandleErr("POST", "/{id}/remove", onGroup(service.RemoveMember))
+	return []*web.Group{directories, files, shared, search, known}
 }
 
 func (h *handler) openDirectory(w http.ResponseWriter, r *http.Request) error {
@@ -247,6 +264,24 @@ func onItem[T any](itemType string, run func(ctx context.Context, caller string,
 	}
 }
 
+func onGroup[T any](run func(ctx context.Context, caller, id string, command T) error) func(http.ResponseWriter, *http.Request) error {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		id, err := web.PathUUID(r, "id")
+		if err != nil {
+			return err
+		}
+		command, err := web.DecodeJSON[T](w, r, maxCommandBytes)
+		if err != nil {
+			return err
+		}
+		if err := run(r.Context(), identity.Caller(r.Context()), id, command); err != nil {
+			return err
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return nil
+	}
+}
+
 func atVersion[T any](itemType string, run func(ctx context.Context, caller string, item access.Resource, version int64, command T) (int64, error)) func(http.ResponseWriter, *http.Request) error {
 	return func(w http.ResponseWriter, r *http.Request) error {
 		id, err := web.PathUUID(r, "id")
@@ -300,6 +335,59 @@ func (h *handler) search(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	return writeListing(w, q, listing)
+}
+
+func (h *handler) groups(w http.ResponseWriter, r *http.Request) error {
+	q, err := parsePage(r)
+	if err != nil {
+		return err
+	}
+	if err := refuseFilters(q.Filters); err != nil {
+		return err
+	}
+	listing, err := h.service.Groups(r.Context(), groups.Page{Size: q.Size, After: groups.Cursor(q.Cursor)})
+	if err != nil {
+		return err
+	}
+	next := string(listing.Next)
+	return web.WriteJSON(w, http.StatusOK, web.NewPage(listing.Groups, q, web.Paging{Total: &listing.Total, More: next != "", Next: next}))
+}
+
+func (h *handler) createGroup(w http.ResponseWriter, r *http.Request) error {
+	command, err := web.DecodeJSON[NameGroup](w, r, maxCommandBytes)
+	if err != nil {
+		return err
+	}
+	created, err := h.service.CreateGroup(r.Context(), identity.Caller(r.Context()), command)
+	if err != nil {
+		return err
+	}
+	return web.WriteJSON(w, http.StatusCreated, created)
+}
+
+func (h *handler) members(w http.ResponseWriter, r *http.Request) error {
+	id, err := web.PathUUID(r, "id")
+	if err != nil {
+		return err
+	}
+	q, err := parsePage(r)
+	if err != nil {
+		return err
+	}
+	if err := refuseFilters(q.Filters); err != nil {
+		return err
+	}
+	page := sharing.MemberPage{Size: q.Size, After: sharing.MemberCursor(q.Cursor)}
+	list, err := h.service.Members(r.Context(), identity.Caller(r.Context()), id, page)
+	if err != nil {
+		return err
+	}
+	members := make([]reference, len(list.Members))
+	for i, m := range list.Members {
+		members[i] = reference{Kind: m.Type, ID: m.ID}
+	}
+	next := string(list.Next)
+	return web.WriteJSON(w, http.StatusOK, web.NewPage(members, q, web.Paging{More: next != "", Next: next}))
 }
 
 func parsePage(r *http.Request) (web.Query, error) {
@@ -422,20 +510,24 @@ func problem(err error) (web.Problem, bool) {
 		return web.Problem{Status: http.StatusConflict, Detail: "a directory would be below the level limit"}, true
 	case errors.Is(err, blobfs.ErrNameTaken), errors.Is(err, blobfs.ErrDeleting):
 		return web.Problem{Status: http.StatusConflict, Detail: "the name is taken in that directory"}, true
+	case errors.Is(err, groups.ErrNameTaken):
+		return web.Problem{Status: http.StatusConflict, Detail: "another group has the name"}, true
+	case errors.Is(err, groups.ErrNotFound):
+		return web.Problem{Status: http.StatusNotFound, Detail: "no group has that id"}, true
 	case errors.Is(err, ErrNotFound), errors.Is(err, blobfs.ErrNotFound), errors.Is(err, sharing.ErrNotFound):
 		return web.Problem{Status: http.StatusNotFound}, true
 	case errors.Is(err, ErrForbidden):
 		return web.Problem{Status: http.StatusForbidden}, true
 	case errors.Is(err, sharing.ErrTreeChanged):
 		return web.Problem{Status: http.StatusConflict, Detail: "a directory above the item changed since the page before; list from the start again"}, true
-	case errors.Is(err, lists.ErrCursor), errors.Is(err, sharing.ErrCursor):
+	case errors.Is(err, lists.ErrCursor), errors.Is(err, sharing.ErrCursor), errors.Is(err, groups.ErrCursor):
 		return web.Problem{Status: http.StatusBadRequest, Detail: "the cursor doesn't continue this list"}, true
 	case errors.Is(err, lists.ErrTooManyGrants):
 		return web.Problem{Status: http.StatusConflict, Detail: "the caller holds more grants than a list takes"}, true
 	case errors.Is(err, ErrUnanswered), errors.Is(err, lists.ErrUnanswered):
 		return web.Problem{Status: http.StatusServiceUnavailable, Detail: "the caller's access could not be checked"}, true
 	case errors.Is(err, sharing.ErrUnanswered):
-		return web.Problem{Status: http.StatusServiceUnavailable, Detail: "the item's grants could not be read"}, true
+		return web.Problem{Status: http.StatusServiceUnavailable, Detail: "the grants or the members could not be read"}, true
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, sqlate.ErrConnectionFailed):
 		return web.Problem{Status: http.StatusServiceUnavailable}, true
 	}

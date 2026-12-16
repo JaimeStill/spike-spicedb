@@ -27,7 +27,8 @@ These pages in the architecture repository apply:
   missed delete still gives too much.
 - The schema names relations with nouns, and an arrow points at a permission.
 - Nothing copies SpiceDB's relationships into the service's database. The one exception is the
-  access log, an append-only record of grant changes that no access decision and no list reads.
+  access log, an append-only record of the changes to grants and group memberships that no access
+  decision and no list reads.
 
 ## Dependencies and references
 

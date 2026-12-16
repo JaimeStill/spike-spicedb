@@ -10,6 +10,7 @@ import (
 
 	access "github.com/JaimeStill/spike-spicedb/go-access"
 	"github.com/JaimeStill/spike-spicedb/internal/changes"
+	"github.com/JaimeStill/spike-spicedb/internal/groups"
 	"github.com/JaimeStill/spike-spicedb/internal/lists"
 	"github.com/JaimeStill/spike-spicedb/internal/sharing"
 )
@@ -30,10 +31,12 @@ const (
 	sharePermission      = "share"
 	restrictPermission   = "restrict"
 	unrestrictPermission = "unrestrict"
+
+	administerGroupsPermission = "administer_groups"
 )
 
-// Service runs a caller's operations on the tree. Its methods are safe for
-// concurrent use.
+// Service runs a caller's operations on the tree and on groups. Its methods are
+// safe for concurrent use.
 type Service struct {
 	deps  Dependencies
 	store *store
@@ -53,7 +56,10 @@ type Dependencies struct {
 	// Changes makes the changes.
 	Changes *changes.Service
 
-	// Sharing reads who has access to an item.
+	// Groups reads which groups exist.
+	Groups *groups.Service
+
+	// Sharing reads who has access to an item, and who is in a group.
 	Sharing *sharing.Service
 }
 
@@ -69,6 +75,8 @@ func New(d Dependencies) (*Service, error) {
 		panic("items: New requires Lists")
 	case d.Changes == nil:
 		panic("items: New requires Changes")
+	case d.Groups == nil:
+		panic("items: New requires Groups")
 	case d.Sharing == nil:
 		panic("items: New requires Sharing")
 	}
@@ -338,18 +346,19 @@ func (s *Service) changeDirectory(ctx context.Context, caller, id, permission st
 //
 // A command that doesn't validate is an [InvalidError], before any check. An
 // item moved, renamed, or marked for deletion while the caller was being
-// checked is tree.ErrStale, and a lower role for the last user who owns the
-// root is sharing.ErrLastOwner. None of them records anything. A
-// [NotAppliedError] means the grant is recorded, and a changes.ErrUncertain
-// that it may be.
+// checked is tree.ErrStale, a group that doesn't exist groups.ErrNotFound, and
+// a lower role for the last user who owns the root sharing.ErrLastOwner. None
+// of them records anything. A [NotAppliedError] means the grant is recorded,
+// and a changes.ErrUncertain that it may be.
 func (s *Service) Grant(ctx context.Context, caller string, item access.Resource, g Grant) error {
 	return s.share(ctx, item, g, sharing.Entry{Holder: g.Holder.subject(), Role: g.Role, By: caller})
 }
 
 // Revoke takes back whatever role r.Holder has on item, a directory or a file,
 // for a caller who may share the item. Revoking from a holder that has none
-// succeeds. What the holder is granted above the item, or through a group,
-// stays. Its errors are [Service.Grant]'s.
+// succeeds, as does revoking from a group the service has no record of. What
+// the holder is granted above the item, or through a group, stays. Its errors
+// are [Service.Grant]'s.
 func (s *Service) Revoke(ctx context.Context, caller string, item access.Resource, r Revoke) error {
 	return s.share(ctx, item, r, sharing.Entry{Holder: r.Holder.subject(), Role: sharing.NoRole, By: caller})
 }
@@ -368,6 +377,107 @@ func (s *Service) share(ctx context.Context, item access.Resource, c command, e 
 		return fmt.Errorf("items: share %s %s: %w", item.Type, item.ID, err)
 	}
 	return nil
+}
+
+// Groups returns one page of every group's id and name, as groups.Service.List
+// builds it. Any caller may list them, so it asks the authority nothing.
+func (s *Service) Groups(ctx context.Context, page groups.Page) (groups.Listing, error) {
+	return s.deps.Groups.List(ctx, page)
+}
+
+// CreateGroup creates a group with no members, for a caller who may administer
+// groups, and returns its record. The caller isn't put in it.
+//
+// A command that doesn't validate is an [InvalidError], before any check, and a
+// name another group has groups.ErrNameTaken. Neither records anything. A
+// changes.ErrUncertain means that the group may be recorded.
+func (s *Service) CreateGroup(ctx context.Context, caller string, n NameGroup) (groups.Group, error) {
+	var created groups.Group
+	err := s.administerGroups(ctx, caller, n, func() (err error) {
+		created, err = s.deps.Changes.CreateGroup(ctx, n.Name)
+		return err
+	})
+	if err != nil {
+		return groups.Group{}, fmt.Errorf("items: create group: %w", err)
+	}
+	return created, nil
+}
+
+// RenameGroup gives the group with id the name n holds, for a caller who may
+// administer groups. A rename changes no one's access. A missing group is
+// groups.ErrNotFound, which only such a caller learns. Its other errors are
+// [Service.CreateGroup]'s.
+func (s *Service) RenameGroup(ctx context.Context, caller, id string, n NameGroup) error {
+	err := s.administerGroups(ctx, caller, n, func() error { return s.deps.Changes.RenameGroup(ctx, id, n.Name) })
+	if err != nil {
+		return fmt.Errorf("items: rename group %s: %w", id, err)
+	}
+	return nil
+}
+
+// Members returns one page of the direct members of the group with id, for a
+// caller who may administer groups, as sharing.Service.Members builds it. Every
+// page checks that again. A missing group is groups.ErrNotFound.
+func (s *Service) Members(ctx context.Context, caller, id string, page sharing.MemberPage) (sharing.MemberList, error) {
+	err := s.permitGroups(ctx, caller)
+	if err == nil {
+		_, err = s.deps.Groups.Find(ctx, s.deps.DB, id)
+	}
+	if err != nil {
+		return sharing.MemberList{}, fmt.Errorf("items: members of group %s: %w", id, err)
+	}
+	return s.deps.Sharing.Members(ctx, id, page)
+}
+
+// AddMember puts c.Member in the group with id, for a caller who may administer
+// groups. The member then has what the group is granted. Adding one already
+// there succeeds and applies it again.
+//
+// A command that doesn't validate is an [InvalidError], before any check, and a
+// missing group groups.ErrNotFound. Neither records anything. A
+// [NotAppliedError] means the change is recorded, and a changes.ErrUncertain
+// that it may be.
+func (s *Service) AddMember(ctx context.Context, caller, id string, c ChangeMember) error {
+	return s.changeMember(ctx, id, c, sharing.Entry{Role: sharing.RoleMember, By: caller})
+}
+
+// RemoveMember takes c.Member out of the group with id, for a caller who may
+// administer groups. What the member is granted itself, or through another
+// group, stays. Removing a user who isn't in the group succeeds. Its errors are
+// [Service.AddMember]'s.
+func (s *Service) RemoveMember(ctx context.Context, caller, id string, c ChangeMember) error {
+	return s.changeMember(ctx, id, c, sharing.Entry{Role: sharing.NoRole, By: caller})
+}
+
+func (s *Service) changeMember(ctx context.Context, id string, c ChangeMember, e sharing.Entry) error {
+	e.On, e.Holder = sharing.GroupResource(id), c.Member.subject()
+	err := s.administerGroups(ctx, e.By, c, func() error {
+		_, err := s.deps.Changes.ChangeMember(ctx, e)
+		return outcome(id, err)
+	})
+	if err != nil {
+		return fmt.Errorf("items: change a member of group %s: %w", id, err)
+	}
+	return nil
+}
+
+func (s *Service) administerGroups(ctx context.Context, caller string, c command, run func() error) error {
+	if err := c.Validate(); err != nil {
+		return err
+	}
+	if err := s.permitGroups(ctx, caller); err != nil {
+		return err
+	}
+	return run()
+}
+
+func (s *Service) permitGroups(ctx context.Context, caller string) error {
+	root := access.Resource{Type: directoryType, ID: blobfs.RootID}
+	allowed, err := s.allowed(ctx, caller, administerGroupsPermission, root)
+	if err == nil && !allowed {
+		err = ErrForbidden
+	}
+	return err
 }
 
 func (s *Service) authorize(ctx context.Context, caller, permission string, item access.Resource) error {

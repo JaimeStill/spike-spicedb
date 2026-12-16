@@ -20,11 +20,13 @@ rules they give, the write order for each change, and the depth a check can reac
 it, and what an owner above one can do. [The service](../docs/service.md#what-a-refusal-reveals)
 says what a refused caller learns. The lists show an owner above a restricted directory that
 directory by name only, and leave it out of everyone else's pages and totals ([the
-lists](../docs/lists.md)). An owner above one can grant itself access, and every grant and revoke
-made through the service is [logged in PostgreSQL](../docs/libraries.md#grants-and-the-access-log).
+lists](../docs/lists.md)). An owner above one can grant itself access. Every grant and revoke, and
+every change to a group's members, made through the service is [logged in
+PostgreSQL](../docs/libraries.md#grants-and-the-access-log). An owner of the root administers
+[groups](../docs/service.md#groups), and any owner can grant to them.
 
-Planned beyond them, for the task `sharing`: the service creates groups, changes their members, and
-grants to them. Until then it refuses a grant to a group, because nothing shows that one exists.
+Planned beyond them, for the task `sharing`: the service puts a group in a group. Until then it
+refuses one as a member, because nothing enforces the cap on nesting.
 
 ## Lists
 
@@ -51,6 +53,7 @@ after the first:
 4. Every write returns a freshness token, and every check accepts one.
 5. Raw relationship reads stay out of the everyday interface. `go-access` offers one, through a
    front of its own ([Reading relationships](../docs/libraries.md#reading-relationships)), and only
-   the list of who has access and the rule that the root keeps an owner use it.
+   the list of who has access, the list of a group's members, and the rule that the root keeps an
+   owner use it.
 6. Bulk checks are offered beside single ones, and every lookup takes a limit.
 7. IDs are UUIDs. The schema is versioned with the service and tested in the check.

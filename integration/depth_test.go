@@ -28,6 +28,8 @@ var directoryOperations = map[string]string{
 	"unrestrict": "manage",
 	"move":       "manage",
 	"delete":     "manage",
+
+	"administer_groups": "manage",
 }
 
 var fileOperations = map[string]string{

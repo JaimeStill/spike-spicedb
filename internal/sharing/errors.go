@@ -14,8 +14,9 @@ var (
 	// user, in a grant of its own.
 	ErrLastOwner = errors.New("sharing: the root would have no user as its owner")
 
-	// ErrCursor refuses a cursor that this item's access list did not issue, or
-	// that the access engine no longer continues.
+	// ErrCursor refuses a cursor that this item's access list, or this group's
+	// list of members, did not issue, or that the access engine no longer
+	// continues.
 	ErrCursor = errors.New("sharing: the cursor does not continue this list")
 
 	// ErrTreeChanged refuses a cursor once the item, or a directory above it,

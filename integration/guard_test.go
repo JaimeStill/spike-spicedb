@@ -179,7 +179,8 @@ func changesWith(replace func(*tree.Service, *changes.Dependencies), opts change
 		a.Graph().Replace(n.Changes, func(s *graph.Scope) (*changes.Service, error) {
 			records := s.Use(n.Tree)
 			d := changes.Dependencies{
-				DB: records.DB(), Tree: records, Grants: s.Use(n.Sharing), Recorder: s.Use(n.Recorder), Applier: s.Use(n.Applier),
+				DB: records.DB(), Tree: records, Groups: s.Use(n.Groups), Grants: s.Use(n.Sharing),
+				Recorder: s.Use(n.Recorder), Applier: s.Use(n.Applier),
 			}
 			replace(records, &d)
 			return changes.New(d, opts), nil

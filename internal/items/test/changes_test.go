@@ -18,6 +18,7 @@ import (
 	access "github.com/JaimeStill/spike-spicedb/go-access"
 	accesspg "github.com/JaimeStill/spike-spicedb/go-access/postgres"
 	"github.com/JaimeStill/spike-spicedb/internal/changes"
+	"github.com/JaimeStill/spike-spicedb/internal/groups"
 	"github.com/JaimeStill/spike-spicedb/internal/items"
 	"github.com/JaimeStill/spike-spicedb/internal/sharing"
 	"github.com/JaimeStill/spike-spicedb/internal/tree"
@@ -34,13 +35,35 @@ type store struct {
 	createErr error
 	moveErr   error
 	ownerErr  error
+	groupErr  error
 	done      []string
 }
 
 func (s *store) changes(db *sqlate.DB) *changes.Service {
 	return changes.New(changes.Dependencies{
-		DB: db, Tree: s, Grants: s, Recorder: event.NewRecorder(s, "test", event.Options{}), Applier: s,
+		DB: db, Tree: s, Groups: groupStore{s}, Grants: s, Recorder: event.NewRecorder(s, "test", event.Options{}), Applier: s,
 	}, changes.Options{})
+}
+
+type groupStore struct{ *store }
+
+func (g groupStore) Create(_ context.Context, _ sqlate.Session, name string) (groups.Group, error) {
+	g.step("create group", name)
+	return groups.Group{ID: groupID, Name: name}, g.groupErr
+}
+
+func (g groupStore) Rename(_ context.Context, _ sqlate.Session, id, name string) error {
+	g.step("rename group to "+name, id)
+	return g.groupErr
+}
+
+func (g groupStore) Find(_ context.Context, _ sqlate.Session, id string) (groups.Group, error) {
+	return groups.Group{ID: id}, g.groupErr
+}
+
+func (g groupStore) Hold(_ context.Context, _ sqlate.Session, id string) error {
+	g.step("hold group", id)
+	return g.groupErr
 }
 
 func (s *store) step(name, id string) {

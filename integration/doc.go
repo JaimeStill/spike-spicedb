@@ -86,6 +86,15 @@
 //     a timed-out grant after its revoke, and race two removals of the root's
 //     owners. Each of those but the outage has a counterpart without what
 //     protects it.
+//   - the service group tests create, rename, and list groups over HTTP, and
+//     add, remove, and list their members, allowed and refused, and compare
+//     SpiceDB's memberships and the access log after each change. They check
+//     that a member opens what its group was granted, leave an imported member
+//     alone and then remove it, walk both lists at every page size, and cut the
+//     service off from SpiceDB before a check and during an add and a removal.
+//     They land a timed-out add after its removal, and delete a group while a
+//     grant to it or an add to it commits. Those two have a counterpart without
+//     what protects them.
 //   - the service create tests create directories and files over HTTP, allowed
 //     and refused, in inheriting and restricted directories, and compare what
 //     each reader, editor, and owner may do with the new item. They check that

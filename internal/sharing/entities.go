@@ -11,7 +11,8 @@ import (
 	access "github.com/JaimeStill/spike-spicedb/go-access"
 )
 
-// Role is what a grant gives its holder.
+// Role is what a grant gives its holder, or, in an [Entry] on a group,
+// [RoleMember].
 type Role string
 
 const (
@@ -23,16 +24,27 @@ const (
 
 	// RoleOwner may open, edit, and manage.
 	RoleOwner Role = "owner"
+
+	// RoleMember is being in a group. It is not a grant's role, so it isn't
+	// [Role.Valid].
+	RoleMember Role = "member"
 )
 
 var roles = []Role{RoleViewer, RoleEditor, RoleOwner}
 
-// Valid reports whether r is one of the roles.
+func rolesOn(itemType string) []Role {
+	if itemType == groupType {
+		return []Role{RoleMember}
+	}
+	return roles
+}
+
+// Valid reports whether r is one of the roles a grant can give.
 func (r Role) Valid() bool {
 	return slices.Contains(roles, r)
 }
 
-// NoRole is the [Entry.Role] of a revoke.
+// NoRole is the [Entry.Role] of a revoke, and of a member's removal.
 const NoRole Role = ""
 
 const maxHolderID = 1024
@@ -54,19 +66,26 @@ func User(id string) access.Subject {
 
 // Group returns the holder that is the members of the group with id.
 func Group(id string) access.Subject {
-	return access.Subject{Type: groupType, ID: id, Relation: "member"}
+	return access.Subject{Type: groupType, ID: id, Relation: string(RoleMember)}
 }
 
-// Entry is one change to a grant, as the access log records it.
+// GroupResource returns the group with id as what a membership is on.
+func GroupResource(id string) access.Resource {
+	return access.Resource{Type: groupType, ID: id}
+}
+
+// Entry is one change to a grant or to a membership, as the access log records
+// it.
 type Entry struct {
-	// On is the item the grant is on.
+	// On is the item the grant is on, or the [GroupResource] the member is in.
 	On access.Resource
 
 	// Holder is a [User] or a [Group], whose id is a [ValidHolderID].
 	Holder access.Subject
 
 	// Role is the one role the holder has on the item from now on, in place of
-	// any other, or [NoRole] when its access there is revoked.
+	// any other, or [NoRole] when its access there is revoked. On a group it is
+	// [RoleMember], or NoRole when the member is removed.
 	Role Role
 
 	// By is the user who made the change.
@@ -106,6 +125,30 @@ type AccessPage struct {
 	// Next continues past the page; empty means no grant follows.
 	Next Cursor
 }
+
+// MemberPage asks for one page of a group's members.
+type MemberPage struct {
+	// Size is the most members the page holds, at least 1.
+	Size int
+
+	// After is the position the page continues from; empty asks for the first
+	// page.
+	After MemberCursor
+}
+
+// MemberList is one page of a group's members.
+type MemberList struct {
+	// Members are users, and groups whose members are members too, each as the
+	// [Entry.Holder] of a membership is.
+	Members []access.Subject
+
+	// Next continues past the page; empty means no member follows.
+	Next MemberCursor
+}
+
+// MemberCursor is an opaque position in one group's members, issued as
+// MemberList.Next and accepted back only for the same group.
+type MemberCursor string
 
 // Cursor is an opaque position in one item's access list, issued as
 // AccessPage.Next and accepted back only for the same item while the

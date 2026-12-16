@@ -49,6 +49,14 @@ Each operation has a permission of its own, defined from one base permission:
 - **Observed:** `TestEveryOperationAtTheCaps` checks every operation's permission on a directory 32
   levels below the root and on a file in it, for a viewer, an editor, and an owner of the root
   reached through 10 nested groups. Each answers as its base permission does.
+- `administer_groups`, defined from `manage`, is the permission to create and rename groups and to
+  list and change their members. Groups belong to no directory, so the service asks it on the root
+  alone, and an owner of the root has it. The schema has no type for the root, so SpiceDB also
+  answers it on any other directory, as it answers `manage` there. That answer means nothing, and
+  the service never asks for it. **Observed:** in the assertions, it is allowed on the root to an
+  owner and to an owner through a group, and refused to an editor, a viewer, and someone with no
+  access there, an owner of a directory below included. `TestOnlyAnOwnerOfTheRootAdministersGroups`
+  gets the same answers from the service.
 - A move takes two checks: `move` on the item and `create` on the destination. The schema can't
   join them into one permission, because the destination isn't a relation of the item.
 
@@ -77,10 +85,10 @@ Each operation has a permission of its own, defined from one base permission:
 
 The service keeps its tree in PostgreSQL and its relationships in SpiceDB, and the two share no
 transaction. [Package changes](../internal/changes/doc.go) runs the create, the move, the restrict,
-the unrestrict, the grant, and the revoke, which [the service](service.md#changes) serves. Each
-commits to PostgreSQL first, with an event that names it, then writes SpiceDB [from what PostgreSQL
-records](libraries.md#derived-relationships). A change that stops between the two leaves SpiceDB as
-it was:
+the unrestrict, the grant, the revoke, and the add and the removal of a group's member, which [the
+service](service.md#changes) serves. Each commits to PostgreSQL first, with an event that names it,
+then writes SpiceDB [from what PostgreSQL records](libraries.md#derived-relationships). A change
+that stops between the two leaves SpiceDB as it was:
 
 - **Create** commits the new item, then writes its `parent` and, for a directory, its
   `access_parent`, in one SpiceDB write. A new directory always inherits. Stopped partway, it leaves
@@ -100,18 +108,23 @@ it was:
 - **Revoke** commits an entry too, then removes all three roles in one SpiceDB write. Stopped
   partway, it leaves more access: the holder keeps the role it had.
 
+- **Add a member** commits an entry in the access log, then writes `member` on the group in one
+  SpiceDB write. Stopped partway, it leaves less access: the user hasn't what the group was granted.
+- **Remove a member** commits an entry too, then removes `member`. Stopped partway, it leaves more
+  access: the user keeps what the group was granted.
+
 A failed SpiceDB write is an error that says the change is recorded and not yet applied. The relay
 over the outbox, which runs in the service, applies it later, once SpiceDB answers. Running a
-restrict, an unrestrict, a grant, or a revoke again finishes it sooner; a create can't be run again,
-because its name is taken, nor a move, because the item is already there.
+restrict, an unrestrict, a grant, a revoke, an add, or a removal again finishes it sooner; a create
+can't be run again, because its name is taken, nor a move, because the item is already there.
 
-A rename changes no relationship, so it writes nothing to SpiceDB.
+A rename changes no relationship, so it writes nothing to SpiceDB. Neither does creating a group.
 
-SpiceDB holds the grants, and every decision reads them there. PostgreSQL logs only the changes the
-service makes to them, so a grant written straight to SpiceDB has no entry.
+SpiceDB holds the grants and the memberships, and every decision reads them there. PostgreSQL logs
+only the changes the service makes to them, so one written straight to SpiceDB has no entry.
 
-Groups live in SpiceDB alone, so deleting one writes nothing to PostgreSQL. It removes the group's
-members first, then its grants.
+PostgreSQL records which groups exist and their names, and SpiceDB who is in each. Nothing deletes a
+group yet. When one is deleted, its members are removed first, then its grants.
 
 The integration suite checks the state these changes leave, finished or stopped partway:
 
@@ -153,6 +166,9 @@ The integration suite checks the state these changes leave, finished or stopped 
 - **Observed:** `TestTheServiceGrantsOneRoleAndRevokesIt` gives one user each role in turn through
   the service, on the root, a directory, a restricted directory, and a file, then revokes it. After
   each change SpiceDB holds that role alone, or none, and the user can do what the role allows.
+- **Observed:** `TestAddingAMemberOpensWhatTheGroupWasGranted` grants a group roles on a restricted
+  directory's file and on an inheriting directory, then adds a user to it and removes it through the
+  service. After each change the user may open what the group was granted, or nothing.
 - **Observed:** `TestAnOwnerAboveARestrictedDirectoryGrantsItselfAccess` has the root's owner,
   refused on a restricted directory and on what it holds, grant itself `viewer` there and open them.
 - **Observed:** `TestGrantAndRevokeAtTheNextCheck` grants and revokes on a directory and a file, to
@@ -165,8 +181,9 @@ The integration suite checks the state these changes leave, finished or stopped 
   nested ones included, and once its grants are removed, a user added under its ID gets nothing.
 
 When the stores disagree, PostgreSQL decides where an item is and whether a directory is restricted.
-`parent` and `access_parent` are derived from it. It also decides what a holder has on an item once
-the access log has an entry for the two. Without one, SpiceDB decides.
+`parent` and `access_parent` are derived from it. It also decides what a holder has on an item, and
+whether a user is in a group, once the access log has an entry for the two. Without one, SpiceDB
+decides.
 
 One leftover `access_parent` leaks access. **Observed:** `TestMoveLeavingTheOldAccessParentLeaks`
 moves a directory by replacing its `parent` and adding the new `access_parent`, and leaves the old

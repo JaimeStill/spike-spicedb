@@ -16,11 +16,14 @@ var (
 	directoryChanged = event.Define[accesspg.Change]("spike.directory.changed")
 	fileChanged      = event.Define[accesspg.Change]("spike.file.changed")
 	grantChanged     = event.Define[accesspg.Change]("spike.grant.changed")
+	memberChanged    = event.Define[accesspg.Change]("spike.membership.changed")
 )
 
 func raiseChanged(q *event.Queue, change accesspg.Change) {
 	changed := directoryChanged
 	switch {
+	case change.Item.Type == group:
+		changed = memberChanged
 	case change.Subject != (access.Subject{}):
 		changed = grantChanged
 	case change.Item.Type == file:

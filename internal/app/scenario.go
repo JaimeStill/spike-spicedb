@@ -9,6 +9,7 @@ import (
 	"github.com/standards-lab/blobfs"
 
 	access "github.com/JaimeStill/spike-spicedb/go-access"
+	"github.com/JaimeStill/spike-spicedb/internal/groups"
 	"github.com/JaimeStill/spike-spicedb/internal/tree"
 )
 
@@ -30,6 +31,8 @@ var files = []struct {
 	{"/payroll/salaries.md", "01a275db-9d15-7737-aab5-8b148338e9ff"},
 	{"/payroll/payslips/december.md", "01a275db-9d2e-70a4-ac85-90dc5cc3327a"},
 }
+
+var groupNames = []string{"engineering", "staff"}
 
 var memberships = []struct {
 	group   string
@@ -160,6 +163,7 @@ var revocation = struct {
 
 type scenario struct {
 	tree          *tree.Service
+	groups        *groups.Service
 	authority     *access.Authority
 	relationships *access.Relationships
 	out           io.Writer
@@ -170,7 +174,11 @@ func (s *scenario) run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("build the tree: %w", err)
 	}
-	written, err := s.write(ctx, access.Touch, append(structure, assignments(objects)...)...)
+	ids, err := s.recordGroups(ctx)
+	if err != nil {
+		return fmt.Errorf("record the groups: %w", err)
+	}
+	written, err := s.write(ctx, access.Touch, append(structure, assignments(objects, ids)...)...)
 	if err != nil {
 		return fmt.Errorf("write the relationships: %w", err)
 	}
@@ -183,7 +191,7 @@ func (s *scenario) run(ctx context.Context) error {
 			return err
 		}
 	}
-	revoked, err := s.write(ctx, access.Delete, revocation.grant.relationship(objects))
+	revoked, err := s.write(ctx, access.Delete, revocation.grant.relationship(objects, ids))
 	if err != nil {
 		return fmt.Errorf("revoke the grant: %w", err)
 	}
@@ -199,6 +207,18 @@ func (s *scenario) write(ctx context.Context, operation access.Operation, relati
 		updates[i] = access.Update{Operation: operation, Relationship: r}
 	}
 	return s.relationships.Write(ctx, access.Write{Updates: updates})
+}
+
+func (s *scenario) recordGroups(ctx context.Context) (map[string]string, error) {
+	ids := map[string]string{}
+	for _, name := range groupNames {
+		g, err := s.groups.Ensure(ctx, name)
+		if err != nil {
+			return nil, err
+		}
+		ids[name] = g.ID
+	}
+	return ids, nil
 }
 
 func (s *scenario) buildTree(ctx context.Context) (map[string]access.Resource, []access.Relationship, error) {
@@ -234,19 +254,30 @@ func (s *scenario) buildTree(ctx context.Context) (map[string]access.Resource, [
 	return objects, structure, nil
 }
 
-func assignments(objects map[string]access.Resource) []access.Relationship {
+func assignments(objects map[string]access.Resource, groupIDs map[string]string) []access.Relationship {
 	var assigned []access.Relationship
 	for _, m := range memberships {
-		assigned = append(assigned, access.Relationship{Resource: access.Resource{Type: "group", ID: m.group}, Relation: "member", Subject: m.subject})
+		assigned = append(assigned, access.Relationship{
+			Resource: access.Resource{Type: "group", ID: groupIDs[m.group]},
+			Relation: "member",
+			Subject:  identified(m.subject, groupIDs),
+		})
 	}
 	for _, g := range grants {
-		assigned = append(assigned, g.relationship(objects))
+		assigned = append(assigned, g.relationship(objects, groupIDs))
 	}
 	return assigned
 }
 
-func (g grant) relationship(objects map[string]access.Resource) access.Relationship {
-	return access.Relationship{Resource: objects[g.path], Relation: g.relation, Subject: g.subject}
+func (g grant) relationship(objects map[string]access.Resource, groupIDs map[string]string) access.Relationship {
+	return access.Relationship{Resource: objects[g.path], Relation: g.relation, Subject: identified(g.subject, groupIDs)}
+}
+
+func identified(s access.Subject, groupIDs map[string]string) access.Subject {
+	if s.Type == "group" {
+		s.ID = groupIDs[s.ID]
+	}
+	return s
 }
 
 type report struct {

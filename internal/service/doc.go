@@ -5,9 +5,9 @@
 //   - infrastructure.go: the lifecycle's configuration, the log, PostgreSQL's
 //     pool, the SpiceDB provider behind go-access's three fronts, and the
 //     outbox with the recorder that writes to it.
-//   - domain.go: the tree, the applier, the changes, the lists, the access
-//     lists with the access log, and the operations on items, the startup check
-//     of their statements, and the /api mount. The Inspector, which reads
+//   - domain.go: the tree, the applier, the changes, the lists, the groups, the
+//     access lists with the access log, the operations on items, the startup
+//     check of their statements, and the /api mount. The Inspector, which reads
 //     relationships themselves, goes to package sharing alone.
 //   - reactors.go: the relay, which gives each recorded change to the applier
 //     and logs each failure.
@@ -28,10 +28,10 @@
 //
 // The server starts last. Before it listens, PostgreSQL's pool opens, the
 // tree applies its migrations and verifies its statements, the applier's, the
-// lists', the access lists' and the access log's, and the items' statements are
-// verified, SpiceDB takes the schema, and then the relay starts. A step that
-// fails stops the process, and the log names the step's node. The probes,
-// /healthz and /readyz, sit outside /api and need no caller.
+// lists', the groups', the access lists' and the access log's, and the items'
+// statements are verified, SpiceDB takes the schema, and then the relay starts.
+// A step that fails stops the process, and the log names the step's node. The
+// probes, /healthz and /readyz, sit outside /api and need no caller.
 //
 // # Shutdown
 //
