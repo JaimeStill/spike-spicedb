@@ -4,15 +4,28 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"time"
 
+	"github.com/standards-lab/blobfs"
 	"github.com/standards-lab/sqlate"
 
 	access "github.com/JaimeStill/spike-spicedb/go-access"
 )
 
-const directoryType = "directory"
+const (
+	directoryType = "directory"
+	userType      = "user"
+	groupType     = "group"
+)
 
-// Service reads who has access to an item. Its methods are safe for
+const (
+	ownersPage    = 100
+	ownersTimeout = 2 * time.Second
+)
+
+// Service reads who has access to an item, and keeps the log of changes to
+// grants. Its methods are safe for
 // concurrent use.
 type Service struct {
 	db        sqlate.Session
@@ -21,7 +34,7 @@ type Service struct {
 }
 
 // New returns the Service that reads the tree through db and grants through
-// inspector, and panics when either is nil. It compiles the statement and
+// inspector, and panics when either is nil. It compiles the statements and
 // reaches neither store.
 func New(db sqlate.Session, inspector *access.Inspector) (*Service, error) {
 	if db == nil {
@@ -96,4 +109,123 @@ func (s *Service) AccessList(ctx context.Context, item access.Resource, page Pag
 
 func (s *Service) limit(room int) int {
 	return min(max(room, 1), s.inspector.Limits().MaxRelationships)
+}
+
+// Record adds e to the access log through session, the transaction that also
+// records the change's event. It validates nothing.
+func (s *Service) Record(ctx context.Context, session sqlate.Session, e Entry) error {
+	if err := s.store.record(ctx, session, e); err != nil {
+		return fmt.Errorf("sharing: record a change on %s %s: %w", e.On.Type, e.On.ID, err)
+	}
+	return nil
+}
+
+// Required returns what the log requires SpiceDB to hold between item and
+// holder, read through session: a Touch for the role of the newest entry, and a
+// Delete for every other role, so one write leaves the holder that role alone,
+// or none after a revoke. The newest entry is the one added last, whatever
+// order the entries committed in. With no entry it requires nothing, so a grant
+// the service never changed stays as it is.
+func (s *Service) Required(ctx context.Context, session sqlate.Session, item access.Resource, holder access.Subject) ([]access.Update, error) {
+	newest, err := s.store.newest(ctx, session, item, holder.Type, holder.ID)
+	if err != nil {
+		return nil, fmt.Errorf("sharing: the newest change on %s %s: %w", item.Type, item.ID, err)
+	}
+	given, recorded := newest[holder.ID]
+	if !recorded {
+		return nil, nil
+	}
+	updates := make([]access.Update, len(roles))
+	for i, role := range roles {
+		operation := access.Delete
+		if role == given {
+			operation = access.Touch
+		}
+		updates[i] = access.Update{Operation: operation, Relationship: access.Relationship{Resource: item, Relation: string(role), Subject: holder}}
+	}
+	return updates, nil
+}
+
+// LockOwners takes the lock on the root's grants until tx ends, so changes to
+// them run one at a time. [Service.KeepOwner] and the commit that follows it
+// need it.
+func (s *Service) LockOwners(ctx context.Context, tx *sqlate.Tx) error {
+	if err := s.store.lockOwners(ctx, tx); err != nil {
+		return fmt.Errorf("sharing: lock the root's owners: %w", err)
+	}
+	return nil
+}
+
+// KeepOwner is [ErrLastOwner] when e, a change on the root, would take the
+// owner role from the last user who holds it there. The answer stays true only
+// while session's transaction holds the lock of [Service.LockOwners]. It
+// protects the root from having no owner, and grants no one anything.
+//
+// Another user counts as an owner when the access engine holds the grant, read
+// fully consistent, and the log's newest entry for that user, if there is one,
+// is not a revoke or a lower role. So a removal that is recorded and not yet
+// applied counts as made, and an owner that is recorded and not yet applied
+// doesn't count. The user e is about is an owner when its newest entry says so,
+// or, with no entry, when the engine does. A group never counts.
+//
+// The read stops at the first other owner. It takes 100 grants at a time, and 2
+// seconds in all, past which it is [ErrUnanswered], so a slow engine can't hold
+// the lock for longer.
+func (s *Service) KeepOwner(ctx context.Context, session sqlate.Session, e Entry) error {
+	if e.Holder.Type != userType || e.Role == RoleOwner {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, ownersTimeout)
+	defer cancel()
+	root := access.Resource{Type: directoryType, ID: blobfs.RootID}
+	newest, err := s.store.newest(ctx, session, root, userType, e.Holder.ID)
+	if err != nil {
+		return fmt.Errorf("sharing: the root's owners: %w", err)
+	}
+	role, recorded := newest[e.Holder.ID]
+	if recorded && role != RoleOwner {
+		return nil
+	}
+	owner := recorded
+	owners := access.Inspection{Resource: root, Relation: string(RoleOwner), Limit: s.limit(ownersPage)}
+	for {
+		found, err := s.inspector.Relationships(ctx, access.Consistent(), owners)
+		if err != nil {
+			return fmt.Errorf("sharing: the root's owners: %w: %w", ErrUnanswered, err)
+		}
+		var others []string
+		for _, r := range found.Relationships {
+			switch {
+			case r.Subject == e.Holder:
+				owner = true
+			case r.Subject.Type == userType:
+				others = append(others, r.Subject.ID)
+			}
+		}
+		remains, err := s.anyRemains(ctx, session, root, others)
+		if err != nil || remains {
+			return err
+		}
+		if owners.Token = found.Token; owners.Token == "" {
+			break
+		}
+	}
+	if owner {
+		return ErrLastOwner
+	}
+	return nil
+}
+
+func (s *Service) anyRemains(ctx context.Context, session sqlate.Session, root access.Resource, owners []string) (bool, error) {
+	if len(owners) == 0 {
+		return false, nil
+	}
+	newest, err := s.store.newest(ctx, session, root, userType, owners...)
+	if err != nil {
+		return false, fmt.Errorf("sharing: the root's owners: %w", err)
+	}
+	return slices.ContainsFunc(owners, func(id string) bool {
+		role, recorded := newest[id]
+		return !recorded || role == RoleOwner
+	}), nil
 }

@@ -4,6 +4,8 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"regexp"
+	"slices"
 	"strconv"
 
 	access "github.com/JaimeStill/spike-spicedb/go-access"
@@ -23,8 +25,52 @@ const (
 	RoleOwner Role = "owner"
 )
 
-func (r Role) valid() bool {
-	return r == RoleViewer || r == RoleEditor || r == RoleOwner
+var roles = []Role{RoleViewer, RoleEditor, RoleOwner}
+
+// Valid reports whether r is one of the roles.
+func (r Role) Valid() bool {
+	return slices.Contains(roles, r)
+}
+
+// NoRole is the [Entry.Role] of a revoke.
+const NoRole Role = ""
+
+const maxHolderID = 1024
+
+var holderID = regexp.MustCompile(`^[a-zA-Z0-9/_|\-=+]+$`)
+
+// ValidHolderID reports whether SpiceDB takes id as the id of one user or
+// group: 1 to 1,024 ASCII letters, digits, and the characters / _ | - = +. It
+// refuses *, which SpiceDB takes to mean every user. An [Entry] under any other
+// id could never be applied. See docs/libraries.md
+func ValidHolderID(id string) bool {
+	return len(id) <= maxHolderID && holderID.MatchString(id)
+}
+
+// User returns the holder that is the user with id.
+func User(id string) access.Subject {
+	return access.Subject{Type: userType, ID: id}
+}
+
+// Group returns the holder that is the members of the group with id.
+func Group(id string) access.Subject {
+	return access.Subject{Type: groupType, ID: id, Relation: "member"}
+}
+
+// Entry is one change to a grant, as the access log records it.
+type Entry struct {
+	// On is the item the grant is on.
+	On access.Resource
+
+	// Holder is a [User] or a [Group], whose id is a [ValidHolderID].
+	Holder access.Subject
+
+	// Role is the one role the holder has on the item from now on, in place of
+	// any other, or [NoRole] when its access there is revoked.
+	Role Role
+
+	// By is the user who made the change.
+	By string
 }
 
 // Grant is one grant that gives access to an item, as it was given.
@@ -100,7 +146,7 @@ func (p place) inspection(limit int, token string) access.Inspection {
 func (p place) grants(relationships []access.Relationship) []Grant {
 	var grants []Grant
 	for _, r := range relationships {
-		if role := Role(r.Relation); role.valid() {
+		if role := Role(r.Relation); role.Valid() {
 			grants = append(grants, Grant{Holder: r.Subject, Role: role, On: p.Resource, ManageOnly: p.manageOnly})
 		}
 	}

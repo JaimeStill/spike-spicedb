@@ -24,7 +24,8 @@ var (
 	// ErrNotApplied reports a change that PostgreSQL holds, with its event, and
 	// that SpiceDB may not: its relationship write failed or never ran. The
 	// error wraps the cause too. A relay over the event applies the change
-	// later. Running a restrict or an unrestrict again applies it sooner; a
+	// later. Running a restrict, an unrestrict, or a change to a grant again
+	// applies it sooner; a
 	// create or a move can't be run again, because the name is taken or the
 	// item is already there.
 	ErrNotApplied = errors.New("changes: recorded, not yet applied")

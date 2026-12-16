@@ -20,11 +20,13 @@ how a request names its caller.
 | `POST /api/directories/{id}/move`, `POST /api/files/{id}/move` | 204: the item is in the new directory |
 | `POST /api/directories/{id}/restrict` | 204: the directory now uses its own grants alone |
 | `POST /api/directories/{id}/unrestrict` | 204: the directory inherits access again |
+| `POST /api/directories/{id}/grant`, `POST /api/files/{id}/grant` | 204: the user has the role on the item ([Granting and revoking](#granting-and-revoking)) |
+| `POST /api/directories/{id}/revoke`, `POST /api/files/{id}/revoke` | 204: the user or the group has no grant on the item |
 | `GET /healthz`, `GET /readyz` | whether the process is up, and whether it is ready; neither needs a caller |
 
 The root directory's id is `00000000-0000-0000-0000-000000000000`. Opening, creating, renaming, or
 moving an item also returns its version as the `ETag`. Restricting a directory doesn't change its
-version.
+version, and neither does a grant or a revoke on an item.
 
 ## Changes
 
@@ -66,7 +68,8 @@ JSON object with no other members than these:
 - Neither answer has a body, only the new version as the `ETag`. An owner above a restricted
   directory may move it and what it holds, and not open them, so the answer gives no record.
 - Only opening, creating, renaming, or moving an item returns its version. So an owner who can't
-  open an item needs the version from someone who can.
+  open an item needs the version from someone who can, or [grants itself
+  access](#granting-and-revoking) and opens it.
 - A rename changes no one's access. The name follows [the rules of a create](#creating).
 - A move keeps the item's name, so a name taken in the new directory is 409. What a directory holds
   moves with it. The item now inherits from its new directory, and keeps its own grants. A
@@ -84,13 +87,45 @@ Restricting and unrestricting take no body. Each checks its own permission, `res
 again succeeds and applies it again. The root inherits from nothing, so it can't be restricted or
 unrestricted.
 
+### Granting and revoking
+
+Both take a JSON object with no other members than these:
+
+| Change | Body |
+|---|---|
+| grant | `{"holder": {"kind": "user", "id": "paula"}, "role": "viewer"}` |
+| revoke | `{"holder": {"kind": "user", "id": "paula"}}` |
+
+Each checks `share` on the item, which an owner of it or of any directory above it has. So an owner
+above a restricted directory, who can't open it, can grant itself access and then open it.
+
+- `role` is `viewer`, `editor`, or `owner`. A user or a group holds at most one role on an item once
+  the service changes its grant there: a grant replaces the role it had, in one SpiceDB write.
+- A revoke names the holder and no role, and removes whatever role it has on the item. It doesn't
+  touch what the holder has through a directory above or through a group.
+- Making either change again succeeds, is recorded, and is applied again. So does revoking a holder
+  that has nothing there.
+- A revoke takes a `kind` of `user` or `group`. A grant takes a `user` alone, and one to a group is
+  400, because the service has no record of groups to show that one exists.
+- A holder's `id` is 1 to 1,024 of the letters `a` to `z` in either case, digits, and `/`, `_`, `|`,
+  `-`, `=`, and `+`, which is what SpiceDB takes. `*`, SpiceDB's name for every user, is refused.
+  The service has no list of users either, so it doesn't check that a user exists.
+- The root keeps at least one user who is its owner in a grant of their own. Revoking the last one,
+  or giving it a lower role, is 409. An owner through a group doesn't count, nor does one whose
+  grant is recorded and not yet applied. An owner whose removal is recorded counts as removed.
+- Each change adds one entry to the access log in PostgreSQL: the item, the holder, the role or its
+  revoke, the caller, and the time. Entries are never updated, and no route serves them. No access
+  decision and no list reads the log.
+- A grant the service never changed, such as an imported one, has no entry. It stays as it is until
+  the service changes that holder's grant on that item.
+
 ### When a change doesn't finish
 
-If a directory being restricted, unrestricted, created in, or moved into is itself moved, renamed,
-or marked for deletion between the check and the commit, the answer is 409. If that happens to an
-item being renamed or moved, the answer is 412, as for any other version but its own. Nothing is
-recorded either way. [What that leaves open](libraries.md#the-version-guard) is in the libraries as
-designed.
+If an item being granted on or revoked on, or a directory being restricted, unrestricted, created
+in, or moved into, is itself moved, renamed, or marked for deletion between the check and the
+commit, the answer is 409. If that happens to an item being renamed or moved, the answer is 412, as
+for any other version but its own. Nothing is recorded either way. [What that leaves
+open](libraries.md#the-version-guard) is in the libraries as designed.
 
 A change commits to PostgreSQL first, then is applied to SpiceDB. A change that fails before the
 commit, or after it, is usually a 503, whose `type` says whether the change was recorded. A rename
@@ -107,8 +142,9 @@ When PostgreSQL has the change and SpiceDB may not, the 503's `type` is
 and its `id` is the changed or created item's. The relay applies the change once it is 5 seconds old
 and SpiceDB answers. Until then access may be as it was: after a restrict, readers above can still
 open the directory; after a create, no one can open the new item; and after a move, the item is
-still open to the readers of the directory it left, and not to those of its new one. Don't repeat a
-create or a move: the name is taken, or the item has a new version.
+still open to the readers of the directory it left, and not to those of its new one. After a grant
+or a revoke, the holder still has the role it had before, or none. Don't repeat a create or a move:
+the name is taken, or the item has a new version. Any other change can be repeated.
 
 ### Nothing recorded
 
@@ -157,6 +193,10 @@ to an item. Each checks `share` on the item, which an owner of it or of any dire
 - PostgreSQL says which directories are above the item and which are restricted. So while a move, a
   restrict, or an unrestrict is [recorded and not yet applied](#recorded-not-yet-applied), the list
   already shows what it will give.
+- **Open:** `share` is checked against SpiceDB, and the directories above come from PostgreSQL. So
+  while a move is recorded and not yet applied, or when one lands between the two reads, a caller
+  who manages only the place the item left can be shown the grants of its new place. Once the move
+  is applied, that caller is refused.
 
 The list shows an applied grant or revoke at once, and every page checks `share` again. These can
 change between two pages:
@@ -174,11 +214,11 @@ Errors are [problem documents](https://www.rfc-editor.org/rfc/rfc9457):
 
 | Status | When |
 |---|---|
-| 400 | the id, the body, a name, a type, `If-Match`, the size, the cursor, or another parameter is malformed; the root is renamed, moved, restricted, or unrestricted; or an item is moved to the directory it is in |
+| 400 | the id, the body, a name, a type, a holder, a role, `If-Match`, the size, the cursor, or another parameter is malformed; a grant is to a group; the root is renamed, moved, restricted, or unrestricted; or an item is moved to the directory it is in |
 | 401 | the header is missing, repeated, or malformed |
 | 403 | the operation is refused to a caller who may open or manage the item ([What a refusal reveals](#what-a-refusal-reveals)) |
 | 404 | the item, or the directory it would move into, is missing, pending, or being deleted, or the caller may neither open nor manage it |
-| 409 | the caller holds more than 10,000 grants, so a list would be partial; a directory changed while a change to it, or a create in it or a move into it, was being checked; the name is taken; a directory would move into itself or beneath itself; a directory would be below the level limit; or the directories above an item changed between two pages of who has access to it |
+| 409 | the caller holds more than 10,000 grants, so a list would be partial; an item changed while a grant or a revoke on it was being checked; a directory changed while a change to it, or a create in it or a move into it, was being checked; the root's last owner who is a user would be revoked or given a lower role; the name is taken; a directory would move into itself or beneath itself; a directory would be below the level limit; or the directories above an item changed between two pages of who has access to it |
 | 412 | the item to rename or move isn't at the version in `If-Match` |
 | 413 | the body is over 16 KiB |
 | 428 | a rename or a move has no `If-Match` |

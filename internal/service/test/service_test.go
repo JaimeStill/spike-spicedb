@@ -105,6 +105,7 @@ func TestStartupVerifiesTheApplierTheListsAndTheItems(t *testing.T) {
 		"the applier's lock":   "lock_item",
 		"the lists' search":    "search",
 		"the items' open file": "open_file",
+		"the access log's":     "newest",
 	} {
 		if !strings.Contains(err.Error(), statement+": refused") {
 			t.Errorf("a database that refuses every statement doesn't refuse %s, %s:\n%v", name, statement, err)
@@ -195,6 +196,13 @@ func TestEveryRouteButTheProbesNeedsACaller(t *testing.T) {
 	for _, operation := range []string{"/restrict", "/unrestrict", "/directories", "/files"} {
 		if w := send(t, handler, http.MethodPost, "/api/directories"+id+operation, ""); w.Code != http.StatusUnauthorized {
 			t.Errorf("POST %s without a caller: %d, want 401", operation, w.Code)
+		}
+	}
+	for _, path := range []string{"/api/directories" + id, "/api/files" + id} {
+		for _, operation := range []string{"/grant", "/revoke"} {
+			if w := send(t, handler, http.MethodPost, path+operation, ""); w.Code != http.StatusUnauthorized {
+				t.Errorf("POST %s%s without a caller: %d, want 401", path, operation, w.Code)
+			}
 		}
 	}
 	for path, want := range map[string]int{web.HealthPath: http.StatusOK, web.ReadyPath: http.StatusServiceUnavailable} {

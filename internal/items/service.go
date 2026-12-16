@@ -17,6 +17,8 @@ import (
 const (
 	directoryType = "directory"
 	fileType      = "file"
+	userKind      = "user"
+	groupKind     = "group"
 )
 
 const (
@@ -326,6 +328,44 @@ func (s *Service) changeDirectory(ctx context.Context, caller, id, permission st
 	}
 	if err = outcome(d.ID, err); err != nil {
 		return fmt.Errorf("items: %s directory %s: %w", permission, id, err)
+	}
+	return nil
+}
+
+// Grant gives g.Holder the role g.Role on item, a directory or a file, in place
+// of any other it has there, for a caller who may share the item. Granting the
+// role it has succeeds and applies it again.
+//
+// A command that doesn't validate is an [InvalidError], before any check. An
+// item moved, renamed, or marked for deletion while the caller was being
+// checked is tree.ErrStale, and a lower role for the last user who owns the
+// root is sharing.ErrLastOwner. None of them records anything. A
+// [NotAppliedError] means the grant is recorded, and a changes.ErrUncertain
+// that it may be.
+func (s *Service) Grant(ctx context.Context, caller string, item access.Resource, g Grant) error {
+	return s.share(ctx, item, g, sharing.Entry{Holder: g.Holder.subject(), Role: g.Role, By: caller})
+}
+
+// Revoke takes back whatever role r.Holder has on item, a directory or a file,
+// for a caller who may share the item. Revoking from a holder that has none
+// succeeds. What the holder is granted above the item, or through a group,
+// stays. Its errors are [Service.Grant]'s.
+func (s *Service) Revoke(ctx context.Context, caller string, item access.Resource, r Revoke) error {
+	return s.share(ctx, item, r, sharing.Entry{Holder: r.Holder.subject(), Role: sharing.NoRole, By: caller})
+}
+
+func (s *Service) share(ctx context.Context, item access.Resource, c command, e sharing.Entry) error {
+	err := c.Validate()
+	if err == nil {
+		var found located
+		if found, err = s.permit(ctx, e.By, sharePermission, item); err == nil {
+			e.On = found.Resource
+			_, err = s.deps.Changes.ChangeGrant(ctx, e, found.version)
+			err = outcome(found.ID, err)
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("items: share %s %s: %w", item.Type, item.ID, err)
 	}
 	return nil
 }

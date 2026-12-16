@@ -157,7 +157,7 @@ func TestTheLevelLimitRefusesADirectoryBelowItAndNoFile(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newFixture(t)
-			service := changes.New(f.db, &records{journal: f.journal, level: c.above}, newRecorder(f.sink), f.applier, changes.Options{LevelLimit: c.limit})
+			service := changes.New(f.over(&records{journal: f.journal, level: c.above}), changes.Options{LevelLimit: c.limit})
 			_, _, err := service.CreateDirectory(t.Context(), parentID, readVersion, "audits")
 			if c.refused != errors.Is(err, changes.ErrTooDeep) || !c.refused && err != nil {
 				t.Errorf("a directory at level %d: %v, want it refused as ErrTooDeep: %v", c.above+1, err, c.refused)
@@ -181,7 +181,7 @@ func TestALevelLimitOutOfItsRangePanics(t *testing.T) {
 					t.Errorf("a limit of %d: panic %v, want %q", limit, got, want)
 				}
 			}()
-			changes.New(f.db, &records{}, newRecorder(f.sink), f.applier, changes.Options{LevelLimit: limit})
+			changes.New(f.over(&records{}), changes.Options{LevelLimit: limit})
 		}()
 	}
 }

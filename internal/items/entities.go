@@ -10,6 +10,7 @@ import (
 	"github.com/standards-lab/blobfs"
 
 	access "github.com/JaimeStill/spike-spicedb/go-access"
+	"github.com/JaimeStill/spike-spicedb/internal/sharing"
 )
 
 // Directory is a directory's record.
@@ -93,6 +94,68 @@ func (r Rename) Validate() error {
 type Move struct {
 	// ParentID is the directory it moves into.
 	ParentID string `json:"parent_id"`
+}
+
+// Holder names a user or a group that a grant is made to.
+type Holder struct {
+	// Kind is user or group.
+	Kind string `json:"kind"`
+
+	ID string `json:"id"`
+}
+
+// Validate refuses a kind that is neither user nor group, and an id that isn't
+// a sharing.ValidHolderID. A refusal is an [InvalidError].
+func (h Holder) Validate() error {
+	if h.Kind != userKind && h.Kind != groupKind {
+		return &InvalidError{Field: "holder.kind", Reason: "must be user or group"}
+	}
+	if !sharing.ValidHolderID(h.ID) {
+		return &InvalidError{Field: "holder.id", Reason: "must be 1 to 1,024 ASCII letters, digits, and the characters / _ | - = +"}
+	}
+	return nil
+}
+
+func (h Holder) subject() access.Subject {
+	if h.Kind == groupKind {
+		return sharing.Group(h.ID)
+	}
+	return sharing.User(h.ID)
+}
+
+// Grant is what granting access to a directory or a file takes.
+type Grant struct {
+	Holder Holder `json:"holder"`
+
+	// Role is the one role the holder has on the item from now on.
+	Role sharing.Role `json:"role"`
+}
+
+// Validate refuses a holder as [Holder.Validate] does, a holder that is a
+// group, because no record shows which groups exist, and a role that isn't one.
+// A refusal is an [InvalidError].
+func (g Grant) Validate() error {
+	if err := g.Holder.Validate(); err != nil {
+		return err
+	}
+	if g.Holder.Kind == groupKind {
+		return &InvalidError{Field: "holder.kind", Reason: "must be user: the service has no record of groups to find this one in"}
+	}
+	if !g.Role.Valid() {
+		return &InvalidError{Field: "role", Reason: "must be viewer, editor, or owner"}
+	}
+	return nil
+}
+
+// Revoke is what revoking access to a directory or a file takes. It names no
+// role, because a holder has at most one on an item.
+type Revoke struct {
+	Holder Holder `json:"holder"`
+}
+
+// Validate refuses a holder as [Holder.Validate] does.
+func (r Revoke) Validate() error {
+	return r.Holder.Validate()
 }
 
 func (m Move) destination() (access.Resource, error) {

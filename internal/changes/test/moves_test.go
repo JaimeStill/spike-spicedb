@@ -226,7 +226,7 @@ func TestTheLevelLimitCountsWhatAMovedDirectoryHolds(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			f := newFixture(t)
 			f.records.level, f.records.height = c.level, c.height
-			service := changes.New(f.db, f.records, newRecorder(f.sink), f.applier, changes.Options{LevelLimit: c.limit})
+			service := changes.New(f.over(f.records), changes.Options{LevelLimit: c.limit})
 			_, _, err := service.Move(t.Context(), child, readVersion, destinationID, readVersion)
 			if c.refused != errors.Is(err, changes.ErrTooDeep) || !c.refused && err != nil {
 				t.Errorf("level %d holding %d more: %v, want it refused as ErrTooDeep: %v", c.level, c.height, err, c.refused)

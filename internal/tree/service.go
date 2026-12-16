@@ -224,16 +224,31 @@ func (s *Service) Height(ctx context.Context, session sqlate.Session, directoryI
 // blobfs.ErrNotFound. Holders of one directory don't wait on each other.
 func (s *Service) Hold(ctx context.Context, session sqlate.Session, directoryID string, version int64) error {
 	current, err := s.store.hold(ctx, session, directoryID)
-	if errors.Is(err, sql.ErrNoRows) {
-		err = blobfs.ErrNotFound
-	}
-	if err == nil && current != version {
-		err = fmt.Errorf("%w: it was at %d and is at %d", ErrStale, version, current)
-	}
-	if err != nil {
+	if err := unchanged(current, version, err); err != nil {
 		return fmt.Errorf("tree: hold %s: %w", directoryID, err)
 	}
 	return nil
+}
+
+// HoldFile keeps the file with fileID from being moved, renamed, or marked for
+// deletion until session's transaction ends, as [Service.Hold] keeps a
+// directory, and with its errors.
+func (s *Service) HoldFile(ctx context.Context, session sqlate.Session, fileID string, version int64) error {
+	current, err := s.store.holdFile(ctx, session, fileID)
+	if err := unchanged(current, version, err); err != nil {
+		return fmt.Errorf("tree: hold file %s: %w", fileID, err)
+	}
+	return nil
+}
+
+func unchanged(current, version int64, err error) error {
+	if errors.Is(err, sql.ErrNoRows) {
+		return blobfs.ErrNotFound
+	}
+	if err == nil && current != version {
+		return fmt.Errorf("%w: it was at %d and is at %d", ErrStale, version, current)
+	}
+	return err
 }
 
 // Restrict records the directory with directoryID as restricted, through

@@ -52,7 +52,7 @@ func (r *records) remove(t *testing.T, item access.Resource) {
 	r.exec(t, "DELETE FROM placement WHERE type = $1 AND id = $2", item.Type, item.ID)
 }
 
-func (r *records) state(ctx context.Context, session sqlate.Session, item access.Resource) ([]access.Update, error) {
+func (r *records) state(ctx context.Context, session sqlate.Session, item access.Resource, _ access.Subject) ([]access.Update, error) {
 	r.reads.Add(1)
 	folders, err := scan(session.QueryContext(ctx, "SELECT folder FROM placement WHERE type = $1 AND id = $2", item.Type, item.ID))
 	var updates []access.Update
@@ -209,7 +209,7 @@ func TestApply_ReadsTheStateInTheTransactionThatHoldsTheLock(t *testing.T) {
 	r := newRecords(t)
 	item := document("plan")
 	var locks []string
-	state := func(ctx context.Context, session sqlate.Session, _ access.Resource) (updates []access.Update, err error) {
+	state := func(ctx context.Context, session sqlate.Session, _ access.Resource, _ access.Subject) (updates []access.Update, err error) {
 		locks, err = scan(session.QueryContext(ctx,
 			"SELECT mode FROM pg_locks WHERE pid = pg_backend_pid() AND locktype = 'advisory' AND granted"))
 		return nil, err
@@ -245,16 +245,18 @@ func TestApply_ReleasesTheItemAfterAFailure(t *testing.T) {
 		"the read fails": {
 			timeout: failsafe,
 			state: func(postgres.State) postgres.State {
-				return func(context.Context, sqlate.Session, access.Resource) ([]access.Update, error) { return nil, failure }
+				return func(context.Context, sqlate.Session, access.Resource, access.Subject) ([]access.Update, error) {
+					return nil, failure
+				}
 			},
 			want: failure,
 		},
 		"the read times out": {
 			timeout: time.Second,
 			state: func(read postgres.State) postgres.State {
-				return func(ctx context.Context, session sqlate.Session, item access.Resource) ([]access.Update, error) {
+				return func(ctx context.Context, session sqlate.Session, item access.Resource, _ access.Subject) ([]access.Update, error) {
 					<-ctx.Done()
-					return read(ctx, session, item)
+					return read(ctx, session, item, access.Subject{})
 				}
 			},
 			want: context.DeadlineExceeded,

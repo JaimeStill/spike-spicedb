@@ -76,6 +76,16 @@
 //     refuse callers who may not share, walk a list at every page size, and list
 //     again right after each grant and revoke. Between two pages they take the
 //     caller's access away, move and restrict directories, and revoke a grant.
+//   - the service grant tests grant and revoke over HTTP, allowed and refused, on
+//     directories, files, and the root, and compare SpiceDB's roles and the
+//     access log after each change. They leave an imported grant alone and then
+//     change it, have an owner above a restricted directory grant itself access,
+//     and apply every kind of holder id the service takes. They change an item
+//     between a grant's check and its commit, cut the service off from SpiceDB
+//     during a grant and a revoke, stall a grant while its revoke commits, land
+//     a timed-out grant after its revoke, and race two removals of the root's
+//     owners. Each of those but the outage has a counterpart without what
+//     protects it.
 //   - the service create tests create directories and files over HTTP, allowed
 //     and refused, in inheriting and restricted directories, and compare what
 //     each reader, editor, and owner may do with the new item. They check that

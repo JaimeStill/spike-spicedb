@@ -77,10 +77,10 @@ Each operation has a permission of its own, defined from one base permission:
 
 The service keeps its tree in PostgreSQL and its relationships in SpiceDB, and the two share no
 transaction. [Package changes](../internal/changes/doc.go) runs the create, the move, the restrict,
-and the unrestrict, which [the service](service.md#changes) serves. Each commits to PostgreSQL
-first, with an event that names it, then writes SpiceDB
-[from what PostgreSQL records](libraries.md#derived-relationships). A change that stops between the
-two leaves SpiceDB as it was:
+the unrestrict, the grant, and the revoke, which [the service](service.md#changes) serves. Each
+commits to PostgreSQL first, with an event that names it, then writes SpiceDB [from what PostgreSQL
+records](libraries.md#derived-relationships). A change that stops between the two leaves SpiceDB as
+it was:
 
 - **Create** commits the new item, then writes its `parent` and, for a directory, its
   `access_parent`, in one SpiceDB write. A new directory always inherits. Stopped partway, it leaves
@@ -94,18 +94,24 @@ two leaves SpiceDB as it was:
   directory.
 - **Unrestrict** removes the restriction, then writes `parent` and `access_parent` in one SpiceDB
   write. Stopped partway, it leaves less access: the readers above are still refused.
+- **Grant** commits an entry in the access log, then writes the holder's new role on the item and
+  removes its other two in one SpiceDB write. Stopped partway, it leaves the old access: the holder
+  keeps the role it had, or none.
+- **Revoke** commits an entry too, then removes all three roles in one SpiceDB write. Stopped
+  partway, it leaves more access: the holder keeps the role it had.
 
 A failed SpiceDB write is an error that says the change is recorded and not yet applied. The relay
 over the outbox, which runs in the service, applies it later, once SpiceDB answers. Running a
-restrict or an unrestrict again finishes it sooner; a create can't be run again, because its name is
-taken, nor a move, because the item is already there.
+restrict, an unrestrict, a grant, or a revoke again finishes it sooner; a create can't be run again,
+because its name is taken, nor a move, because the item is already there.
 
 A rename changes no relationship, so it writes nothing to SpiceDB.
 
-Grants and groups live in SpiceDB alone, so these changes write nothing to PostgreSQL:
+SpiceDB holds the grants, and every decision reads them there. PostgreSQL logs only the changes the
+service makes to them, so a grant written straight to SpiceDB has no entry.
 
-- **A grant or a revoke** is one SpiceDB write.
-- **Deleting a group** removes its members first, then its grants.
+Groups live in SpiceDB alone, so deleting one writes nothing to PostgreSQL. It removes the group's
+members first, then its grants.
 
 The integration suite checks the state these changes leave, finished or stopped partway:
 
@@ -144,6 +150,11 @@ The integration suite checks the state these changes leave, finished or stopped 
   one SpiceDB write: both links of an inheriting directory, and the `parent` of a restricted
   directory and of a file. Afterward the old place's viewer and owner are refused, the new place's
   owner manages, and the new place's viewer reads the item unless it is restricted.
+- **Observed:** `TestTheServiceGrantsOneRoleAndRevokesIt` gives one user each role in turn through
+  the service, on the root, a directory, a restricted directory, and a file, then revokes it. After
+  each change SpiceDB holds that role alone, or none, and the user can do what the role allows.
+- **Observed:** `TestAnOwnerAboveARestrictedDirectoryGrantsItselfAccess` has the root's owner,
+  refused on a restricted directory and on what it holds, grant itself `viewer` there and open them.
 - **Observed:** `TestGrantAndRevokeAtTheNextCheck` grants and revokes on a directory and a file, to
   a user and to a group's members. Each takes effect at the next check that carries the write's
   token.
@@ -154,7 +165,8 @@ The integration suite checks the state these changes leave, finished or stopped 
   nested ones included, and once its grants are removed, a user added under its ID gets nothing.
 
 When the stores disagree, PostgreSQL decides where an item is and whether a directory is restricted.
-`parent` and `access_parent` are derived from it.
+`parent` and `access_parent` are derived from it. It also decides what a holder has on an item once
+the access log has an entry for the two. Without one, SpiceDB decides.
 
 One leftover `access_parent` leaks access. **Observed:** `TestMoveLeavingTheOldAccessParentLeaks`
 moves a directory by replacing its `parent` and adding the new `access_parent`, and leaves the old

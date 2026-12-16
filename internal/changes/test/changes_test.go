@@ -30,6 +30,7 @@ const (
 
 	lockTree          = "lock the tree"
 	holdDirectory     = "hold the directory"
+	holdFile          = "hold the file"
 	readLevel         = "read the level"
 	readHeight        = "read the height"
 	moveDirectory     = "move the directory"
@@ -183,6 +184,14 @@ func (r *records) Hold(ctx context.Context, session sqlate.Session, _ string, ve
 	return r.step(ctx, session, holdDirectory)
 }
 
+func (r *records) HoldFile(ctx context.Context, session sqlate.Session, _ string, version int64) error {
+	r.inTransaction(session, holdFile)
+	if version != readVersion {
+		return tree.ErrStale
+	}
+	return r.step(ctx, session, holdFile)
+}
+
 func (r *records) Restrict(ctx context.Context, session sqlate.Session, _ string) error {
 	r.inTransaction(session, recordRestriction)
 	return r.step(ctx, session, recordRestriction)
@@ -221,6 +230,7 @@ func (a *applier) Apply(ctx context.Context, change accesspg.Change) (string, er
 type fixture struct {
 	*journal
 	records *records
+	grants  *grants
 	sink    *sink
 	applier *applier
 	service *changes.Service
@@ -230,8 +240,13 @@ func newFixture(t *testing.T) *fixture {
 	pool, log := sqltest.Open(t)
 	j := &journal{t: t, db: sqlate.Wrap(pool, sqltest.Dialect{}), log: log}
 	f := &fixture{journal: j, records: &records{journal: j}, sink: &sink{journal: j}, applier: &applier{journal: j, token: "written"}}
-	f.service = changes.New(j.db, f.records, newRecorder(f.sink), f.applier, changes.Options{})
+	f.grants = &grants{journal: j}
+	f.service = changes.New(f.over(f.records), changes.Options{})
 	return f
+}
+
+func (f *fixture) over(tree changes.Tree) changes.Dependencies {
+	return changes.Dependencies{DB: f.db, Tree: tree, Grants: f.grants, Recorder: newRecorder(f.sink), Applier: f.applier}
 }
 
 func newRecorder(s event.Sink[*sqlate.Tx]) *event.Recorder[*sqlate.Tx] {
@@ -410,7 +425,7 @@ func TestStateRequiresTheLinksOfTheRecord(t *testing.T) {
 		{"a missing directory", parentID, false, nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			got, err := changes.State(&records{restricted: c.restricted})(t.Context(), nil, access.Resource{Type: "directory", ID: c.id})
+			got, err := changes.State(&records{restricted: c.restricted}, &grants{})(t.Context(), nil, access.Resource{Type: "directory", ID: c.id}, access.Subject{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -422,8 +437,8 @@ func TestStateRequiresTheLinksOfTheRecord(t *testing.T) {
 }
 
 func TestStateRequiresAFilesParentAlone(t *testing.T) {
-	state := changes.State(&records{})
-	got, err := state(t.Context(), nil, access.Resource{Type: "file", ID: fileID})
+	state := changes.State(&records{}, &grants{})
+	got, err := state(t.Context(), nil, access.Resource{Type: "file", ID: fileID}, access.Subject{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -435,37 +450,45 @@ func TestStateRequiresAFilesParentAlone(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("updates %+v, want %+v", got, want)
 	}
-	if got, err := state(t.Context(), nil, access.Resource{Type: "file", ID: childID}); err != nil || got != nil {
+	if got, err := state(t.Context(), nil, access.Resource{Type: "file", ID: childID}, access.Subject{}); err != nil || got != nil {
 		t.Errorf("a missing file: %+v, %v, want nothing", got, err)
 	}
 }
 
 func TestStateFails(t *testing.T) {
 	unreachable := errors.New("the database is unreachable")
-	if _, err := changes.State(&records{err: unreachable})(t.Context(), nil, child); !errors.Is(err, unreachable) {
+	if _, err := changes.State(&records{err: unreachable}, &grants{})(t.Context(), nil, child, access.Subject{}); !errors.Is(err, unreachable) {
 		t.Errorf("error %v, want %v", err, unreachable)
 	}
-	if _, err := changes.State(&records{err: unreachable})(t.Context(), nil, access.Resource{Type: "file", ID: fileID}); !errors.Is(err, unreachable) {
+	if _, err := changes.State(&records{err: unreachable}, &grants{})(t.Context(), nil, access.Resource{Type: "file", ID: fileID}, access.Subject{}); !errors.Is(err, unreachable) {
 		t.Errorf("a file: error %v, want %v", err, unreachable)
 	}
-	if updates, err := changes.State(&records{})(t.Context(), nil, access.Resource{Type: "group", ID: childID}); err == nil {
+	if updates, err := changes.State(&records{}, &grants{})(t.Context(), nil, access.Resource{Type: "group", ID: childID}, access.Subject{}); err == nil {
 		t.Errorf("a group's state is %+v, want an error", updates)
 	}
 }
 
 func TestConstructorsRequireEachDependency(t *testing.T) {
 	f := newFixture(t)
-	r, recorder := &records{}, newRecorder(f.sink)
+	lacking := func(drop func(*changes.Dependencies)) func() {
+		return func() {
+			d := f.over(f.records)
+			drop(&d)
+			changes.New(d, changes.Options{})
+		}
+	}
 	for _, c := range []struct {
 		name string
 		new  func()
 		want string
 	}{
-		{"database", func() { changes.New(nil, r, recorder, f.applier, changes.Options{}) }, "changes: New requires a Beginner"},
-		{"tree", func() { changes.New(f.db, nil, recorder, f.applier, changes.Options{}) }, "changes: New requires a Tree"},
-		{"recorder", func() { changes.New(f.db, r, nil, f.applier, changes.Options{}) }, "changes: New requires a Recorder"},
-		{"applier", func() { changes.New(f.db, r, recorder, nil, changes.Options{}) }, "changes: New requires an Applier"},
-		{"state's tree", func() { changes.State(nil) }, "changes: State requires a Tree"},
+		{"database", lacking(func(d *changes.Dependencies) { d.DB = nil }), "changes: New requires a DB"},
+		{"tree", lacking(func(d *changes.Dependencies) { d.Tree = nil }), "changes: New requires a Tree"},
+		{"grants", lacking(func(d *changes.Dependencies) { d.Grants = nil }), "changes: New requires Grants"},
+		{"recorder", lacking(func(d *changes.Dependencies) { d.Recorder = nil }), "changes: New requires a Recorder"},
+		{"applier", lacking(func(d *changes.Dependencies) { d.Applier = nil }), "changes: New requires an Applier"},
+		{"state's tree", func() { changes.State(nil, f.grants) }, "changes: State requires a Tree"},
+		{"state's grants", func() { changes.State(f.records, nil) }, "changes: State requires Grants"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			defer func() {

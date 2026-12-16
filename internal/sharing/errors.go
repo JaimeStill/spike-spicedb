@@ -10,6 +10,10 @@ var (
 	// not an empty list. The error wraps the cause too.
 	ErrUnanswered = errors.New("sharing: the access engine did not answer")
 
+	// ErrLastOwner refuses to revoke or lower the root's last owner who is a
+	// user, in a grant of its own.
+	ErrLastOwner = errors.New("sharing: the root would have no user as its owner")
+
 	// ErrCursor refuses a cursor that this item's access list did not issue, or
 	// that the access engine no longer continues.
 	ErrCursor = errors.New("sharing: the cursor does not continue this list")

@@ -12,7 +12,8 @@
 //     [Applier.Handle], and the handler's bound [Applier.HandleBound].
 //   - [Options] sets the Applier's timeout and the handler's delay.
 //   - [State] is the service's function that reads an item's record.
-//   - [Change] names the item to apply and the relationships it left.
+//   - [Change] names the item to apply, the relationships it left, and the
+//     subject it is narrowed to, if any.
 //   - [ErrOtherItem] refuses a relationship that isn't the item's.
 //
 // # Construction

@@ -24,8 +24,9 @@ import (
 // ctx.Err.
 //
 // Data that doesn't decode to a whole Change is refused at once, with an
-// error marked [event.Permanent]: malformed JSON, no item, a relationship in
-// Left with a part missing, or, matching [ErrOtherItem], one of another item.
+// error marked [event.Permanent]: malformed JSON, no item, a subject or a
+// relationship in Left with a part missing, or, matching [ErrOtherItem], a
+// relationship of another item.
 // Handle marks no other failure, whether PostgreSQL's, the access engine's, or
 // the [State]'s, because the change still has to be applied: a relay retries
 // the event until it succeeds.
@@ -76,6 +77,9 @@ func decode(data []byte) (Change, error) {
 	}
 	if err := ownLeft(change); err != nil {
 		return Change{}, err
+	}
+	if s := change.Subject; s != (access.Subject{}) && (s.Type == "" || s.ID == "") {
+		return Change{}, fmt.Errorf("a subject with a part missing: %+v", s)
 	}
 	for _, r := range change.Left {
 		if !whole(r) {

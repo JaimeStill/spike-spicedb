@@ -104,7 +104,7 @@ func (h heldSink) Write(ctx context.Context, tx *sqlate.Tx, events ...event.Even
 
 func (s *subject) serviceHolding(a changes.Applier, recorded func() error) *changes.Service {
 	recorder := event.NewRecorder(heldSink{s.box.Sink(), recorded}, "integration", event.Options{Clock: longAgo})
-	return changes.New(s.records.DB(), s.records, recorder, a, changes.Options{})
+	return changes.New(s.dependencies(s.records, recorder, a), changes.Options{})
 }
 
 func unreachableSpiceDB(t *testing.T) *spicedb.Client {

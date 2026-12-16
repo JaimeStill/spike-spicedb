@@ -67,17 +67,18 @@ Start from an empty stack, with `mise run db:reset` and then `mise run db:up`, i
 
 - You removed a grant or changed the tree in that file. The program deletes the one grant it revokes
   and nothing else.
-- You renamed, moved, restricted, or unrestricted part of its tree through
-  [the service](#run-the-service). The program writes its own tree's links without reading what the
-  service changed, so it can let the readers above into a directory recorded as restricted.
+- You renamed, moved, restricted, or unrestricted part of its tree, or changed a grant on it,
+  through [the service](#run-the-service). The program writes its own links and grants without
+  reading what the service changed, so it can open a restricted directory or give back a revoked
+  grant.
 
 ## Run the service
 
-The service reads the tree over HTTP, lists who has access to its directories and files, creates,
-renames, and moves them, and restricts and unrestricts its directories. In the same process, a relay
-applies each recorded change to SpiceDB again, so a change that SpiceDB missed still reaches it. The
-service writes no grant, so run the scenario first: it makes `olivia` the root's owner. Then, with
-the stack running:
+The service reads the tree over HTTP, lists who has access to its directories and files, grants and
+revokes that access, creates, renames, and moves them, and restricts and unrestricts its
+directories. In the same process, a relay applies each recorded change to SpiceDB again, so a change
+that SpiceDB missed still reaches it. Run the scenario first: it makes `olivia` the root's owner.
+Then, with the stack running:
 
 ```sh
 mise run serve
@@ -159,16 +160,16 @@ mise run test:integration
   limit, and past it. It checks them again as directories are restricted and moved, grants change,
   and items, users, and groups are deleted. It restricts and unrestricts directories through
   [internal/changes](internal/changes), each test in a database of its own, and stalls one request
-  while a later one changes the same directory. It runs the relay one pass at a time: over events
-  out of order or replayed, after SpiceDB was unreachable, and after a timed-out write lands late.
-  It compares each list with SpiceDB's own checks. It runs the service and reads a tree through it
-  as callers who may and may not see each item, with SpiceDB reachable and cut off. It lists who has
-  access to directories and files, and compares each list with SpiceDB's own checks. It creates
-  directories and files through the service, down to the level limit, renames and moves them, races
-  moves and creates at that limit, restricts and unrestricts directories, changes an item between a
-  request's check and its commit, and interrupts the built program while its relay holds an event.
-  It prints the depth it measured and how a shallow grant beside a chain too deep answered, which
-  [the ontology](docs/ontology.md) records.
+  while a later one changes the same directory. It runs the relay over events out of order or
+  replayed, after an outage, and after a timed-out write lands late. It runs the service and reads a
+  tree through it as callers who may and may not see each item, with SpiceDB reachable and cut off.
+  It compares each list, who has access included, with SpiceDB's own checks. It grants and revokes
+  access, stalls a grant while its revoke commits, and races two removals of the root's owners. It
+  creates directories and files down to the level limit, renames and moves them, races moves and
+  creates at that limit, restricts and unrestricts directories, changes an item between a request's
+  check and its commit, and interrupts the built program while its relay holds an event. It prints
+  the depth it measured and how a shallow grant beside a chain too deep answered, which [the
+  ontology](docs/ontology.md) records.
 
 The mise task builds and starts two stacks of PostgreSQL and SpiceDB, because the conformance and
 integration suites each write a schema, and one replaces the other. The `go-access/postgres` suite

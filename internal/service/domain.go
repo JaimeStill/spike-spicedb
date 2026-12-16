@@ -54,12 +54,18 @@ func (n *Nodes) newTree(s *graph.Scope) (*tree.Service, error) {
 
 func (n *Nodes) newApplier(s *graph.Scope) (*accesspg.Applier, error) {
 	records := s.Use(n.Tree)
-	return accesspg.New(records.DB(), s.Use(n.Relationships), changes.State(records), accesspg.Options{Timeout: applyTimeout}), nil
+	return accesspg.New(records.DB(), s.Use(n.Relationships), changes.State(records, s.Use(n.Sharing)), accesspg.Options{Timeout: applyTimeout}), nil
 }
 
 func (n *Nodes) newChanges(s *graph.Scope) (*changes.Service, error) {
 	records := s.Use(n.Tree)
-	return changes.New(records.DB(), records, s.Use(n.Recorder), s.Use(n.Applier), changes.Options{LevelLimit: s.Use(n.Config).LevelLimit}), nil
+	return changes.New(changes.Dependencies{
+		DB:       records.DB(),
+		Tree:     records,
+		Grants:   s.Use(n.Sharing),
+		Recorder: s.Use(n.Recorder),
+		Applier:  s.Use(n.Applier),
+	}, changes.Options{LevelLimit: s.Use(n.Config).LevelLimit}), nil
 }
 
 func (n *Nodes) newLists(s *graph.Scope) (*lists.Service, error) {

@@ -98,6 +98,8 @@ type unguarded struct{ *tree.Service }
 
 func (unguarded) Hold(context.Context, sqlate.Session, string, int64) error { return nil }
 
+func (unguarded) HoldFile(context.Context, sqlate.Session, string, int64) error { return nil }
+
 func (u unguarded) Placement(ctx context.Context, session sqlate.Session, id string) (tree.Placement, error) {
 	p, err := u.Service.Placement(ctx, session, id)
 	p.Version = firstVersion
@@ -136,6 +138,14 @@ func (c comparing) Hold(ctx context.Context, _ sqlate.Session, id string, versio
 	return err
 }
 
+func (c comparing) HoldFile(ctx context.Context, _ sqlate.Session, id string, version int64) error {
+	f, err := c.FilePlacement(ctx, c.DB(), id)
+	if err == nil && f.Version != version {
+		err = tree.ErrStale
+	}
+	return err
+}
+
 type interruptedReader struct {
 	access.Reader
 	between <-chan func()
@@ -160,11 +170,19 @@ func interruptedBy(between <-chan func()) func(*service.App) {
 }
 
 func changesOver(over func(*tree.Service) changes.Tree, opts changes.Options) func(*service.App) {
+	return changesWith(func(records *tree.Service, d *changes.Dependencies) { d.Tree = over(records) }, opts)
+}
+
+func changesWith(replace func(*tree.Service, *changes.Dependencies), opts changes.Options) func(*service.App) {
 	return func(a *service.App) {
 		n := a.Nodes()
 		a.Graph().Replace(n.Changes, func(s *graph.Scope) (*changes.Service, error) {
 			records := s.Use(n.Tree)
-			return changes.New(records.DB(), over(records), s.Use(n.Recorder), s.Use(n.Applier), opts), nil
+			d := changes.Dependencies{
+				DB: records.DB(), Tree: records, Grants: s.Use(n.Sharing), Recorder: s.Use(n.Recorder), Applier: s.Use(n.Applier),
+			}
+			replace(records, &d)
+			return changes.New(d, opts), nil
 		})
 	}
 }
@@ -235,7 +253,7 @@ func TestAnEditWaitsForAChangeToCommit(t *testing.T) {
 				}
 				committing := newGate(t)
 				recorder := event.NewRecorder(heldSink{s.box.Sink(), committing.hold}, "integration", event.Options{Clock: longAgo})
-				unrestricted := unrestricting.start(s, changes.New(s.records.DB(), c.over(s.records), recorder, s.applier(provider), changes.Options{}))
+				unrestricted := unrestricting.start(s, changes.New(s.dependencies(c.over(s.records), recorder, s.applier(provider)), changes.Options{}))
 				receive(t, "recorded unrestrict", committing.arrived)
 
 				edited := make(chan error, 1)

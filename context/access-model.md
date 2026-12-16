@@ -19,14 +19,12 @@ rules they give, the write order for each change, and the depth a check can reac
 [The ontology](../docs/ontology.md#rules) covers how access flows, how a restricted directory stops
 it, and what an owner above one can do. [The service](../docs/service.md#what-a-refusal-reveals)
 says what a refused caller learns. The lists show an owner above a restricted directory that
-directory by name only, and leave it out of everyone else's pages and totals
-([the lists](../docs/lists.md)).
+directory by name only, and leave it out of everyone else's pages and totals ([the
+lists](../docs/lists.md)). An owner above one can grant itself access, and every grant and revoke
+made through the service is [logged in PostgreSQL](../docs/libraries.md#grants-and-the-access-log).
 
-Planned beyond them, for the task `sharing`:
-
-- An owner above a restricted directory may grant itself access, and the grant is a recorded
-  change. A grant is [one SpiceDB write](../docs/ontology.md#the-write-order-for-each-change) that
-  PostgreSQL doesn't record, so `sharing` settles whether it leaves a record there.
+Planned beyond them, for the task `sharing`: the service creates groups, changes their members, and
+grants to them. Until then it refuses a grant to a group, because nothing shows that one exists.
 
 ## Lists
 
@@ -53,6 +51,6 @@ after the first:
 4. Every write returns a freshness token, and every check accepts one.
 5. Raw relationship reads stay out of the everyday interface. `go-access` offers one, through a
    front of its own ([Reading relationships](../docs/libraries.md#reading-relationships)), and only
-   the list of who has access uses it.
+   the list of who has access and the rule that the root keeps an owner use it.
 6. Bulk checks are offered beside single ones, and every lookup takes a limit.
 7. IDs are UUIDs. The schema is versioned with the service and tested in the check.

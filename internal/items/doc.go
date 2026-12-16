@@ -4,18 +4,19 @@
 //
 //   - Service opens a directory or a file, lists a directory's page, what is
 //     shared with the caller, and what the caller's search finds, creates,
-//     renames, and moves a directory or a file, and restricts and unrestricts a
-//     directory, and lists who has access to either. New builds it over its
+//     renames, and moves a directory or a file, restricts and unrestricts a
+//     directory, and lists, grants, and revokes access to either. New builds it over its
 //     Dependencies: the tree's session, go-access's Authority, and packages
 //     lists, changes, and sharing.
 //   - Directory and File are the records opening and creating return.
 //   - CreateDirectory and CreateFile are what creating takes, Rename what
-//     renaming does, and Move what moving does.
+//     renaming does, and Move what moving does. Grant and Revoke are what
+//     those take, each with its Holder, a user or a group.
 //   - Routes returns the HTTP routes, one group for each resource.
 //   - ErrNotFound and ErrForbidden are the two refusals, and ErrUnanswered
 //     reports a check that failed.
-//   - InvalidError refuses a name, a type, or the id of a directory to move
-//     into.
+//   - InvalidError refuses a name, a type, the id of a directory to move
+//     into, or the holder or the role of a grant.
 //   - NotAppliedError is a change that is recorded and not yet applied, and
 //     NotAppliedType is the type of the problem that answers it.
 //
@@ -30,11 +31,12 @@
 // of it checks share, and reads the grants fully consistent.
 //
 // A create, a restrict, and an unrestrict carry the version their directory's
-// record had before the check, and a move the version its new directory's had.
-// Each is refused if that directory has been moved, renamed, or marked for
-// deletion since. A rename and a move take the item's own version from the
-// caller, and are refused if the item isn't at it, but only after the check, so
-// a wrong version reveals nothing to a caller who may not see the item.
+// record had before the check, a grant and a revoke their item's, and a move its
+// new directory's. Each is refused if that item has been moved, renamed, or
+// marked for deletion since. A rename and a move take the item's own version
+// from the caller, and are refused if the item isn't at it, but only after the
+// check, so a wrong version reveals nothing to a caller who may not see the
+// item.
 //
 // The package reaches the access engine only through go-access, and names no
 // provider.

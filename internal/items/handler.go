@@ -57,6 +57,10 @@ type handler struct {
 //   - POST /directories/{id}/restrict restricts a directory, and POST
 //     /directories/{id}/unrestrict lets it inherit again. Each takes no body
 //     and answers 204.
+//   - POST /directories/{id}/grant and POST /files/{id}/grant give a user one
+//     role on the item, and POST /directories/{id}/revoke and POST
+//     /files/{id}/revoke take back a user's or a group's. Each takes a JSON
+//     object, a [Grant] or a [Revoke], and answers 204.
 //   - GET /shared is one page of what is shared with the caller.
 //   - GET /search?q= is one page of what the caller's search finds; with no
 //     q it finds every item the caller may see.
@@ -83,10 +87,14 @@ func Routes(service *Service, logger *slog.Logger) []*web.Group {
 	directories.HandleErr("POST", "/{id}/files", h.createFile)
 	directories.HandleErr("POST", "/{id}/restrict", onDirectory(service.Restrict))
 	directories.HandleErr("POST", "/{id}/unrestrict", onDirectory(service.Unrestrict))
+	directories.HandleErr("POST", "/{id}/grant", onItem(directoryType, service.Grant))
+	directories.HandleErr("POST", "/{id}/revoke", onItem(directoryType, service.Revoke))
 	directories.HandleErr("POST", "/{id}/rename", atVersion(directoryType, service.Rename))
 	directories.HandleErr("POST", "/{id}/move", atVersion(directoryType, service.Move))
 	files.HandleErr("GET", "/{id}", h.openFile)
 	files.HandleErr("GET", "/{id}/access", h.accessList(fileType))
+	files.HandleErr("POST", "/{id}/grant", onItem(fileType, service.Grant))
+	files.HandleErr("POST", "/{id}/revoke", onItem(fileType, service.Revoke))
 	files.HandleErr("POST", "/{id}/rename", atVersion(fileType, service.Rename))
 	files.HandleErr("POST", "/{id}/move", atVersion(fileType, service.Move))
 	shared.HandleErr("GET", "", h.sharedWithMe)
@@ -214,6 +222,24 @@ func onDirectory(run func(ctx context.Context, caller, id string) error) func(ht
 			return err
 		}
 		if err := run(r.Context(), identity.Caller(r.Context()), id); err != nil {
+			return err
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return nil
+	}
+}
+
+func onItem[T any](itemType string, run func(ctx context.Context, caller string, item access.Resource, command T) error) func(http.ResponseWriter, *http.Request) error {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		id, err := web.PathUUID(r, "id")
+		if err != nil {
+			return err
+		}
+		command, err := web.DecodeJSON[T](w, r, maxCommandBytes)
+		if err != nil {
+			return err
+		}
+		if err := run(r.Context(), identity.Caller(r.Context()), access.Resource{Type: itemType, ID: id}, command); err != nil {
 			return err
 		}
 		w.WriteHeader(http.StatusNoContent)
@@ -387,9 +413,11 @@ func problem(err error) (web.Problem, bool) {
 	case errors.Is(err, tree.ErrVersionMismatch):
 		return web.Problem{Status: http.StatusPreconditionFailed, Detail: "the item is not at the version If-Match names"}, true
 	case errors.Is(err, tree.ErrStale):
-		return web.Problem{Status: http.StatusConflict, Detail: "a directory the request names changed while the request was being checked"}, true
+		return web.Problem{Status: http.StatusConflict, Detail: "an item the request names changed while the request was being checked"}, true
 	case errors.Is(err, blobfs.ErrCycle):
 		return web.Problem{Status: http.StatusConflict, Detail: "a directory can't move into itself or a directory beneath it"}, true
+	case errors.Is(err, sharing.ErrLastOwner):
+		return web.Problem{Status: http.StatusConflict, Detail: "the root directory must keep an owner who is a user, in a grant of their own"}, true
 	case errors.Is(err, changes.ErrTooDeep):
 		return web.Problem{Status: http.StatusConflict, Detail: "a directory would be below the level limit"}, true
 	case errors.Is(err, blobfs.ErrNameTaken), errors.Is(err, blobfs.ErrDeleting):
