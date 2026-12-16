@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"fmt"
 	"net/http"
+	"net/url"
 	"reflect"
 	"strings"
 	"sync"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/standards-lab/blobfs"
 	"github.com/standards-lab/go-core/config"
+	"github.com/standards-lab/go-core/graph"
 	"github.com/standards-lab/go-core/lifecycle"
 	"github.com/standards-lab/go-core/process/processtest"
 	"github.com/standards-lab/go-web-sdk"
@@ -224,6 +226,42 @@ type page struct {
 	Total int
 	More  bool
 	Next  string
+}
+
+type cursorPage[T any] struct {
+	Items []T
+	Size  int
+	Total *int
+	More  bool
+	Next  string
+}
+
+func readPage[T any](t *testing.T, s running, caller, path string, size int, cursor string) cursorPage[T] {
+	t.Helper()
+	path = fmt.Sprintf("%s?size=%d&cursor=%s", path, size, url.QueryEscape(cursor))
+	got := webtest.Decode[cursorPage[T]](t, s.as(t, caller, path), http.StatusOK)
+	if len(got.Items) > size || got.Size != size || got.More != (got.Next != "") || got.More && len(got.Items) != size {
+		t.Fatalf("GET %s: %+v", path, got)
+	}
+	return got
+}
+
+func readList[T any](t *testing.T, s running, caller, path string, size int) (all []T, total *int) {
+	t.Helper()
+	for cursor, more := "", true; more; {
+		page := readPage[T](t, s, caller, path, size, cursor)
+		all, total, cursor, more = append(all, page.Items...), page.Total, page.Next, page.More
+	}
+	return all, total
+}
+
+func substituteWriter(over func(access.Writer) access.Writer) func(*service.App) {
+	return func(a *service.App) {
+		n := a.Nodes()
+		a.Graph().Replace(n.Relationships, func(s *graph.Scope) (*access.Relationships, error) {
+			return access.NewRelationships(over(s.Use(n.AccessProvider))), nil
+		})
+	}
 }
 
 func expectLists(t *testing.T, what string, read func() (matched bool, got string)) {

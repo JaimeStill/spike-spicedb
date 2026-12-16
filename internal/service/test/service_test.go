@@ -85,7 +85,7 @@ func TestTheServerStartsAfterEveryStep(t *testing.T) {
 	}
 }
 
-func TestStartupVerifiesTheApplierTheListsAndTheItems(t *testing.T) {
+func TestStartupVerifiesEveryPackagesStatements(t *testing.T) {
 	a := service.New(config(t), io.Discard)
 	pool, recorder := sqltest.Open(t)
 	a.Graph().Replace(a.Nodes().Database, func(s *graph.Scope) (*database.DB, error) {
@@ -102,11 +102,11 @@ func TestStartupVerifiesTheApplierTheListsAndTheItems(t *testing.T) {
 		t.Fatalf("Start: %v, want %v", err, refusal)
 	}
 	for name, statement := range map[string]string{
-		"the applier's lock":   "lock_item",
-		"the lists' search":    "search",
-		"the items' open file": "open_file",
-		"the access log's":     "newest",
-		"the groups' hold":     "hold",
+		"the applier's lock":      "lock_item",
+		"the lists' search":       "search",
+		"the items' open file":    "open_file",
+		"the access log's newest": "newest",
+		"the groups' hold":        "hold",
 	} {
 		if !strings.Contains(err.Error(), statement+": refused") {
 			t.Errorf("a database that refuses every statement doesn't refuse %s, %s:\n%v", name, statement, err)

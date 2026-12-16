@@ -345,15 +345,12 @@ func TestTheServiceRefusesToRenameOrMove(t *testing.T) {
 func TestARenameWritesNothingToSpiceDBAndNoEvent(t *testing.T) {
 	t.Parallel()
 	var writes atomic.Int64
-	s := serveTree(t, func(a *service.App) {
-		n := a.Nodes()
-		a.Graph().Replace(n.Relationships, func(scope *graph.Scope) (*access.Relationships, error) {
-			return access.NewRelationships(hookedWriter{scope.Use(n.AccessProvider), func() error {
-				writes.Add(1)
-				return nil
-			}}), nil
-		})
-	})
+	s := serveTree(t, substituteWriter(func(w access.Writer) access.Writer {
+		return hookedWriter{w, func() error {
+			writes.Add(1)
+			return nil
+		}}
+	}))
 	s.addArchive(t)
 	editor := newID()
 	s.grant(t, access.Touch, directoryResource(blobfs.RootID), "editor", userSubject(editor))

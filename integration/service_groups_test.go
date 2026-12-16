@@ -61,24 +61,11 @@ func (s running) remove(t *testing.T, caller, group string, member access.Subjec
 	return s.changeMember(t, caller, group, "remove", member)
 }
 
-type memberPage struct {
-	Items []listedReference
-	Size  int
-	Total *int
-	More  bool
-	Next  string
-}
-
 func (s *servedTree) membersOf(t *testing.T, group string, size int) []listedReference {
 	t.Helper()
-	members := []listedReference{}
-	for cursor, more := "", true; more; {
-		path := fmt.Sprintf("%s/members?size=%d&cursor=%s", groupPath(group), size, url.QueryEscape(cursor))
-		page := webtest.Decode[memberPage](t, s.as(t, s.owner, path), http.StatusOK)
-		if len(page.Items) > size || page.More != (page.Next != "") || page.More && len(page.Items) != size || page.Total != nil {
-			t.Fatalf("the members, %d to a page: %+v", size, page)
-		}
-		members, cursor, more = append(members, page.Items...), page.Next, page.More
+	members, total := readList[listedReference](t, s.running, s.owner, groupPath(group)+"/members", size)
+	if total != nil {
+		t.Errorf("the members have the total %d, want none", *total)
 	}
 	return members
 }
@@ -194,33 +181,22 @@ func TestAMemberListPagesUsersAndGroups(t *testing.T) {
 	}
 	expectMembers(t, s.membersOf(t, empty, 10))
 
-	first := webtest.Decode[memberPage](t, s.as(t, s.owner, groupPath(group)+"/members?size=2"), http.StatusOK)
-	next := "/members?size=10&cursor=" + url.QueryEscape(first.Next)
-	_ = s.as(t, s.owner, groupPath(empty)+next).Problem(t, http.StatusBadRequest)
+	first := readPage[listedReference](t, s.running, s.owner, groupPath(group)+"/members", 2, "")
+	_ = s.as(t, s.owner, groupPath(empty)+"/members?cursor="+url.QueryEscape(first.Next)).Problem(t, http.StatusBadRequest)
 	s.remove(t, s.owner, group, userSubject(want[4].ID)).Expect(t, http.StatusNoContent)
-	rest := webtest.Decode[memberPage](t, s.as(t, s.owner, groupPath(group)+next), http.StatusOK)
+	rest := readPage[listedReference](t, s.running, s.owner, groupPath(group)+"/members", 10, first.Next)
 	expectMembers(t, append(first.Items, rest.Items...), slices.Clone(want)...)
 	expectMembers(t, s.membersOf(t, group, 10), slices.Clone(want[:4])...)
 }
 
-type groupPage struct {
-	Items []groups.Group
-	Total int
-	More  bool
-	Next  string
-}
-
 func (s *servedTree) allGroups(t *testing.T, caller string, size int) []groups.Group {
 	t.Helper()
-	all := []groups.Group{}
-	for cursor, more := "", true; more; {
-		page := webtest.Decode[groupPage](t, s.as(t, caller, fmt.Sprintf("/api/groups?size=%d&cursor=%s", size, url.QueryEscape(cursor))), http.StatusOK)
-		if all = append(all, page.Items...); len(page.Items) > size || page.More != (page.Next != "") || page.More && len(page.Items) != size || len(all) > page.Total {
-			t.Fatalf("the groups, %d to a page: %+v", size, page)
-		}
-		if cursor, more = page.Next, page.More; !more && len(all) != page.Total {
-			t.Errorf("%d groups are listed, and the total is %d", len(all), page.Total)
-		}
+	all, total := readList[groups.Group](t, s.running, caller, "/api/groups", size)
+	if total == nil {
+		t.Fatal("the groups have no total")
+	}
+	if *total != len(all) {
+		t.Errorf("%d groups are listed, and the total is %d", len(all), *total)
 	}
 	return all
 }
@@ -257,7 +233,7 @@ func TestEveryGroupHasANameOfItsOwn(t *testing.T) {
 	s.createGroup(t, "équipe")
 	other := s.createGroup(t, "staff")
 	for _, path := range []string{"/api/groups", groupPath(other) + "/rename"} {
-		for _, name := range []string{"équipe", "équipe"} {
+		for _, name := range []string{"équipe", "e\u0301quipe"} {
 			_ = s.nameGroup(t, s.owner, path, name).Problem(t, http.StatusConflict)
 		}
 		for _, name := range []string{"", " ", "a\nb", strings.Repeat("a", 256)} {

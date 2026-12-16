@@ -160,6 +160,8 @@ func TestARemovedGroupNeedsNoUUID(t *testing.T) {
 	if w.Code != http.StatusNoContent {
 		t.Errorf("status %d, want %d: %s", w.Code, http.StatusNoContent, w.Body)
 	}
+	st.expect(t, "hold group "+groupID, "take legacy/team out of "+groupID,
+		`log that olivia made group:legacy/team#member "" on `+groupID, "record "+groupID, "apply "+groupID)
 }
 
 func TestListingGroupsAsksNothing(t *testing.T) {
@@ -176,28 +178,28 @@ func TestListingGroupsAsksNothing(t *testing.T) {
 
 func TestAMalformedRequestAboutGroupsAsksNothing(t *testing.T) {
 	for name, c := range map[string]struct{ method, target, body, reason string }{
-		"a create with no body":            {http.MethodPost, "/api/groups", ``, ""},
-		"a create with no name":            {http.MethodPost, "/api/groups", `{}`, "name"},
-		"a create with a line break":       {http.MethodPost, "/api/groups", `{"name":"a\nb"}`, "control characters"},
-		"a create that chooses its id":     {http.MethodPost, "/api/groups", `{"name":"staff","id":"` + groupID + `"}`, ""},
-		"a rename to nothing":              {http.MethodPost, groupTarget + "/rename", `{"name":""}`, "name"},
-		"a rename of no UUID":              {http.MethodPost, "/api/groups/staff/rename", `{"name":"everyone"}`, ""},
-		"an add with no member":            {http.MethodPost, groupTarget + "/add", `{}`, "member.kind"},
-		"an add of a directory":            {http.MethodPost, groupTarget + "/add", memberBody("directory", directoryID), "member.kind"},
-		"a removal of a directory":         {http.MethodPost, groupTarget + "/remove", memberBody("directory", directoryID), "member.kind"},
-		"an add of a group by its name":    {http.MethodPost, groupTarget + "/add", memberBody("group", "staff"), "member.id"},
-		"an add of a group in capitals":    {http.MethodPost, groupTarget + "/add", memberBody("group", strings.ToUpper(innerID)), "member.id"},
-		"a removal of every group":         {http.MethodPost, groupTarget + "/remove", memberBody("group", "*"), "member.id"},
-		"an add of every user":             {http.MethodPost, groupTarget + "/add", memberBody("user", "*"), "member.id"},
-		"an add of no one":                 {http.MethodPost, groupTarget + "/add", memberBody("user", ""), "member.id"},
-		"an add with a role":               {http.MethodPost, groupTarget + "/add", `{"member":{"kind":"user","id":"nora"},"role":"owner"}`, ""},
-		"an add to no UUID":                {http.MethodPost, "/api/groups/staff/add", memberBody("user", "nora"), ""},
-		"the members of no UUID":           {http.MethodGet, "/api/groups/staff/members", "", ""},
-		"the members by a filter":          {http.MethodGet, groupTarget + "/members?kind=user", "", "kind"},
-		"too many members":                 {http.MethodGet, groupTarget + "/members?size=1001", "", "size"},
-		"the groups by a filter":           {http.MethodGet, "/api/groups?name=staff", "", "name"},
-		"the groups from a forged cursor":  {http.MethodGet, "/api/groups?cursor=forged", "", "cursor"},
-		"the groups in an order it names ": {http.MethodGet, "/api/groups?sort=name", "", ""},
+		"a create with no body":           {http.MethodPost, "/api/groups", ``, ""},
+		"a create with no name":           {http.MethodPost, "/api/groups", `{}`, "name"},
+		"a create with a line break":      {http.MethodPost, "/api/groups", `{"name":"a\nb"}`, "control characters"},
+		"a create that chooses its id":    {http.MethodPost, "/api/groups", `{"name":"staff","id":"` + groupID + `"}`, ""},
+		"a rename to nothing":             {http.MethodPost, groupTarget + "/rename", `{"name":""}`, "name"},
+		"a rename of no UUID":             {http.MethodPost, "/api/groups/staff/rename", `{"name":"everyone"}`, ""},
+		"an add with no member":           {http.MethodPost, groupTarget + "/add", `{}`, "member.kind"},
+		"an add of a directory":           {http.MethodPost, groupTarget + "/add", memberBody("directory", directoryID), "member.kind"},
+		"a removal of a directory":        {http.MethodPost, groupTarget + "/remove", memberBody("directory", directoryID), "member.kind"},
+		"an add of a group by its name":   {http.MethodPost, groupTarget + "/add", memberBody("group", "staff"), "member.id"},
+		"an add of a group in capitals":   {http.MethodPost, groupTarget + "/add", memberBody("group", strings.ToUpper(innerID)), "member.id"},
+		"a removal of every group":        {http.MethodPost, groupTarget + "/remove", memberBody("group", "*"), "member.id"},
+		"an add of every user":            {http.MethodPost, groupTarget + "/add", memberBody("user", "*"), "member.id"},
+		"an add of no one":                {http.MethodPost, groupTarget + "/add", memberBody("user", ""), "member.id"},
+		"an add with a role":              {http.MethodPost, groupTarget + "/add", `{"member":{"kind":"user","id":"nora"},"role":"owner"}`, ""},
+		"an add to no UUID":               {http.MethodPost, "/api/groups/staff/add", memberBody("user", "nora"), ""},
+		"the members of no UUID":          {http.MethodGet, "/api/groups/staff/members", "", ""},
+		"the members by a filter":         {http.MethodGet, groupTarget + "/members?kind=user", "", "kind"},
+		"too many members":                {http.MethodGet, groupTarget + "/members?size=1001", "", "size"},
+		"the groups by a filter":          {http.MethodGet, "/api/groups?name=staff", "", "name"},
+		"the groups from a forged cursor": {http.MethodGet, "/api/groups?cursor=forged", "", "cursor"},
+		"the groups in an order it names": {http.MethodGet, "/api/groups?sort=name", "", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e, st := &engine{allowed: administers}, &store{}

@@ -10,9 +10,9 @@ import (
 	"testing"
 
 	v1 "github.com/authzed/authzed-go/proto/authzed/api/v1"
-	"github.com/standards-lab/go-web-sdk/webtest"
 
 	access "github.com/JaimeStill/spike-spicedb/go-access"
+	"github.com/JaimeStill/spike-spicedb/internal/sharing"
 )
 
 type listedReference struct{ Kind, ID string }
@@ -23,33 +23,16 @@ type listedGrant struct {
 	ManageOnly bool `json:"manage_only"`
 }
 
-type accessPage struct {
-	Items []listedGrant
-	Size  int
-	Total *int
-	More  bool
-	Next  string
-}
-
-func accessPath(item string, size int, cursor string) string {
-	return fmt.Sprintf("%s/access?size=%d&cursor=%s", item, size, url.QueryEscape(cursor))
-}
-
-func (s *servedTree) accessPage(t *testing.T, caller, path string, size int, cursor string) accessPage {
+func (s *servedTree) accessPage(t *testing.T, caller, path string, size int, cursor string) cursorPage[listedGrant] {
 	t.Helper()
-	got := webtest.Decode[accessPage](t, s.as(t, caller, accessPath(s.paths[path], size, cursor)), http.StatusOK)
-	if len(got.Items) > size || got.Size != size || got.More != (got.Next != "") || got.More && len(got.Items) != size || got.Total != nil {
-		t.Fatalf("the access to %s, %d to a page: %+v", path, size, got)
-	}
-	return got
+	return readPage[listedGrant](t, s.running, caller, s.paths[path]+"/access", size, cursor)
 }
 
 func (s *servedTree) accessTo(t *testing.T, caller, path string, size int) []listedGrant {
 	t.Helper()
-	var grants []listedGrant
-	for cursor, more := "", true; more; {
-		page := s.accessPage(t, caller, path, size, cursor)
-		grants, cursor, more = append(grants, page.Items...), page.Next, page.More
+	grants, total := readList[listedGrant](t, s.running, caller, s.paths[path]+"/access", size)
+	if total != nil {
+		t.Errorf("the access to %s has the total %d, want none", path, *total)
 	}
 	return grants
 }
@@ -87,14 +70,7 @@ func shareTree(t *testing.T) sharedTree {
 	t.Helper()
 	s := sharedTree{servedTree: serveTree(t), known: holders{}, grants: map[string][]listedGrant{},
 		editor: newID(), keeper: newID(), inner: newID(), member: newID(), staff: newID()}
-	resource := func(path string) access.Resource {
-		if path == "/payroll/salaries.md" || path == "/projects/roadmap.md" {
-			return access.Resource{Type: "file", ID: s.id(path)}
-		}
-		return directoryResource(s.id(path))
-	}
-	team := access.Subject{Type: "group", ID: s.staff, Relation: "member"}
-	s.grant(t, access.Touch, access.Resource{Type: "group", ID: s.staff}, "member", userSubject(s.member))
+	s.grant(t, access.Touch, sharing.GroupResource(s.staff), "member", userSubject(s.member))
 	for _, g := range []struct {
 		path, role string
 		holder     access.Subject
@@ -102,13 +78,13 @@ func shareTree(t *testing.T) sharedTree {
 		{"/", "owner", userSubject(s.owner)},
 		{"/", "editor", userSubject(s.editor)},
 		{"/", "viewer", userSubject(s.viewer)},
-		{"/projects", "viewer", team},
+		{"/projects", "viewer", sharing.Group(s.staff)},
 		{"/payroll", "owner", userSubject(s.keeper)},
 		{"/payroll", "viewer", userSubject(s.insider)},
 		{"/payroll/salaries.md", "viewer", userSubject(s.fileReader)},
 		{"/payroll/payslips", "viewer", userSubject(s.inner)},
 	} {
-		on := resource(g.path)
+		on := s.resource(g.path)
 		s.grant(t, access.Touch, on, g.role, g.holder)
 		s.known[g.holder.ID] = true
 		s.grants[g.path] = append(s.grants[g.path], listedGrant{
@@ -249,6 +225,10 @@ func TestAnAccessListShowsAnAppliedChangeAtOnce(t *testing.T) {
 	}
 }
 
+func continued(cursor string) string {
+	return "/access?size=1&cursor=" + url.QueryEscape(cursor)
+}
+
 func TestAChangeBetweenTwoPagesOfAnAccessList(t *testing.T) {
 	t.Parallel()
 	const path = "/payroll/payslips"
@@ -281,14 +261,14 @@ func TestAChangeBetweenTwoPagesOfAnAccessList(t *testing.T) {
 			s := shareTree(t)
 			first := s.accessPage(t, s.keeper, path, 1, "")
 			c.between(t, s)
-			s.as(t, s.keeper, accessPath(s.paths[path], 1, first.Next)).Expect(t, c.want)
+			s.as(t, s.keeper, s.paths[path]+continued(first.Next)).Expect(t, c.want)
 		})
 	}
 	t.Run("a cursor continues no other item's list", func(t *testing.T) {
 		t.Parallel()
 		s := shareTree(t)
 		first := s.accessPage(t, s.keeper, path, 1, "")
-		_ = s.as(t, s.keeper, accessPath(s.paths["/payroll"], 1, first.Next)).Problem(t, http.StatusBadRequest)
+		_ = s.as(t, s.keeper, s.paths["/payroll"]+continued(first.Next)).Problem(t, http.StatusBadRequest)
 	})
 	t.Run("a grant revoked after the list reached its directory is still shown", func(t *testing.T) {
 		t.Parallel()

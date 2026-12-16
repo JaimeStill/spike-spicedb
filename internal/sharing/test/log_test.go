@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/standards-lab/blobfs"
 	"github.com/standards-lab/sqlate"
@@ -198,22 +200,25 @@ func TestKeepingAnOwnerReportsWhyItFailed(t *testing.T) {
 	if err := s.KeepOwner(t.Context(), session(t, sqltest.Response{Err: down}), e); !errors.Is(err, down) || errors.Is(err, sharing.ErrUnanswered) {
 		t.Errorf("PostgreSQL fails: got %v, want %v alone", err, down)
 	}
-	stalled := &deadlined{}
-	s, err := sharing.New(session(t), access.NewInspector(stalled))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.KeepOwner(t.Context(), session(t, newest()), e); !errors.Is(err, context.DeadlineExceeded) || !stalled.bounded {
-		t.Errorf("an engine that stalls: got %v with a deadline %v, want its own deadline to end it", err, stalled.bounded)
-	}
 }
 
-type deadlined struct {
-	engine
-	bounded bool
+type stalled struct{ engine }
+
+func (*stalled) ReadRelationships(ctx context.Context, _ access.Freshness, _ access.Inspection) (access.RelationshipPage, error) {
+	<-ctx.Done()
+	return access.RelationshipPage{}, ctx.Err()
 }
 
-func (d *deadlined) ReadRelationships(ctx context.Context, _ access.Freshness, _ access.Inspection) (access.RelationshipPage, error) {
-	_, d.bounded = ctx.Deadline()
-	return access.RelationshipPage{}, context.DeadlineExceeded
+func TestKeepingAnOwnerGivesUpOnAStalledEngine(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, err := sharing.New(session(t), access.NewInspector(&stalled{}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		began := time.Now()
+		err = s.KeepOwner(t.Context(), session(t, newest()), sharing.Entry{On: directory(blobfs.RootID), Holder: user("olivia")})
+		if waited := time.Since(began); !errors.Is(err, sharing.ErrUnanswered) || !errors.Is(err, context.DeadlineExceeded) || waited != 2*time.Second {
+			t.Errorf("got %v after %v, want ErrUnanswered for its deadline after 2s", err, waited)
+		}
+	})
 }

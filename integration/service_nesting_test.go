@@ -11,7 +11,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/standards-lab/go-core/graph"
 	"github.com/standards-lab/go-core/process/processtest"
 	"github.com/standards-lab/go-web-sdk/webtest"
 	"github.com/standards-lab/sqlate"
@@ -19,7 +18,6 @@ import (
 	access "github.com/JaimeStill/spike-spicedb/go-access"
 	"github.com/JaimeStill/spike-spicedb/internal/changes"
 	"github.com/JaimeStill/spike-spicedb/internal/items"
-	"github.com/JaimeStill/spike-spicedb/internal/service"
 	"github.com/JaimeStill/spike-spicedb/internal/sharing"
 	"github.com/JaimeStill/spike-spicedb/internal/tree"
 )
@@ -327,14 +325,9 @@ func serveTreeWhereARemovalStaysUnapplied(t *testing.T) (s *servedTree, outer, i
 	t.Helper()
 	var held atomic.Value
 	held.Store("")
-	s = serveTree(t, func(a *service.App) {
-		n := a.Nodes()
-		a.Graph().Replace(n.Relationships, func(scope *graph.Scope) (*access.Relationships, error) {
-			return access.NewRelationships(refusingWriter{scope.Use(n.AccessProvider), func(item access.Resource) bool {
-				return item.ID == held.Load()
-			}}), nil
-		})
-	})
+	s = serveTree(t, substituteWriter(func(w access.Writer) access.Writer {
+		return refusingWriter{w, func(item access.Resource) bool { return item.ID == held.Load() }}
+	}))
 	pair := s.nestedChain(t, 2)
 	outer, inner = pair[0], pair[1]
 	held.Store(outer)

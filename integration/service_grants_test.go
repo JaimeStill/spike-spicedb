@@ -184,7 +184,7 @@ func TestAnImportedGrantStaysUntilItIsChanged(t *testing.T) {
 		t.Run(path, func(t *testing.T) {
 			item, staff, member := s.resource(path), sharing.Group(newID()), newID()
 			imported, other := userSubject(newID()), userSubject(newID())
-			s.grant(t, access.Touch, access.Resource{Type: "group", ID: staff.ID}, "member", userSubject(member))
+			s.grant(t, access.Touch, sharing.GroupResource(staff.ID), "member", userSubject(member))
 			for _, holder := range []access.Subject{imported, staff} {
 				s.grant(t, access.Touch, item, "viewer", holder)
 				s.grant(t, access.Touch, item, "editor", holder)
@@ -499,17 +499,14 @@ func TestTheRootKeepsItsLastOwner(t *testing.T) {
 func TestAnOwnersRemovalCountsOnceItIsRecorded(t *testing.T) {
 	t.Parallel()
 	var down atomic.Bool
-	s, known := serveTreeWithOwnRoot(t, func(a *service.App) {
-		n := a.Nodes()
-		a.Graph().Replace(n.Relationships, func(scope *graph.Scope) (*access.Relationships, error) {
-			return access.NewRelationships(hookedWriter{scope.Use(n.AccessProvider), func() error {
-				if down.Load() {
-					return errors.New("SpiceDB takes no write")
-				}
-				return nil
-			}}), nil
-		})
-	})
+	s, known := serveTreeWithOwnRoot(t, substituteWriter(func(w access.Writer) access.Writer {
+		return hookedWriter{w, func() error {
+			if down.Load() {
+				return errors.New("SpiceDB takes no write")
+			}
+			return nil
+		}}
+	}))
 	root, rootPath := directoryResource(blobfs.RootID), s.paths["/"]
 	olivia, omar, oscar := userSubject(s.owner), userSubject(newID()), userSubject(newID())
 	known.add(omar.ID, oscar.ID)
