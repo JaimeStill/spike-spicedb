@@ -13,122 +13,92 @@
 5. [x] libraries
 6. [x] reliable-writes
 7. [x] service
-8. [ ] proof
-9. [ ] answer
+8. [ ] sharing
+9. [ ] deletes
+10. [ ] proof
+11. [ ] answer
 
-## Task brief · service
+## Task brief · sharing
 
 **Problem**
 
-No program serves the access model, the lists, or the reliable writes. Evidence items 5 and 6 need a
-service that reaches SpiceDB only through the libraries and keeps the API rules, and `proof` needs
-one to measure.
+The service can't change who has access: grants and groups are written by test and scenario programs
+straight to SpiceDB. Nobody can see who has access to an item, nothing enforces the group half of API
+rule 1, and a timed-out grant can land after its revoke with nothing to correct it.
 
 **Behaviors**
 
-1. One process serves the HTTP API and runs the relay. Before listening, it migrates and verifies
-   PostgreSQL, the applier's lock statement included, and writes the SpiceDB schema. Any failure
-   stops startup and names the step. Liveness and readiness probes need no caller.
-2. Shutdown has 20 s: requests drain first, then the relay finishes its event in hand, then the
-   stores close. Each request is limited to 10 s.
-3. A development header names the caller: exactly one value, 1 to 128 letters, digits, `-`, or `_`.
-   Anything else is 401. The service starts only when a setting explicitly allows this header and
-   the listen address is loopback, and it logs a warning that callers aren't authenticated.
-4. Every route's check is fully consistent and names that operation's own permission. Lists take the
-   fastest answer. A refused operation is 403 if the caller can open or manage the item, else 404. An
-   item that is missing, pending, or being deleted is 404, and a malformed id is 400.
-5. A check that fails with an error is 503, and nothing is recorded.
-6. Opening a directory or file returns its record: id, parent, name, and version, plus a directory's
-   restriction or a file's type and size.
-7. Three lists, a directory's page, shared with me, and search, return entries, an exact total, and a
-   cursor. A directory's page follows behavior 4; the others are empty for a caller with no grants. A
-   name-only entry has its id, name, kind, and a name-only mark, and counts in the total. A bad
-   cursor or size is 400. A caller past the grant cap gets 409, never a partial list.
-8. Creating a directory or file checks `create` on the parent. A new directory inherits access.
-   Nobody gets a grant, the creator included.
-9. A file is a record without bytes. Its row is inserted, made available, and recorded with its event
-   in one transaction. The caller must give its type, and its size is 0.
-10. A rename checks `rename`. It changes no relationship, so it records no event and writes
-    nothing to SpiceDB.
-11. A move checks `move` on the item and `create` on the destination, and keeps the name. Its event
-    names the old `parent` and, for a directory, the old `access_parent`, read under the tree lock.
-    A move to the item's current directory is 400. A cycle or a taken name is 409.
-12. Restrict and unrestrict check their own permissions and keep their present results, including
-    when repeated. The root can't be renamed, moved, restricted, or unrestricted.
-13. Each change compares versions in its transaction, under a lock held until commit:
-    - Rename and move require the item's version in `If-Match`: 428 when missing, 412 when stale.
-    - Create guards the parent, move also guards the destination, and restrict and unrestrict guard
-      the directory. Each uses the version read before its check, and a difference is 409.
-14. When a create, move, restrict, or unrestrict commits but isn't applied, the answer is 503 with a
-    problem type of its own that gives the item's id and says the change is recorded and will be
-    applied. The relay applies it.
-15. The state function requires `parent` alone for a file. A directory's rule is unchanged, and a
-    missing item requires nothing.
-16. A create or move that would put a directory below the level limit is 409, with nothing recorded.
-    The limit is a setting from 1 to 32, 32 by default. A move counts the destination's level, the
-    directory, and the deepest directory beneath it. Files add no level. Directory
-    creates and moves take one tree lock, so concurrent ones can't pass the limit together.
-17. The check refuses an import of the SpiceDB provider outside composition roots, the provider's own
-    module, and tests.
-
-**What the version guard covers**
-
-At commit, each guarded item has not been moved, renamed, or marked for deletion since its check.
-Documented as remaining, because these can still change in between:
-
-- a grant or group membership revoked;
-- an ancestor moved or restricted;
-- the item or the destination itself restricted, which doesn't change its version.
-
-So a request past its check can finish under access just lost. The next check sees a revoke at once,
-and a tree change once it is applied.
+1. A caller with `share` on a directory or file can grant `viewer`, `editor`, or `owner` on it to a
+   user or a group, and can revoke access. An owner above a restricted directory can grant itself
+   access this way.
+2. A user or group holds at most one role on an item. A new grant replaces the old role in one
+   SpiceDB write. A revoke names the user or group, not a role.
+3. Repeating a grant or a revoke succeeds and applies it again.
+4. Each change to a grant, a membership, or a nesting commits one log entry (who, what, when) and one
+   outbox event in one transaction, then is applied to SpiceDB. Log entries are never updated.
+5. A change that commits but isn't applied answers the service's existing "recorded, not yet applied"
+   503, and the relay applies it. Applying writes the newest recorded state, so a late, repeated, or
+   reordered event does no harm.
+6. A grant or membership with no log entry, such as an imported one, stays until it is changed
+   through the service.
+7. No access decision and no list reads the log.
+8. The root's last direct user owner can't be revoked or given a lower role: 409. An owner through a
+   group doesn't count. A removal recorded but not yet applied counts as removed. Changes to the
+   root's owners run one at a time.
+9. A caller with `share` on an item can list its access in pages: each grant's user or group, role,
+   and the item or directory it was made on. Grants above a restricted directory appear only for
+   owners, marked as able to manage and not open.
+10. Owners of the root can create and rename groups and change their members, through a permission of
+    its own checked on the root. Others get 403.
+11. Owners of the root can list a group's direct members, users and groups, in pages. Any caller can
+    list groups' ids and names.
+12. A group inside itself, directly or through others, is 409. So is a nesting that would make a
+    chain of more than 10 groups, counting groups above and below. Concurrent nestings can't pass
+    either limit together.
+13. Granting to a group that doesn't exist, or adding a member to one, is refused with nothing
+    recorded. An item being deleted can't be granted on.
+14. The access list and the member list are fully consistent, so each shows an applied change at once.
+15. `go-access` gains one paged read of a resource's own relationships, apart from its decision
+    reads. The SpiceDB provider implements it, and the conformance suite covers its paging, limit,
+    and freshness.
 
 **Test seams**
 
-- The HTTP handler over stub access interfaces, with no SpiceDB. Each route asks for exactly its
-  permissions, never a relation (API rule 3).
-- The HTTP handler over a real PostgreSQL and SpiceDB, with grants written through `go-access`: every
-  operation, allowed and refused, on inheriting and restricted directories and their files; each 503;
-  and each version conflict, forced between the check and the commit.
-- Level limit (API rule 1's directory half): a create racing a move, and two racing moves, forced by
-  observed lock waits, never by sleeping. Each case is shown to fail without the lock.
-- Creates and moves of both kinds converge after a SpiceDB outage and after an earlier move's event
-  is replayed.
-- Evidence item 5: the import graph of every service package below the composition root holds neither
-  the provider, SpiceDB's client, nor gRPC. The composition root's holds the provider, which shows
-  the test can fail.
-- The process stops cleanly while the relay holds an event, and that event is applied.
+- The HTTP handler over stub access interfaces: each route asks for exactly its own permission.
+- The HTTP handler over real PostgreSQL and SpiceDB: each change allowed and refused, and each list.
+- Forced interleavings, by observed lock waits and never by sleeping: a late grant landing after its
+  revoke, two racing nestings, and two removals of the root's owners. Each is shown to fail without
+  its protection.
+- A SpiceDB outage during a grant, a revoke, a membership change, and a nesting: all converge.
+- The conformance suite, with a defective provider failing each new case.
+- The schema's assertions for the new permission.
 
 **Slices**
 
-Each slice leaves `mise run check` passing and corrects the documentation it makes false.
+Each leaves `mise run check` passing and corrects the documentation it makes false.
 
-1. **Reading.** The process, the development header, opening, the three lists, the import rule, and
-   its test. blobfs's migration creates the root, and the scenario program grants its first owner.
-   Demo: run the scenario, then read its tree through the service as owner, viewer, and stranger.
-2. **Restricting.** Restrict and unrestrict with their guards, both 503s, the relay in the process,
-   and the drain. Demo: a restrict that SpiceDB misses answers 503, and the relay closes the
-   directory.
-3. **Creating.** Directories and files, the state function for files, and the level limit. Demo: a
-   33rd level is refused.
-4. **Renaming and moving.** Both kinds, with the guards, the subtree's height, and the races. Demo: a
-   moved directory changes who can read it.
+1. **Who has access.** The new `go-access` read, its provider and conformance cases, and the item's
+   access list. Demo: run the scenario, then list access on an inheriting and a restricted directory.
+2. **Granting and revoking.** The log, the apply and relay path, one role per item, and the last-owner
+   rule. Demo: an owner grants itself access to a restricted directory; a grant that SpiceDB misses
+   is applied later.
+3. **Groups.** The new permission, groups, user members, and the group and member lists. Demo: adding
+   a person to a group opens what the group was granted.
+4. **Nesting.** Group links derived from PostgreSQL, both refusals, and the races. Demo: an 11th
+   nested group is refused.
 
-Documentation:
-
-- **README:** how to run the service and its relay.
-- **The libraries as designed:** the running relay, the applier's verification, files' state, and
-  what the version guard leaves open.
-- **The access model as tested:** create and move as built, and who enforces each cap.
-- **The access model note:** the 403 and 404 rule, and API rule 1's group half moving to `sharing`.
-- **Evidence and capability map:** items 3, 5, and 6 as far as proved, and the service as built.
+Documentation: the service's routes and errors; the ontology's write order, which says that grants
+live in SpiceDB alone; the libraries page; API rules 1 and 5; the standard against copying
+relationships, with the log's exception; and the evidence and capability map, with `deletes` as its
+own entry.
 
 **Out of scope**
 
-- Grants, revokes, groups, and deletes: `sharing`.
-- File bytes and changing contents.
-- Authentication, and an OpenAPI document.
-- Deleting old outbox rows, and measurements.
+- Deleting files, directories, and groups, and the sweeper: `deletes`.
+- Expanding groups into every person with access.
+- A route that reads the log, and deleting old log or outbox rows.
+- Filling groups from an identity provider, and checking that a user id exists.
+- Measurements: `proof`.
 
 **Door**
 
@@ -141,7 +111,13 @@ Two-way. Nothing is released, and the databases can be rebuilt.
 - lists: the lists start from `LookupResources` on `granted`; rejected `LookupResources` on `view` (unbounded under a grant on the root), a SQL page filtered by `CheckBulkPermissions` (no exact total), Materialize (AuthZed Dedicated only), and OpenFGA's `ListObjects` (capped).
 - lists: rejected a closure table; the recursive query over blobfs's `parent_id` stands unless measurements require one.
 - lists: the seeded tree-and-grants generator here replaces spike-access-model's `dataset`, which models units and documents and has no tag; `proof` reuses it.
-- service: grants, revokes, groups with their nesting cap, and deletes are a task of their own, `sharing`, which a `plan` session adds before `proof`. It settles how the group cap sees the nesting, whether a deleted item's grants are removed, and whether a grant leaves a record in PostgreSQL.
+- sharing: PostgreSQL keeps an append-only log of access changes, and no access decision or list reads it; rejected no record (a timed-out grant can outlive its revoke), a table of current grants (a copy of SpiceDB's relationships), and SpiceDB's Watch API (it corrects nothing).
+- sharing: PostgreSQL is the record of groups and their nesting, and the root's owners administer them; rejected nesting in SpiceDB alone (the cap would need an unlimited subject lookup) and an owner per group.
+- sharing: the access list shows grants as given, never every person with access, because SpiceDB's `LookupSubjects` has no limit or cursor.
+- deletes: deleting a directory deletes everything in it: go-database's sweeper runs blobfs's sweep, which clears each item's relationships before removing its row. The sweeper, not the relay, retries it.
+- deletes: `changes.State` must require nothing of an item being deleted, or a replayed event could restore a link between its cleanup and its row's removal.
+- deletes: a group is deleted in one request, with its members still in it.
+- deletes: rejected a scan of SpiceDB for relationships of missing items, which a write landing after the cleanup could leave; `answer` names the gap.
 - service: rejected an owner grant for an item's creator: each would count toward the creator's 10,000-grant list cap, and PostgreSQL has no record to restore it from.
 - service: files are records without bytes; rejected an object store, because no evidence item concerns content.
 - service: an owner above a restricted directory may move it but can't open it, so it has no route to the version `If-Match` needs; the self-grant `sharing` plans would close this.
@@ -149,5 +125,5 @@ Two-way. Nothing is released, and the databases can be rebuilt.
 ## Pending edits
 
 - coordinator · context/auth-strategy.md §2 and §4, and docs/auth-strategy.md "The scope pattern": they expect a published SQL scope pattern; `go-access/postgres` publishes none, because `Authority.Gather` is the shared half and each list names its own id sets.
-- coordinator · context/auth-strategy.md §9: it has grant writes emit events through go-messaging's outbox; with grants in SpiceDB alone, no PostgreSQL transaction commits a grant with its event, so §9 must have the service record each grant in PostgreSQL too, or drop the commitment.
+- coordinator · context/auth-strategy.md §9: its commitment that grant writes emit events holds with grants in SpiceDB: `sharing` commits each grant's log entry and its outbox event in one PostgreSQL transaction, before SpiceDB is written. §9 should name that log.
 - coordinator · context/auth-strategy.md §10 and docs/auth-strategy.md "An externalized relationship store": they count a permanent dual write, with a strictly serialized relay and a reconciliation job, against a relationship store; creates, moves, restricts, and unrestricts converge with neither, by writing SpiceDB from PostgreSQL's record under a lock on the item, except for the cases docs/libraries.md lists under "What remains".
