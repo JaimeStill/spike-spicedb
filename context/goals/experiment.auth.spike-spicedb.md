@@ -1,8 +1,8 @@
 # goal · experiment.auth.spike-spicedb
 
-- **State:** idle
-- **Task:** none
-- **Branch:** none
+- **State:** building
+- **Task:** sharing
+- **Branch:** sharing
 
 ## Tasks
 
@@ -103,6 +103,10 @@ own entry.
 **Door**
 
 Two-way. Nothing is released, and the databases can be rebuilt.
+
+## Progress
+
+slices 0/4 committed · standards — · spec — · editor —
 
 ## Decisions
 
