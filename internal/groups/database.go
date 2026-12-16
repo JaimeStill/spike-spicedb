@@ -28,6 +28,9 @@ type store struct {
 	nestStmt        query.Statement
 	unnestStmt      query.Statement
 	nestedStmt      query.Rows[bool]
+	deleteStmt      query.Statement
+	dueStmt         query.Rows[string]
+	forgetStmt      query.Statement
 }
 
 type chain struct {
@@ -57,6 +60,9 @@ func newStore() (*store, error) {
 		nestStmt:        stmts.Statement("nest"),
 		unnestStmt:      stmts.Statement("unnest"),
 		nestedStmt:      stmts.Statement("nested").Scan(query.Scalar[bool]),
+		deleteStmt:      stmts.Statement("delete"),
+		dueStmt:         stmts.Statement("due").Scan(query.Scalar[string]),
+		forgetStmt:      stmts.Statement("forget"),
 	}, nil
 }
 
@@ -126,4 +132,17 @@ func (st *store) unnest(ctx context.Context, sess sqlate.Session, groupID, membe
 
 func (st *store) nested(ctx context.Context, sess sqlate.Session, groupID, memberID string) (bool, error) {
 	return st.nestedStmt.One(ctx, sess, query.Args{"group_id": groupID, "member_id": memberID})
+}
+
+func (st *store) delete(ctx context.Context, sess sqlate.Session, id string) (int64, error) {
+	return st.deleteStmt.Exec(ctx, sess, query.Args{"id": id})
+}
+
+func (st *store) due(ctx context.Context, sess sqlate.Session, after string, opts SweepOptions) ([]string, error) {
+	return st.dueStmt.All(ctx, sess, query.Args{"after": after, "age": opts.Age.Seconds(), "most": opts.Batch})
+}
+
+func (st *store) forget(ctx context.Context, sess sqlate.Session, id string) error {
+	_, err := st.forgetStmt.Exec(ctx, sess, query.Args{"id": id})
+	return err
 }

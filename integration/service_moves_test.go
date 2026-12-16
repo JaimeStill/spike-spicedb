@@ -656,6 +656,10 @@ func (r resent) Apply(ctx context.Context, _ accesspg.Change) (string, error) {
 	return r.writer.Write(ctx, r.write)
 }
 
+func (r resent) Clear(ctx context.Context, item access.Resource) (string, error) {
+	return r.writer.Clear(ctx, item)
+}
+
 func (r resent) Handle(ctx context.Context, _ event.Event) error {
 	_, err := r.writer.Write(ctx, r.write)
 	return err

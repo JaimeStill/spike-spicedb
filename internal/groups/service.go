@@ -103,9 +103,14 @@ func (s *Service) Find(ctx context.Context, session sqlate.Session, id string) (
 
 // Hold keeps the group with id from being deleted or given another name until
 // session's transaction ends, so session must be one. It waits for a
-// transaction that is doing either, and a missing group is [ErrNotFound].
-// Holders of one group don't wait on each other.
+// transaction that is doing either, and a missing group is [ErrNotFound], as is
+// an id that isn't a UUID as [Service.Create] writes one, in lower case, which
+// the access engine can hold and no record here does. Holders of one group don't
+// wait on each other.
 func (s *Service) Hold(ctx context.Context, session sqlate.Session, id string) error {
+	if parsed, err := uuid.Parse(id); err != nil || parsed.String() != id {
+		return fmt.Errorf("groups: hold %s: %w", id, ErrNotFound)
+	}
 	if err := found(s.store.hold(ctx, session, id)); err != nil {
 		return fmt.Errorf("groups: hold %s: %w", id, err)
 	}
@@ -204,6 +209,58 @@ func (s *Service) EnsureNested(ctx context.Context, groupID, memberID string) er
 		return struct{}{}, s.Nest(ctx, tx, groupID, memberID)
 	}, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	return err
+}
+
+// Delete removes the group with id, and the records of which groups it is inside
+// and which are inside it, through session, whose transaction holds the lock of
+// [Service.LockNesting]. It waits for the transactions that hold the group. From
+// the commit the group's name is free, and [Service.Sweep] finds the group until
+// its cleanup in the access engine is done. A missing group is [ErrNotFound].
+func (s *Service) Delete(ctx context.Context, session sqlate.Session, id string) error {
+	deleted, err := s.store.delete(ctx, session, id)
+	if err == nil && deleted == 0 {
+		err = ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("groups: delete %s: %w", id, err)
+	}
+	return nil
+}
+
+// Sweep runs one pass over the deleted groups that opts.Age covers: it clears
+// each, then forgets it. It reports whether another pass can do more. A group it
+// can't clear or forget stays, and the pass goes on and returns those failures
+// joined. Ending ctx ends the pass, and a later one takes what is left.
+func (s *Service) Sweep(ctx context.Context, opts SweepOptions) (bool, error) {
+	var failed []error
+	forgotten, after := 0, uuid.Nil().String()
+	for {
+		due, err := s.store.due(ctx, s.db, after, opts)
+		if err != nil {
+			return false, errors.Join(append(failed, fmt.Errorf("groups: sweep: %w", err))...)
+		}
+		for _, id := range due {
+			err := opts.Clear(ctx, id)
+			if err == nil {
+				err = s.store.forget(ctx, s.db, id)
+			}
+			if err != nil {
+				failed = append(failed, fmt.Errorf("groups: sweep %s: %w", id, err))
+			} else {
+				forgotten++
+			}
+			if ctx.Err() != nil {
+				return false, errors.Join(failed...)
+			}
+			if forgotten == opts.Batch {
+				return true, errors.Join(failed...)
+			}
+			after = id
+		}
+		if len(due) < opts.Batch {
+			return false, errors.Join(failed...)
+		}
+	}
 }
 
 // List returns one page of every group, ordered by name. A cursor the list

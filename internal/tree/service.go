@@ -141,7 +141,7 @@ func (s *Service) FilePlacement(ctx context.Context, session sqlate.Session, fil
 	if err != nil {
 		return Placement{}, fmt.Errorf("tree: placement of file %s: %w", fileID, err)
 	}
-	return Placement{ID: f.ID, ParentID: &f.DirectoryID, Name: f.Name, Version: f.Version}, nil
+	return Placement{ID: f.ID, ParentID: &f.DirectoryID, Name: f.Name, Version: f.Version, Deleting: f.Status == blobfs.StatusDeleting}, nil
 }
 
 // MoveDirectory moves the directory placed at from into the directory with
@@ -165,6 +165,80 @@ func (s *Service) MoveDirectory(ctx context.Context, tx *sqlate.Tx, from Placeme
 func (s *Service) MoveFile(ctx context.Context, session sqlate.Session, from Placement, directoryID, name string) (blobfs.File, error) {
 	moved, err := s.blobs.Files.Move(ctx, session, from.ID, data.FileMove{DirectoryID: directoryID, Name: name, Version: from.Version})
 	return moved, from.refused(err)
+}
+
+// DeleteFile marks the file with fileID as being deleted, in tx. From tx's
+// commit, no list holds the file and every operation on it is refused, and
+// [Service.PurgeFile] can remove its row. Two deletes of one file run one at a
+// time, and only the first succeeds.
+//
+// A file no longer at version is [ErrVersionMismatch], and one that is missing
+// or already being deleted, alone or with its directory, blobfs.ErrNotFound.
+func (s *Service) DeleteFile(ctx context.Context, tx *sqlate.Tx, fileID string, version int64) error {
+	expected := data.VersionOptions{Version: version}
+	err := s.blobs.Files.Hold(ctx, tx, fileID, expected)
+	if err == nil {
+		_, err = s.blobs.Files.Delete(ctx, tx, fileID, expected)
+	}
+	if errors.Is(err, blobfs.ErrDeleting) {
+		err = fmt.Errorf("%w: %v", blobfs.ErrNotFound, err)
+	}
+	if err = (Placement{ID: fileID}).refused(err); err != nil {
+		return fmt.Errorf("tree: delete file %s: %w", fileID, err)
+	}
+	return nil
+}
+
+// DeleteDirectory marks the directory with directoryID, and every directory and
+// file beneath it, as being deleted, in tx. From tx's commit, no list holds any
+// of them and every operation on them is refused, and [Service.Sweep] removes
+// their rows, the directory's last. It takes the tree lock until tx ends, before
+// it changes a row, so two deletes of one directory run one at a time, and only
+// the first succeeds.
+//
+// A directory no longer at version is [ErrVersionMismatch], one that is missing
+// or already being deleted blobfs.ErrNotFound, and the root
+// blobfs.ErrRootDirectory. None of them marks anything.
+func (s *Service) DeleteDirectory(ctx context.Context, tx *sqlate.Tx, directoryID string, version int64) error {
+	marked, err := s.blobs.Directories.MarkDeleting(ctx, tx, directoryID, data.VersionOptions{Version: version})
+	if err == nil && marked.Directories == 0 {
+		err = blobfs.ErrNotFound
+	}
+	if err = (Placement{ID: directoryID}).refused(err); err != nil {
+		return fmt.Errorf("tree: delete directory %s: %w", directoryID, err)
+	}
+	return nil
+}
+
+// PurgeFile removes the row of the file with fileID, which a committed
+// [Service.DeleteFile] marked, through session, so its name is free in its
+// directory. A row already gone is success. The caller first clears what
+// depends on the file.
+func (s *Service) PurgeFile(ctx context.Context, session sqlate.Session, fileID string) error {
+	if err := s.blobs.Files.Purge(ctx, session, fileID); err != nil {
+		return fmt.Errorf("tree: purge file %s: %w", fileID, err)
+	}
+	return nil
+}
+
+// Sweep runs one pass that finishes deletes: it clears and removes the files
+// and directories beneath each directory being deleted, then that directory,
+// and then the files opts.Age covers. It reports whether another pass can do
+// more. An item it can't clear or remove stays, as does each directory above
+// it, and the pass goes on and returns those failures joined. Ending ctx ends
+// the pass, and a later one goes on from there.
+func (s *Service) Sweep(ctx context.Context, opts SweepOptions) (bool, error) {
+	swept, err := s.blobs.Sweep(ctx, s.db, clearingStore{opts.ClearFile}, data.SweepOptions{
+		Batch:          opts.Batch,
+		StaleOlderThan: opts.Age,
+		OnRemoveDirectory: func(ctx context.Context, _ *sqlate.Tx, directory blobfs.Directory) error {
+			return opts.ClearDirectory(ctx, directory.ID)
+		},
+	})
+	if err != nil {
+		return swept.More, fmt.Errorf("tree: sweep: %w", err)
+	}
+	return swept.More, nil
 }
 
 func (p Placement) refused(err error) error {
@@ -225,6 +299,20 @@ func (s *Service) Height(ctx context.Context, session sqlate.Session, directoryI
 func (s *Service) Hold(ctx context.Context, session sqlate.Session, directoryID string, version int64) error {
 	current, err := s.store.hold(ctx, session, directoryID)
 	if err := unchanged(current, version, err); err != nil {
+		return fmt.Errorf("tree: hold %s: %w", directoryID, err)
+	}
+	return nil
+}
+
+// HoldAtAnyVersion keeps the directory with directoryID as [Service.Hold] does,
+// whatever its version. A missing directory is blobfs.ErrNotFound, and one that
+// is being deleted is held.
+func (s *Service) HoldAtAnyVersion(ctx context.Context, session sqlate.Session, directoryID string) error {
+	_, err := s.store.hold(ctx, session, directoryID)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = blobfs.ErrNotFound
+	}
+	if err != nil {
 		return fmt.Errorf("tree: hold %s: %w", directoryID, err)
 	}
 	return nil

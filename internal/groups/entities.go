@@ -1,8 +1,10 @@
 package groups
 
 import (
+	"context"
 	"fmt"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -47,6 +49,22 @@ type Listing struct {
 
 	// Total is the exact count of every group.
 	Total int
+}
+
+// SweepOptions are what one [Service.Sweep] does. Every field is required.
+type SweepOptions struct {
+	// Batch is the most groups the pass forgets.
+	Batch int
+
+	// Age is how long ago a group must have been deleted for the pass to take
+	// it. A write to the access engine that timed out before the delete can land
+	// until then, and the pass removes it.
+	Age time.Duration
+
+	// Clear removes everything the access engine holds about the group with id,
+	// and runs before the group is forgotten. After an error the group stays for
+	// a later pass, so Clear must be safe to repeat.
+	Clear func(ctx context.Context, id string) error
 }
 
 // Cursor is an opaque position in the list of groups, issued as Listing.Next.

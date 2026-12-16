@@ -28,6 +28,7 @@ const (
 	createPermission     = "create"
 	renamePermission     = "rename"
 	movePermission       = "move"
+	deletePermission     = "delete"
 	sharePermission      = "share"
 	restrictPermission   = "restrict"
 	unrestrictPermission = "unrestrict"
@@ -286,6 +287,46 @@ func (s *Service) move(ctx context.Context, caller string, item access.Resource,
 	return moved, outcome(found.ID, err)
 }
 
+// DeleteFile deletes the file with id, for a caller who may delete it. From
+// then on the file is missing to every operation and every list, and its name
+// is free.
+//
+// version is refused as [Service.Rename] refuses it. A file deleted while the
+// caller is being checked is blobfs.ErrNotFound. Neither deletes the file. A
+// changes.ErrUncertain means that it may be deleted. A changes.ErrNotCleared
+// means that it is, and that its name may still be taken until the sweeper
+// finishes the cleanup.
+func (s *Service) DeleteFile(ctx context.Context, caller, id string, version int64) error {
+	found, err := s.permit(ctx, caller, deletePermission, access.Resource{Type: fileType, ID: id})
+	if err == nil {
+		err = s.deps.Changes.DeleteFile(ctx, found.ID, version)
+	}
+	if err != nil {
+		return fmt.Errorf("items: delete file %s: %w", id, err)
+	}
+	return nil
+}
+
+// DeleteDirectory deletes the directory with id and everything in it, for a
+// caller who may delete it. That caller manages all it holds, what it can't open
+// included. From then on each of them is missing to every operation and every
+// list. The sweeper then frees the directory's name.
+//
+// version is refused as [Service.Rename] refuses it, and the root is
+// changes.ErrRoot. A directory deleted while the caller is being checked is
+// blobfs.ErrNotFound. None of them deletes anything. A changes.ErrUncertain
+// means that the directory may be deleted.
+func (s *Service) DeleteDirectory(ctx context.Context, caller, id string, version int64) error {
+	found, err := s.permit(ctx, caller, deletePermission, access.Resource{Type: directoryType, ID: id})
+	if err == nil {
+		err = s.deps.Changes.DeleteDirectory(ctx, found.ID, version)
+	}
+	if err != nil {
+		return fmt.Errorf("items: delete directory %s: %w", id, err)
+	}
+	return nil
+}
+
 type located struct {
 	access.Resource
 	version int64
@@ -411,6 +452,25 @@ func (s *Service) RenameGroup(ctx context.Context, caller, id string, n NameGrou
 	err := s.administerGroups(ctx, caller, n, func() error { return s.deps.Changes.RenameGroup(ctx, id, n.Name) })
 	if err != nil {
 		return fmt.Errorf("items: rename group %s: %w", id, err)
+	}
+	return nil
+}
+
+// DeleteGroup deletes the group with id, for a caller who may administer groups,
+// with its members still in it. Its members lose what it was granted, every list
+// of groups and of grants loses the group, and its name is free. It takes no
+// version, and a missing group is groups.ErrNotFound.
+//
+// A [NotAppliedError] means that the group is deleted, and that its members may
+// keep what it was granted until the sweeper finishes. A changes.ErrUncertain
+// means that it may be deleted.
+func (s *Service) DeleteGroup(ctx context.Context, caller, id string) error {
+	err := s.permitGroups(ctx, caller)
+	if err == nil {
+		err = outcome(id, s.deps.Changes.DeleteGroup(ctx, id))
+	}
+	if err != nil {
+		return fmt.Errorf("items: delete group %s: %w", id, err)
 	}
 	return nil
 }

@@ -352,7 +352,11 @@ func TestTheServiceRefusesAGrantOnAnItemThatChangedSinceItsCheck(t *testing.T) {
 								t.Errorf("the %s wasn't %s: %v", k.name, e.name, err)
 							}
 						}
-						s.grantRole(t, s.owner, k.path(id), holder, "viewer").Expect(t, c.status)
+						status, roles := c.status, c.recorded
+						if e.name == marking.name && c.recorded > 0 {
+							status, roles = http.StatusNotFound, 0
+						}
+						s.grantRole(t, s.owner, k.path(id), holder, "viewer").Expect(t, status)
 						if len(between) != 0 {
 							t.Fatalf("the %s never changed between the check and the commit", k.name)
 						}
@@ -362,8 +366,8 @@ func TestTheServiceRefusesAGrantOnAnItemThatChangedSinceItsCheck(t *testing.T) {
 						if got := s.eventsAbout(t, id) - 1; got != c.recorded {
 							t.Errorf("the grant left %d events, want %d", got, c.recorded)
 						}
-						if got := len(rolesOf(t, item, holder)); got != c.recorded {
-							t.Errorf("SpiceDB holds %d roles, want %d", got, c.recorded)
+						if got := len(rolesOf(t, item, holder)); got != roles {
+							t.Errorf("SpiceDB holds %d roles, want %d", got, roles)
 						}
 					})
 				}
@@ -393,7 +397,7 @@ func TestAnEditOfAFileWaitsForAGrantOnItToCommit(t *testing.T) {
 			})
 			receive(t, "recorded grant", committing.arrived)
 			edited := make(chan error, 1)
-			go func() { edited <- marking.on(t.Context(), s.records, aFile, s.id("/projects/roadmap.md")) }()
+			go func() { edited <- renaming.on(t.Context(), s.records, aFile, s.id("/projects/roadmap.md")) }()
 			processtest.WaitFor(t, "the edit to finish or wait for the grant", func() bool {
 				return len(edited) > 0 || lockAwaited(t.Context(), t, s.pool)
 			})
@@ -403,7 +407,7 @@ func TestAnEditOfAFileWaitsForAGrantOnItToCommit(t *testing.T) {
 			committing.release()
 			receive(t, "answer to the grant", granted).Expect(t, http.StatusNoContent)
 			if err := receive(t, "edit", edited); err != nil {
-				t.Errorf("the file wasn't marked: %v", err)
+				t.Errorf("the file wasn't renamed: %v", err)
 			}
 		})
 	}

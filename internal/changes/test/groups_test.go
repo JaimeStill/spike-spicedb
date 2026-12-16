@@ -26,6 +26,7 @@ const (
 	lockNesting = "lock the nesting"
 	nestGroup   = "nest the group"
 	unnestGroup = "take the group out"
+	deleteGroup = "delete the group"
 
 	innerID = "01a275db-9d2e-70a4-ac85-90dc5cc3327b"
 )
@@ -33,6 +34,8 @@ const (
 type known struct {
 	*journal
 	missing bool
+	gone    []string
+	held    []string
 	taken   bool
 	err     error
 	nestErr error
@@ -70,9 +73,23 @@ func (k *known) Find(context.Context, sqlate.Session, string) (groups.Group, err
 	return groups.Group{ID: groupID}, k.refusal()
 }
 
-func (k *known) Hold(ctx context.Context, session sqlate.Session, _ string) error {
-	k.inTransaction(session, holdGroup)
-	if err := k.step(ctx, session, holdGroup); err != nil {
+func (k *known) Hold(ctx context.Context, session sqlate.Session, id string) error {
+	k.held = append(k.held, id)
+	if k.journal != nil {
+		k.inTransaction(session, holdGroup)
+		if err := k.step(ctx, session, holdGroup); err != nil {
+			return err
+		}
+	}
+	if slices.Contains(k.gone, id) {
+		return groups.ErrNotFound
+	}
+	return k.refusal()
+}
+
+func (k *known) Delete(ctx context.Context, session sqlate.Session, _ string) error {
+	k.inTransaction(session, deleteGroup)
+	if err := k.step(ctx, session, deleteGroup); err != nil {
 		return err
 	}
 	return k.refusal()
@@ -278,9 +295,10 @@ func TestStateRequiresANestingAsTheRecordHoldsIt(t *testing.T) {
 		want  access.Operation
 		err   error
 	}{
-		"nested":     {known{nested: true}, access.Touch, nil},
-		"not nested": {known{}, access.Delete, nil},
-		"no answer":  {known{err: unreachable}, 0, unreachable},
+		"nested":                       {known{nested: true}, access.Touch, nil},
+		"not nested":                   {known{}, access.Delete, nil},
+		"not nested as it was deleted": {known{gone: []string{innerID}}, access.Delete, nil},
+		"no answer":                    {known{err: unreachable}, 0, unreachable},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var want []access.Update
@@ -294,6 +312,9 @@ func TestStateRequiresANestingAsTheRecordHoldsIt(t *testing.T) {
 			}
 			if len(g.asked) != 0 {
 				t.Errorf("the log was asked about %+v", g.asked)
+			}
+			if c.err == nil && !slices.Equal(c.known.held, []string{innerID}) {
+				t.Errorf("held %q, want the member alone, %s", c.known.held, innerID)
 			}
 		})
 	}
@@ -328,5 +349,69 @@ func TestStateRequiresOneMembershipAloneAndNothingOfAMissingGroup(t *testing.T) 
 				t.Errorf("the log was asked about %+v", g.asked)
 			}
 		})
+	}
+}
+
+func TestAGroupsDeleteCommitsUnderTheNestingsLockThenClearsTheGroup(t *testing.T) {
+	f := newFixture(t)
+	if err := f.service.DeleteGroup(t.Context(), groupID); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"begin", lockNesting, deleteGroup, "commit", clearItem}; !slices.Equal(f.steps(), want) {
+		t.Errorf("steps %q, want %q", f.steps(), want)
+	}
+	if want := []access.Resource{sharing.GroupResource(groupID)}; !slices.Equal(f.applier.cleared, want) {
+		t.Errorf("cleared %v, want %v", f.applier.cleared, want)
+	}
+	if len(f.sink.events)+len(f.applier.changes)+len(f.grants.entries) != 0 {
+		t.Errorf("the delete recorded %v and %v and applied %v, want none", f.sink.events, f.grants.entries, f.applier.changes)
+	}
+}
+
+func TestAGroupsDeleteThatDoesNotCommitClearsNothing(t *testing.T) {
+	for name, c := range map[string]struct {
+		failing   string
+		missing   bool
+		steps     []string
+		want      error
+		uncertain bool
+	}{
+		"a missing group":      {"", true, []string{"begin", lockNesting, deleteGroup, "rollback"}, groups.ErrNotFound, false},
+		"a lock it can't take": {lockNesting, false, []string{"begin", lockNesting, "rollback"}, nil, false},
+		"a delete that fails":  {deleteGroup, false, []string{"begin", lockNesting, deleteGroup, "rollback"}, nil, false},
+		"a commit that fails":  {"commit", false, []string{"begin", lockNesting, deleteGroup, "commit"}, changes.ErrUncertain, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.failing, f.known.missing = c.failing, c.missing
+			if c.failing == "commit" {
+				f.log.FailCommit = sqlate.ErrConnectionFailed
+			}
+			err := f.service.DeleteGroup(t.Context(), groupID)
+			if err == nil || c.want != nil && !errors.Is(err, c.want) || errors.Is(err, changes.ErrNotApplied) || errors.Is(err, changes.ErrUncertain) != c.uncertain {
+				t.Errorf("error %v, want %v, uncertain %v, and never ErrNotApplied", err, c.want, c.uncertain)
+			}
+			if !slices.Equal(f.steps(), c.steps) {
+				t.Errorf("steps %q, want %q", f.steps(), c.steps)
+			}
+		})
+	}
+}
+
+func TestAGroupsDeleteThatSpiceDBMissesSaysItIsNotApplied(t *testing.T) {
+	f := newFixture(t)
+	f.applier.err = errApply
+	err := f.service.DeleteGroup(t.Context(), groupID)
+	if !errors.Is(err, changes.ErrNotApplied) || !errors.Is(err, errApply) || errors.Is(err, changes.ErrUncertain) {
+		t.Errorf("error %v, want ErrNotApplied wrapping %v", err, errApply)
+	}
+}
+
+func TestAMembershipWhoseGroupWasDeletedBeforeItsApplyNamesTheGroupMissing(t *testing.T) {
+	f := newFixture(t)
+	f.applier.token = ""
+	_, err := f.service.ChangeMember(t.Context(), memberships["an add"].entry)
+	if !errors.Is(err, groups.ErrNotFound) || errors.Is(err, changes.ErrNotApplied) {
+		t.Errorf("error %v, want groups.ErrNotFound", err)
 	}
 }

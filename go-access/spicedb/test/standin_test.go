@@ -28,12 +28,13 @@ type standIn struct {
 	v1.UnimplementedPermissionsServiceServer
 	v1.UnimplementedSchemaServiceServer
 
-	err       error
-	failures  map[string]*rpcstatus.Status
-	dropPairs int
-	found     []*v1.LookupResourcesResponse
-	held      []*v1.ReadRelationshipsResponse
-	importErr error
+	err          error
+	failures     map[string]*rpcstatus.Status
+	dropPairs    int
+	found        []*v1.LookupResourcesResponse
+	held         []*v1.ReadRelationshipsResponse
+	importErr    error
+	asSubjectErr error
 
 	mu      sync.Mutex
 	keys    []string
@@ -43,6 +44,7 @@ type standIn struct {
 	reads   []*v1.ReadRelationshipsRequest
 	writes  []*v1.WriteRelationshipsRequest
 	schemas []string
+	deletes []*v1.DeleteRelationshipsRequest
 	imports []*v1.ImportBulkRelationshipsRequest
 }
 
@@ -135,6 +137,17 @@ func (s *standIn) WriteRelationships(ctx context.Context, request *v1.WriteRelat
 		return nil, err
 	}
 	return &v1.WriteRelationshipsResponse{WrittenAt: &v1.ZedToken{Token: fmt.Sprint("written-", call)}}, nil
+}
+
+func (s *standIn) DeleteRelationships(ctx context.Context, request *v1.DeleteRelationshipsRequest) (*v1.DeleteRelationshipsResponse, error) {
+	var call int
+	if err := s.record(ctx, func() { s.deletes = append(s.deletes, request); call = len(s.deletes) }); err != nil {
+		return nil, err
+	}
+	if s.asSubjectErr != nil && request.GetRelationshipFilter().GetOptionalSubjectFilter() != nil {
+		return nil, s.asSubjectErr
+	}
+	return &v1.DeleteRelationshipsResponse{DeletedAt: &v1.ZedToken{Token: fmt.Sprint("deleted-", call)}}, nil
 }
 
 func (s *standIn) ImportBulkRelationships(stream v1.PermissionsService_ImportBulkRelationshipsServer) error {

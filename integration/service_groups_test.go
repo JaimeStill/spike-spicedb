@@ -264,6 +264,7 @@ func TestOnlyAnOwnerOfTheRootAdministersGroups(t *testing.T) {
 			s.remove(t, caller, on, member),
 			s.add(t, caller, on, sharing.Group(admins)),
 			s.remove(t, caller, on, sharing.Group(admins)),
+			s.deleteGroup(t, caller, on),
 		} {
 			_ = response.Problem(t, want)
 		}
@@ -291,6 +292,7 @@ func TestOnlyAnOwnerOfTheRootAdministersGroups(t *testing.T) {
 	s.add(t, s.owner, admins, userSubject(ada)).Expect(t, http.StatusNoContent)
 	s.nameGroup(t, ada, "/api/groups", "another").Expect(t, http.StatusCreated)
 	s.add(t, ada, group, member).Expect(t, http.StatusNoContent)
+	expectDeleted(t, s.deleteGroup(t, ada, group))
 	s.remove(t, ada, admins, userSubject(ada)).Expect(t, http.StatusNoContent)
 	_ = s.add(t, ada, admins, userSubject(ada)).Problem(t, http.StatusForbidden)
 }
@@ -438,7 +440,7 @@ func TestAGroupsDeleteWaitsForAChangeThatNamesItToCommit(t *testing.T) {
 	t.Parallel()
 	for _, change := range []struct {
 		name  string
-		keyed bool
+		nests bool
 		send  func(t *testing.T, s *servedTree, requests running, group string) *webtest.Response
 	}{
 		{"a grant to it", false, func(t *testing.T, s *servedTree, requests running, group string) *webtest.Response {
@@ -452,6 +454,9 @@ func TestAGroupsDeleteWaitsForAChangeThatNamesItToCommit(t *testing.T) {
 		}},
 		{"an add of it to a group", true, func(t *testing.T, s *servedTree, requests running, group string) *webtest.Response {
 			return requests.add(t, s.owner, s.createGroup(t, "outer"), sharing.Group(group))
+		}},
+		{"its removal from a group", true, func(t *testing.T, s *servedTree, requests running, group string) *webtest.Response {
+			return requests.remove(t, s.owner, s.createGroup(t, "outer"), sharing.Group(group))
 		}},
 	} {
 		for _, held := range []bool{true, false} {
@@ -467,22 +472,18 @@ func TestAGroupsDeleteWaitsForAChangeThatNamesItToCommit(t *testing.T) {
 				holds <- committing.hold
 				answered := s.concurrently(func(requests running) *webtest.Response { return change.send(t, s, requests, group) })
 				receive(t, "recorded change", committing.arrived)
-				deleted := make(chan error, 1)
-				go func() {
-					_, err := s.pool.ExecContext(t.Context(), "DELETE FROM spike_group WHERE id = $1", group)
-					deleted <- err
-				}()
+				deleted := s.concurrently(func(requests running) *webtest.Response { return requests.deleteGroup(t, s.owner, group) })
 				processtest.WaitFor(t, "the delete to finish or wait for the change", func() bool {
 					return len(deleted) > 0 || lockAwaited(t.Context(), t, s.pool)
 				})
-				if waited := len(deleted) == 0; waited != (held || change.keyed) {
-					t.Errorf("the delete waited: %v, want %v", waited, held || change.keyed)
+				if waited := len(deleted) == 0; waited != (held || change.nests) {
+					t.Errorf("the delete waited: %v, want %v", waited, held || change.nests)
 				}
 				committing.release()
 				_ = receive(t, "answer to the change", answered)
-				if err := receive(t, "delete", deleted); err != nil {
-					t.Errorf("the group wasn't deleted: %v", err)
-				}
+				expectDeleted(t, receive(t, "answer to the delete", deleted))
+				processtest.WaitFor(t, "the relay to apply the change again", func() bool { return s.unpublishedEvents(t) == 0 })
+				expectUnnamed(t, objectOf(sharing.GroupResource(group)))
 			})
 		}
 	}

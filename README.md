@@ -21,8 +21,10 @@ measurement, and [internal/service](internal/service) for the service. Every oth
 [The libraries as designed](docs/libraries.md) records why they are shaped as they are.
 [internal/changes](internal/changes) changes the tree, its grants, and its groups. It applies each
 change that touches a relationship to SpiceDB through `go-access/postgres`, and
-[internal/relay](internal/relay) applies that change again from its event. The service runs both
-packages.
+[internal/relay](internal/relay) applies that change again from its event.
+[internal/sweeper](internal/sweeper) finishes deletes: it cleans up what a deleted directory held,
+what a request's own cleanup missed, and each deleted group a second time. The service runs all
+three packages.
 
 ## Run the stack
 
@@ -70,14 +72,14 @@ Start from an empty stack, with `mise run db:reset` and then `mise run db:up`, i
 - You changed its tree, the grants on it, or its groups through [the service](#run-the-service). The
   program writes its own links, grants, and members without reading what the service changed, so it
   can open a restricted directory, or give back what was revoked or removed. It makes a new group in
-  place of one that was renamed.
+  place of one that was renamed or deleted.
 
 ## Run the service
 
 The service reads and changes the tree, who has access to it, and the groups, over HTTP. In the same
 process, a relay applies each recorded change to SpiceDB again, so a change that SpiceDB missed
-still reaches it. Run the scenario first: it makes `olivia` the root's owner. Then, with the stack
-running:
+still reaches it, and a sweeper finishes the deletes that their requests didn't. Run the scenario
+first: it makes `olivia` the root's owner. Then, with the stack running:
 
 ```sh
 mise run serve
@@ -151,17 +153,19 @@ mise run test:integration
 - The `go-access/postgres` suite, [go-access/postgres/test](go-access/postgres/test), applies
   changes over a real PostgreSQL and a stand-in for SpiceDB that a test can hold or fail. It checks
   that two applies of one item never overlap, and that different items don't wait on each other. It
-  checks that a caller who gives up stops waiting for the lock but doesn't cancel a SpiceDB write in
-  flight, and that an earlier move's event, handled again, leaves the later move in place. Each test
-  creates a database of its own.
+  checks that an item's clearing and its applies never overlap either. It checks that a caller who
+  gives up stops waiting for the lock but doesn't cancel a SpiceDB write in flight, and that an
+  earlier move's event, handled again, leaves the later move in place. Each test creates a database
+  of its own.
 - The integration suite, [integration](integration), checks the schema, the changes, the lists, and
   the service. It checks permissions at 32 directory levels and 10 nested groups, at SpiceDB's depth
   limit, and past it, and again as the tree, grants, and groups change. It calls the service as
   callers who may and may not see each item, and compares each list, who has access included, with
   SpiceDB's own checks. It stalls, races, and replays changes, cuts SpiceDB off, and interrupts the
-  built program while its relay holds an event. [The ontology](docs/ontology.md), [the libraries as
-  designed](docs/libraries.md), and [the lists](docs/lists.md) record what its tests show. It prints
-  the depth it measured and how a shallow grant beside a chain too deep answered.
+  built program while its relay holds an event, and the service while its sweepers clear a file and
+  a group. [The ontology](docs/ontology.md), [the libraries as designed](docs/libraries.md), and
+  [the lists](docs/lists.md) record what its tests show. It prints the depth it measured and how a
+  shallow grant beside a chain too deep answered.
 
 The mise task builds and starts two stacks of PostgreSQL and SpiceDB, because the conformance and
 integration suites each write a schema, and one replaces the other. The `go-access/postgres` suite

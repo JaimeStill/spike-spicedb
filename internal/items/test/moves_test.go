@@ -90,7 +90,11 @@ func TestARenameChecksRenameAloneAndRecordsNoEvent(t *testing.T) {
 			expectNewVersion(t, r.rename(t, e, st, r.version), r.version+1)
 			expectReads(t, e, asked(access.Consistent(), "rename", r.on))
 			parent := map[string]string{directoryID: parentID, fileID: directoryID}[r.id]
-			st.expect(t, fmt.Sprintf("place %s at %d as renamed in %s", r.id, r.version, parent))
+			done := []string{fmt.Sprintf("place %s at %d as renamed in %s", r.id, r.version, parent)}
+			if r.id == fileID {
+				done = append([]string{"hold " + parent}, done...)
+			}
+			st.expect(t, done...)
 		})
 	}
 }

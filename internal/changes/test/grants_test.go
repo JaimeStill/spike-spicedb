@@ -212,3 +212,39 @@ func TestStateRequiresOneHoldersGrantAloneAndAnItemsLinksAlone(t *testing.T) {
 		t.Errorf("on a missing directory: %+v, %v, after asking about %+v, want nothing", got, err, g.asked)
 	}
 }
+
+func TestStateGivesADeletedGroupNoRoleAndLeavesAnUnrecordedOneAlone(t *testing.T) {
+	grant := func(operation access.Operation, relation string, holder access.Subject) access.Update {
+		return access.Update{Operation: operation, Relationship: access.Relationship{Resource: child, Relation: relation, Subject: holder}}
+	}
+	staff, nora := sharing.Group(groupID), sharing.User("nora")
+	unreachable := errors.New("the database is unreachable")
+	for name, c := range map[string]struct {
+		known          known
+		holder         access.Subject
+		required, want []access.Update
+		held           []string
+		err            error
+	}{
+		"a group's role": {known{}, staff,
+			[]access.Update{grant(access.Delete, "owner", staff), grant(access.Touch, "viewer", staff)},
+			[]access.Update{grant(access.Delete, "owner", staff), grant(access.Touch, "viewer", staff)}, []string{groupID}, nil},
+		"a deleted group's role": {known{missing: true}, staff,
+			[]access.Update{grant(access.Delete, "owner", staff), grant(access.Touch, "viewer", staff)},
+			[]access.Update{grant(access.Delete, "owner", staff), grant(access.Delete, "viewer", staff)}, []string{groupID}, nil},
+		"a missing group with no entry": {known{missing: true}, staff, nil, nil, []string{groupID}, nil},
+		"a group no one can look up":    {known{err: unreachable}, staff, []access.Update{grant(access.Touch, "viewer", staff)}, nil, []string{groupID}, unreachable},
+		"a user's role": {known{missing: true}, nora,
+			[]access.Update{grant(access.Touch, "viewer", nora)}, []access.Update{grant(access.Touch, "viewer", nora)}, nil, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := changes.State(&records{}, &c.known, &grants{required: c.required})(t.Context(), nil, child, c.holder)
+			if !errors.Is(err, c.err) || !slices.Equal(got, c.want) {
+				t.Errorf("requires %+v, %v, want %+v, %v", got, err, c.want, c.err)
+			}
+			if !slices.Equal(c.known.held, c.held) {
+				t.Errorf("held %q, want %q", c.known.held, c.held)
+			}
+		})
+	}
+}

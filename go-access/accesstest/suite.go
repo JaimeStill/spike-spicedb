@@ -55,9 +55,11 @@ func (s Suite) Run(t *testing.T) {
 		{"a read of relationships pages through a resource's own, each once", relationshipsPage},
 		{"a read of relationships keeps to its limit, which can change along its token", relationshipsKeepLimit},
 		{"a read of relationships reflects the last write", relationshipsReflect},
+		{"a clearing removes every relationship that names an object, and no other", clearsAnObject},
 		{"an unknown permission is an error", unknownPermissionFails},
 		{"a mistyped id is refused, not an error", mistypedIDRefused},
 		{"a wrong key is an error, not a refusal", s.wrongKeyFails},
+		{"a write the engine doesn't answer is told from one it refuses", s.tellsUnansweredFromRefused},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			c.run(t, front(s.New(t)))

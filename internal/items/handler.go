@@ -25,8 +25,8 @@ import (
 
 // NotAppliedType is the type of the 503 problem that answers a change that is
 // recorded and not yet applied. Its id member is the changed item's id, or the
-// id of the group whose member changed. A 503 of any other type means that
-// nothing was recorded.
+// id of the group that was deleted or whose member changed. A 503 of any other
+// type means that nothing was recorded.
 const NotAppliedType = "https://github.com/JaimeStill/spike-spicedb/blob/main/docs/service.md#recorded-not-yet-applied"
 
 const (
@@ -36,8 +36,25 @@ const (
 
 var pageLimits = web.Limits{DefaultSize: lists.DefaultPageSize, MaxSize: lists.MaxPageSize, Cursor: true}
 
+// Sweeper finishes deletes, as package sweeper's does in a running program.
+type Sweeper interface {
+	// Nudge wakes the Sweeper for a delete that just committed, and never blocks.
+	Nudge()
+}
+
+// Sweepers finish what the routes' deletes leave. Both are required.
+type Sweepers struct {
+	// Items finishes a directory's delete.
+	Items Sweeper
+
+	// Groups finishes a group's.
+	Groups Sweeper
+}
+
 type handler struct {
-	service *Service
+	service  *Service
+	sweepers Sweepers
+	logger   *slog.Logger
 }
 
 // Routes returns the routes over service, one group for each resource, which
@@ -56,6 +73,11 @@ type handler struct {
 //     and POST /directories/{id}/move and POST /files/{id}/move move it. Each
 //     takes the item's version in If-Match and a JSON object, a [Rename] or a
 //     [Move], and answers 204 with the new version as the ETag.
+//   - DELETE /files/{id} deletes a file, and DELETE /directories/{id} a
+//     directory and everything in it. Each takes the item's version in If-Match
+//     and no body, and answers 204. A file's does even when its cleanup failed
+//     and the sweeper will finish it, which logger then receives. A directory's
+//     wakes sweepers.Items, which does all of its cleanup.
 //   - POST /directories/{id}/restrict restricts a directory, and POST
 //     /directories/{id}/unrestrict lets it inherit again. Each takes no body
 //     and answers 204.
@@ -70,6 +92,10 @@ type handler struct {
 //   - POST /groups creates a group and answers 201 with its record, and POST
 //     /groups/{id}/rename renames one and answers 204. Each takes a JSON
 //     object, a [NameGroup].
+//   - DELETE /groups/{id} deletes a group, with its members still in it. It
+//     takes no If-Match and no body, and answers 204. Once the group is deleted
+//     it wakes sweepers.Groups, whether or not the request cleared what it was
+//     granted.
 //   - GET /groups/{id}/members is one page of a group's direct members.
 //   - POST /groups/{id}/add puts a user or a group in a group, and POST
 //     /groups/{id}/remove takes one out. Each takes a JSON object, an
@@ -77,12 +103,15 @@ type handler struct {
 //
 // Each list takes a size and the cursor its last page returned, and refuses
 // any other parameter. logger receives the cause of every 5xx. Routes panics
-// when service or logger is nil.
-func Routes(service *Service, logger *slog.Logger) []*web.Group {
+// when service, either of sweepers, or logger is nil.
+func Routes(service *Service, sweepers Sweepers, logger *slog.Logger) []*web.Group {
 	if service == nil {
 		panic("items: Routes requires a Service")
 	}
-	h := &handler{service: service}
+	if sweepers.Items == nil || sweepers.Groups == nil {
+		panic("items: Routes requires both Sweepers")
+	}
+	h := &handler{service: service, sweepers: sweepers, logger: logger}
 	ew := web.NewErrorWriter(logger, problem)
 	group := func(prefix string) *web.Group {
 		g := web.NewGroup(prefix)
@@ -92,6 +121,7 @@ func Routes(service *Service, logger *slog.Logger) []*web.Group {
 	directories, files, shared, search := group("/directories"), group("/files"), group("/shared"), group("/search")
 	known := group("/groups")
 	directories.HandleErr("GET", "/{id}", h.openDirectory)
+	directories.HandleErr("DELETE", "/{id}", h.deleteDirectory)
 	directories.HandleErr("GET", "/{id}/entries", h.directoryPage)
 	directories.HandleErr("GET", "/{id}/access", h.accessList(directoryType))
 	directories.HandleErr("POST", "/{id}/directories", h.createDirectory)
@@ -103,6 +133,7 @@ func Routes(service *Service, logger *slog.Logger) []*web.Group {
 	directories.HandleErr("POST", "/{id}/rename", atVersion(directoryType, service.Rename))
 	directories.HandleErr("POST", "/{id}/move", atVersion(directoryType, service.Move))
 	files.HandleErr("GET", "/{id}", h.openFile)
+	files.HandleErr("DELETE", "/{id}", h.deleteFile)
 	files.HandleErr("GET", "/{id}/access", h.accessList(fileType))
 	files.HandleErr("POST", "/{id}/grant", onItem(fileType, service.Grant))
 	files.HandleErr("POST", "/{id}/revoke", onItem(fileType, service.Revoke))
@@ -113,6 +144,7 @@ func Routes(service *Service, logger *slog.Logger) []*web.Group {
 	known.HandleErr("GET", "", h.groups)
 	known.HandleErr("POST", "", h.createGroup)
 	known.HandleErr("POST", "/{id}/rename", onID(service.RenameGroup))
+	known.HandleErr("DELETE", "/{id}", h.deleteGroup)
 	known.HandleErr("GET", "/{id}/members", h.members)
 	known.HandleErr("POST", "/{id}/add", onID(service.AddMember))
 	known.HandleErr("POST", "/{id}/remove", onID(service.RemoveMember))
@@ -288,6 +320,44 @@ func atVersion[T any](itemType string, run func(ctx context.Context, caller stri
 	}
 }
 
+func parseDelete(r *http.Request) (id string, version int64, err error) {
+	if id, err = web.PathUUID(r, "id"); err != nil {
+		return "", 0, err
+	}
+	version, err = web.IfMatch(r)
+	return id, version, err
+}
+
+func (h *handler) deleteDirectory(w http.ResponseWriter, r *http.Request) error {
+	id, version, err := parseDelete(r)
+	if err != nil {
+		return err
+	}
+	if err := h.service.DeleteDirectory(r.Context(), identity.Caller(r.Context()), id, version); err != nil {
+		return err
+	}
+	h.sweepers.Items.Nudge()
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
+func (h *handler) deleteFile(w http.ResponseWriter, r *http.Request) error {
+	id, version, err := parseDelete(r)
+	if err != nil {
+		return err
+	}
+	err = h.service.DeleteFile(r.Context(), identity.Caller(r.Context()), id, version)
+	if errors.Is(err, changes.ErrNotCleared) {
+		h.logger.WarnContext(r.Context(), "a file is deleted, and the sweeper will finish its cleanup", "id", id, "error", err)
+		err = nil
+	}
+	if err != nil {
+		return err
+	}
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
 func (h *handler) sharedWithMe(w http.ResponseWriter, r *http.Request) error {
 	q, err := parseUnfiltered(r)
 	if err != nil {
@@ -339,6 +409,22 @@ func (h *handler) createGroup(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	return web.WriteJSON(w, http.StatusCreated, created)
+}
+
+func (h *handler) deleteGroup(w http.ResponseWriter, r *http.Request) error {
+	id, err := web.PathUUID(r, "id")
+	if err != nil {
+		return err
+	}
+	err = h.service.DeleteGroup(r.Context(), identity.Caller(r.Context()), id)
+	if _, deleted := errors.AsType[*NotAppliedError](err); deleted || err == nil {
+		h.sweepers.Groups.Nudge()
+	}
+	if err != nil {
+		return err
+	}
+	w.WriteHeader(http.StatusNoContent)
+	return nil
 }
 
 func (h *handler) members(w http.ResponseWriter, r *http.Request) error {
@@ -476,7 +562,7 @@ func problem(err error) (web.Problem, bool) {
 	case errors.Is(err, changes.ErrUncertain):
 		return web.Problem{Status: http.StatusInternalServerError, Detail: "the change may be recorded; making it again is safe"}, true
 	case errors.Is(err, changes.ErrRoot):
-		return web.Problem{Status: http.StatusBadRequest, Detail: "the root directory can't be renamed, moved, restricted, or unrestricted"}, true
+		return web.Problem{Status: http.StatusBadRequest, Detail: "the root directory can't be renamed, moved, deleted, restricted, or unrestricted"}, true
 	case errors.Is(err, changes.ErrAlreadyThere):
 		return web.Problem{Status: http.StatusBadRequest, Detail: "the item is already in that directory"}, true
 	case errors.Is(err, tree.ErrVersionMismatch):

@@ -1,8 +1,9 @@
 # The service
 
 The service serves the tree of directories and files, who has access to it, and the groups, over
-HTTP. It also runs the relay that applies each recorded change to SpiceDB again. [The
-README](../README.md#run-the-service) says how to run it, and how a request names its caller.
+HTTP. It also runs the relay that applies each recorded change to SpiceDB again, and the sweeper
+that finishes deletes, of [directories and files](#deleting) and of [groups](#deleting-a-group).
+[The README](../README.md#run-the-service) says how to run it, and how a request names its caller.
 
 ## Routes
 
@@ -18,6 +19,7 @@ README](../README.md#run-the-service) says how to run it, and how a request name
 | `POST /api/directories/{id}/files` | 201: the record of the file created in the directory |
 | `POST /api/directories/{id}/rename`, `POST /api/files/{id}/rename` | 204: the item has the new name |
 | `POST /api/directories/{id}/move`, `POST /api/files/{id}/move` | 204: the item is in the new directory |
+| `DELETE /api/directories/{id}`, `DELETE /api/files/{id}` | 204: the item is gone, with everything in it ([Deleting](#deleting)) |
 | `POST /api/directories/{id}/restrict` | 204: the directory now uses its own grants alone |
 | `POST /api/directories/{id}/unrestrict` | 204: the directory inherits access again |
 | `POST /api/directories/{id}/grant`, `POST /api/files/{id}/grant` | 204: the user or the group has the role on the item ([Granting and revoking](#granting-and-revoking)) |
@@ -27,6 +29,7 @@ README](../README.md#run-the-service) says how to run it, and how a request name
 | `POST /api/groups` | 201: the id and the name of the group created |
 | `POST /api/groups/{id}/rename` | 204: the group has the new name |
 | `POST /api/groups/{id}/add`, `POST /api/groups/{id}/remove` | 204: the user or the group is, or isn't, a direct member of the group |
+| `DELETE /api/groups/{id}` | 204: the group is gone, with every membership and grant it had ([Deleting a group](#deleting-a-group)) |
 | `GET /healthz`, `GET /readyz` | whether the process is up, and whether it is ready; neither needs a caller |
 
 The root directory's id is `00000000-0000-0000-0000-000000000000`. Opening, creating, renaming, or
@@ -83,7 +86,38 @@ JSON object with no other members than these:
   is 409.
 - A directory can't move where it, or any directory beneath it, would be below the level limit. That
   is 409, and a file never meets it.
-- The root can't be renamed or moved.
+- The root can't be renamed, moved, or [deleted](#deleting).
+
+### Deleting
+
+A delete takes no body. It takes the item's version in `If-Match`, and answers a missing or a
+different version as [a rename](#renaming-and-moving) does. It checks `delete` on the
+item, which an owner of it or of any directory above it has. So an owner above a restricted
+directory may delete it, or an item in it, without being able to open either.
+
+```sh
+curl -X DELETE -H 'X-Development-Caller: olivia' -H 'If-Match: "2"' \
+  http://127.0.0.1:8086/api/files/<id of the file>
+```
+
+- Deleting a directory deletes every directory and file beneath it, restricted ones that the caller
+  can't open included. The answer doesn't say what they were. The root can't be deleted.
+- A deleted item is gone for good. From then on every route answers as for an item that doesn't
+  exist, and no list holds or counts it. That holds for all that a deleted directory held, too. A
+  second delete is 404, and of two at once only one succeeds.
+- What is created in a directory, or moved into it, as it is being deleted is deleted with it or
+  refused.
+- Until what SpiceDB holds about a deleted item is cleaned up, its name stays taken, so a create
+  there is 409.
+- A file's request does that cleanup itself: it clears every relationship that names the file from
+  SpiceDB, and removes its row. If that fails, as when SpiceDB doesn't answer, the answer is still
+  204, because the file is already gone to every caller. The log has a warning that names the file,
+  and the sweeper finishes it.
+- A directory's request leaves the cleanup to the sweeper, and wakes it. The sweeper works from the
+  bottom up, so the directory's own name is the last to be free.
+- The sweeper also runs when the service starts and every 30 seconds. It takes up a file that was
+  deleted by itself once a minute has passed.
+- A delete adds no entry to the access log, and leaves the earlier entries as they are.
 
 ### Restricting
 
@@ -129,9 +163,10 @@ above a restricted directory, who can't open it, can grant itself access and the
 
 ### Groups
 
-Creating, renaming, and changing the members of a group each check `administer_groups` on the root,
-which an owner of the root has, in a grant of their own or through a group. Anyone else gets 403,
-whether or not the group exists. Each takes a JSON object with no other members than these:
+Creating, renaming, deleting, and changing the members of a group each check `administer_groups` on
+the root, which an owner of the root has, in a grant of their own or through a group. Anyone else
+gets 403, whether or not the group exists. [A delete](#deleting-a-group) takes no body, and the
+others take a JSON object with no other members than these:
 
 | Change | Body |
 |---|---|
@@ -178,6 +213,31 @@ curl -H 'X-Development-Caller: sam' http://127.0.0.1:8086/api/search
 
 A search can take a few seconds to show the change; opening an item shows it at once.
 
+### Deleting a group
+
+A delete takes no body and no `If-Match`, because a group has no version. The group can still have
+members:
+
+```sh
+curl -X DELETE -H 'X-Development-Caller: olivia' http://127.0.0.1:8086/api/groups/<id of staff>
+```
+
+- The group is gone at once, for good: every route answers 404 for it, and a second delete is 404
+  too. Its name is free.
+- Its members lose what it was granted. Its grants on items, its members, and its place in other
+  groups are all removed, imported ones included. The groups that were inside it stay, with their
+  own members and grants. They lose only what reached them through it.
+- A change that names the group, sent at the same time, either commits first, and the delete removes
+  what it wrote, or comes after and is a 404. Revoking the group's grant, or taking the group out of
+  another, still succeeds, with nothing left to remove.
+- If SpiceDB doesn't take the removal, the answer is the 503 for [a change not yet
+  applied](#recorded-not-yet-applied). The group is deleted, and its members may keep what it was
+  granted until the sweeper finishes.
+- The sweeper removes what SpiceDB holds about every deleted group again, once the delete is 5
+  seconds old. So a grant to the group that reached SpiceDB late, up to 5 seconds after the delete,
+  goes too.
+- A delete adds no entry to the access log, and leaves the earlier entries as they are.
+
 ### When a change doesn't finish
 
 Another request can move or rename an item, or mark it for deletion, between a change's check and
@@ -185,31 +245,42 @@ its commit. The change is then refused, and nothing is recorded:
 
 - 409, if it is the item being granted on or revoked on, or the directory being restricted,
   unrestricted, created in, or moved into.
-- 412, if it is the item being renamed or moved, as for any other version but its own.
+- 412, if it is the item being renamed, moved, or deleted, as for any other version but its own.
+- 404, if both requests delete the item. When the other request deletes an item being renamed or
+  moved, the answer is 404 or 412, depending on when the delete commits.
+
+Deleting a directory marks all it holds, so the same goes for an item beneath it. A create in a
+directory, or a move into it, that commits just before the directory is deleted can be a 404 too,
+because the item is deleted before the change is applied.
 
 [The version guard](libraries.md#the-version-guard) records what can still change in between.
 
 A change commits to PostgreSQL first, then is applied to SpiceDB. A change that fails before the
 commit, or after it, is usually a 503, whose `type` says whether the change was recorded. A rename
 and a group's creation have nothing to apply, so their 503 always means that nothing was recorded.
-When the commit itself fails, the answer is a 500 that says the change may be recorded, because the
-service can't tell. Making that change again is safe. If a create was recorded, the second is
-refused because its name is taken. If a rename or a move was recorded, the second, with the same
-`If-Match`, is refused because the version has changed.
+So does the 503 of an item's delete, because one whose [cleanup](#deleting) fails after the commit
+is a 204. When the commit itself fails, the answer is a 500 that says the change may be recorded,
+because the service can't tell. Making that change again is safe. If a create was recorded, the
+second is refused because its name is taken. If a rename or a move was recorded, the second, with
+the same `If-Match`, is refused because the version has changed. If a delete was recorded, the
+second is 404.
 
 ### Recorded, not yet applied
 
 When PostgreSQL has the change and SpiceDB may not, the 503's `type` is
 `https://github.com/JaimeStill/spike-spicedb/blob/main/docs/service.md#recorded-not-yet-applied`,
-and its `id` is the changed or created item's, or the group's whose member changed. The relay
-applies the change once it is 5 seconds old and SpiceDB answers. Until then access may be as it was:
-after a restrict, readers above can still open the directory; after a create, no one can open the
-new item; and after a move, the item is still open to the readers of the directory it left, and not
-to those of its new one. After a grant or a revoke, the holder still has the role it had before, or
-none. After an add, the member doesn't have what the group is granted yet, and after a removal, it
-still does. After a group's removal, adding groups before it is applied can make [some checks and
-lists fail](ontology.md#a-removal-not-yet-applied) with a 503 until then. Don't repeat a create or a
-move: the name is taken, or the item has a new version. Any other change can be repeated.
+and its `id` is the changed or created item's, or that of the group that was deleted or whose member
+changed. The relay applies the change once it is 5 seconds old and SpiceDB answers. A group's delete
+is finished by the sweeper instead, also once it is 5 seconds old and SpiceDB answers. Until then
+access may be as it was: after a restrict, readers above can still open the directory; after a
+create, no one can open the new item; and after a move, the item is still open to the readers of the
+directory it left, and not to those of its new one. After a grant or a revoke, the holder still has
+the role it had before, or none. After an add, the member doesn't have what the group is granted
+yet, and after a removal, it still does. After a group's delete, its members may still have what it
+was granted. After a group's removal or its delete, adding groups before it is applied can make
+[some checks and lists fail](ontology.md#a-removal-not-yet-applied) with a 503 until then. Don't
+repeat a create, a move, or a group's delete: the name is taken, the item has a new version, or the
+group is gone. Any other change can be repeated.
 
 ### Nothing recorded
 
@@ -279,7 +350,7 @@ change between two pages:
 
 `GET /api/groups` lists every group's `id` and `name`, ordered by name, byte by byte, so capitals
 come before small letters. Any caller may list them. The names are public to callers; who is in a
-group isn't. It comes from PostgreSQL alone, so it shows a create or a rename at once.
+group isn't. It comes from PostgreSQL alone, so it shows a create, a rename, or a delete at once.
 
 ### A group's members
 
@@ -312,17 +383,17 @@ Errors are [problem documents](https://www.rfc-editor.org/rfc/rfc9457):
 
 | Status | When |
 |---|---|
-| 400 | the id, the body, a name, a type, a holder, a member, a role, `If-Match`, the size, the cursor, or another parameter is malformed; the root is renamed, moved, restricted, or unrestricted; or an item is moved to the directory it is in |
+| 400 | the id, the body, a name, a type, a holder, a member, a role, `If-Match`, the size, the cursor, or another parameter is malformed; the root is renamed, moved, deleted, restricted, or unrestricted; or an item is moved to the directory it is in |
 | 401 | the header is missing, repeated, or malformed |
 | 403 | the operation is refused to a caller who may open or manage the item ([What a refusal reveals](#what-a-refusal-reveals)), or the caller may not administer [groups](#groups) |
 | 404 | the item, or the directory it would move into, is missing, pending, or being deleted, or the caller may neither open nor manage it; or the group, or a group being added to it, is missing |
 | 409, on a list | the caller holds more than 10,000 grants, so the list would be partial; or the directories above an item changed between two pages of who has access to it |
-| 409, on a change to the tree | the name is taken; a directory would move into itself or beneath itself, or be below the level limit; or a directory changed while a change to it, or a create in it or a move into it, was being checked |
+| 409, on a change to the tree | the name is taken, also by an item whose [delete](#deleting) isn't cleaned up; a directory would move into itself or beneath itself, or be below the level limit; or a directory changed while a change to it, or a create in it or a move into it, was being checked |
 | 409, on a grant or a revoke | the item changed while the request was being checked; or the root's last owner who is a user would be revoked or given a lower role |
 | 409, on a group | the name is taken; a group would be inside itself; or a chain of nested groups would hold more than 10 |
-| 412 | the item to rename or move isn't at the version in `If-Match` |
+| 412 | the item to rename, move, or delete isn't at the version in `If-Match` |
 | 413 | the body is over 16 KiB |
-| 428 | a rename or a move has no `If-Match` |
+| 428 | a rename, a move, or a delete has no `If-Match` |
 | 500 | the service failed, or PostgreSQL closed the request's connection as it stopped; the body says so when [a change may be recorded](#when-a-change-doesnt-finish) |
 | 503 | a store couldn't be reached or didn't answer, or the request ran out of time; [a change's 503](#changes) says whether it was recorded |
 
@@ -343,14 +414,20 @@ group says that the group is what is missing.
 ## Limits and shutdown
 
 A request has 10 seconds. A change that is already writing to SpiceDB when they end, or when the
-client disconnects, still has the rest of that write's 2 seconds.
+client disconnects, still has the rest of that write's 2 seconds. So does a delete of a file or a
+group that is already clearing it.
 
 On an interrupt, the service stops taking requests and answers those in hand. Then the relay
-finishes the event in hand, and the stores close. Events the relay hasn't reached stay in the outbox
-for the next start. All of it has 20 seconds, which `SPIKE_SHUTDOWN_TIMEOUT` changes. The service
-won't start with less than 19 seconds: 12 for the last request, and 7 for an event, which the relay
-applies only once it is 5 seconds old. An event that also waits for a connection or for its item's
-lock can take longer, up to 8 seconds before the relay gives up and leaves it for its next pass.
+finishes the event in hand, and beside it the sweeper finishes the clearings in hand, of an item and
+of a group, each of at most 2 seconds. Then the stores close. Events the relay hasn't reached stay
+in the outbox for the next start, and deletes the sweeper hasn't finished stay in PostgreSQL. All of
+it has 20 seconds, which `SPIKE_SHUTDOWN_TIMEOUT` changes. The service won't start with less than 19
+seconds: 12 for the last request, and 7 for an event, which the relay applies only once it is 5
+seconds old. The sweeper stops within those 7. An event that also waits for a connection or for its
+item's lock can take longer, up to 8 seconds before the relay gives up and leaves it for its next
+pass.
 
-The relay logs each event it fails to apply. `/readyz` reports the relay as not ready while it can't
-read the outbox.
+The relay logs each event it fails to apply. The sweeper logs each pass that fails to finish a
+delete, and what failed. It leaves an item or a group that SpiceDB refuses and goes on, and when
+SpiceDB doesn't answer it ends the pass until the next one. `/readyz` reports the relay as not ready
+while it can't read the outbox.

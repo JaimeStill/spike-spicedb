@@ -1,11 +1,14 @@
 package groups_test
 
 import (
+	"context"
 	"database/sql/driver"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 	"uuid"
 
 	"github.com/standards-lab/sqlate"
@@ -102,6 +105,12 @@ func TestATakenNameAndAMissingGroupSaySo(t *testing.T) {
 			}, nil)
 			return err
 		}, groups.ErrNotFound},
+		"deleting a missing group": {sqltest.Response{}, func(s *groups.Service, db *sqlate.DB) error {
+			_, err := sqlate.Transact(t.Context(), db, func(tx *sqlate.Tx) (struct{}, error) {
+				return struct{}{}, s.Delete(t.Context(), tx, groupID)
+			}, nil)
+			return err
+		}, groups.ErrNotFound},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, db, _ := newService(t, c.response)
@@ -173,7 +182,7 @@ func TestVerifyPreparesWhatTheListRuns(t *testing.T) {
 		t.Fatal(err)
 	}
 	prepared := strings.Join(recorder.SQL(sqltest.OpPrepare), "\n")
-	for _, table := range []string{"INSERT INTO spike_group", "UPDATE spike_group", "FOR KEY SHARE", "INSERT INTO spike_nested_group", "DELETE FROM spike_nested_group", `COLLATE "C"`} {
+	for _, table := range []string{"INSERT INTO spike_group", "UPDATE spike_group", "FOR KEY SHARE", "INSERT INTO spike_nested_group", "DELETE FROM spike_nested_group", "INSERT INTO spike_deleted_group", "FROM spike_deleted_group d", "DELETE FROM spike_deleted_group", `COLLATE "C"`} {
 		if !strings.Contains(prepared, table) {
 			t.Errorf("Verify prepared nothing with %s:\n%s", table, prepared)
 		}
@@ -191,4 +200,88 @@ func TestNewRequiresADatabase(t *testing.T) {
 		}
 	}()
 	_, _ = groups.New(nil)
+}
+
+func TestAnIDNoRecordCanHaveIsMissingAndReadsNothing(t *testing.T) {
+	for _, id := range []string{"legacy/team", "", strings.ToUpper(groupID), "{" + groupID + "}"} {
+		s, db, recorder := newService(t)
+		if err := s.Hold(t.Context(), db, id); !errors.Is(err, groups.ErrNotFound) {
+			t.Errorf("holding %q: %v, want ErrNotFound", id, err)
+		}
+		if calls := recorder.Calls(); len(calls) != 0 {
+			t.Errorf("holding %q sent PostgreSQL %+v", id, calls)
+		}
+	}
+}
+
+func due(ids ...string) sqltest.Response {
+	r := sqltest.Response{Columns: []string{"group_id"}}
+	for _, id := range ids {
+		r.Rows = append(r.Rows, []driver.Value{id})
+	}
+	return r
+}
+
+func TestASweepClearsEachDueGroupThenForgetsItAndGoesPastAFailure(t *testing.T) {
+	forgotten, refused := sqltest.Response{Affected: 1}, errors.New("refused")
+	start := uuid.Nil().String()
+	for name, c := range map[string]struct {
+		responses []sqltest.Response
+		cleared   []string
+		pages     []string
+		more      bool
+		want      error
+	}{
+		"nothing is due":                 {[]sqltest.Response{due()}, nil, []string{start}, false, nil},
+		"fewer than a batch":             {[]sqltest.Response{due("a"), forgotten}, []string{"a"}, []string{start}, false, nil},
+		"a batch":                        {[]sqltest.Response{due("a", "b"), forgotten, forgotten}, []string{"a", "b"}, []string{start}, true, nil},
+		"a refused one, then those past": {[]sqltest.Response{due("a", "bad"), forgotten, due("c"), forgotten}, []string{"a", "bad", "c"}, []string{start, "bad"}, true, refused},
+		"every one refused":              {[]sqltest.Response{due("bad", "bad"), due("bad")}, []string{"bad", "bad", "bad"}, []string{start, "bad"}, false, refused},
+		"a forget that fails":            {[]sqltest.Response{due("a"), {Err: refused}}, []string{"a"}, []string{start}, false, refused},
+		"a read that fails":              {[]sqltest.Response{{Err: refused}}, nil, []string{start}, false, refused},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, _, recorder := newService(t, c.responses...)
+			var cleared []string
+			more, err := s.Sweep(t.Context(), groups.SweepOptions{Batch: 2, Age: 5 * time.Second, Clear: func(_ context.Context, id string) error {
+				cleared = append(cleared, id)
+				if id == "bad" {
+					return fmt.Errorf("clear %s: %w", id, refused)
+				}
+				return nil
+			}})
+			if more != c.more || !errors.Is(err, c.want) {
+				t.Errorf("more %v, %v, want %v, %v", more, err, c.more, c.want)
+			}
+			if !slices.Equal(cleared, c.cleared) {
+				t.Errorf("cleared %q, want %q", cleared, c.cleared)
+			}
+			var pages []string
+			for _, call := range recorder.Calls() {
+				if call.Op == sqltest.OpQuery {
+					if !slices.Equal(call.Args[1:], []any{5.0, 2}) {
+						t.Errorf("read a page with %v, want the age of 5 seconds and the batch of 2", call.Args)
+					}
+					pages = append(pages, fmt.Sprint(call.Args[0]))
+				}
+			}
+			if !slices.Equal(pages, c.pages) {
+				t.Errorf("read the pages after %q, want %q", pages, c.pages)
+			}
+		})
+	}
+}
+
+func TestASweepStopsOnceItsContextEnds(t *testing.T) {
+	s, _, _ := newService(t, due("a", "b"), sqltest.Response{Affected: 1})
+	ctx, cancel := context.WithCancel(t.Context())
+	var cleared []string
+	more, err := s.Sweep(ctx, groups.SweepOptions{Batch: 5, Age: time.Second, Clear: func(_ context.Context, id string) error {
+		cleared = append(cleared, id)
+		cancel()
+		return ctx.Err()
+	}})
+	if more || !errors.Is(err, context.Canceled) || !slices.Equal(cleared, []string{"a"}) {
+		t.Errorf("more %v, %v, after clearing %q, want the first alone", more, err, cleared)
+	}
 }

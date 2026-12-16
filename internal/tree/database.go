@@ -60,7 +60,7 @@ func newStore(catalog *query.Catalog, dialect sqlate.Dialect) (*store, error) {
 
 func scanPlacement(row query.Row) (Placement, error) {
 	var p Placement
-	err := row.Scan(&p.ID, &p.ParentID, &p.Name, &p.Version, &p.Restricted)
+	err := row.Scan(&p.ID, &p.ParentID, &p.Name, &p.Version, &p.Deleting, &p.Restricted)
 	return p, err
 }
 

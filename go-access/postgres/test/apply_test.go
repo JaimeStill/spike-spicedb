@@ -149,6 +149,15 @@ func start(ctx context.Context, applier *postgres.Applier, change postgres.Chang
 	return done
 }
 
+func startClear(ctx context.Context, applier *postgres.Applier, item access.Resource) <-chan applied {
+	done := make(chan applied, 1)
+	go func() {
+		token, err := applier.Clear(ctx, item)
+		done <- applied{token, err}
+	}()
+	return done
+}
+
 func expectApplied(t *testing.T, what string, done <-chan applied, want string) {
 	t.Helper()
 	if got := receive(t, what, done); got.err != nil || got.token != want {

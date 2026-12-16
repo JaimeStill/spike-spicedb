@@ -31,6 +31,7 @@ const (
 	lockTree          = "lock the tree"
 	holdDirectory     = "hold the directory"
 	holdFile          = "hold the file"
+	holdParent        = "hold the item's directory at any version"
 	readLevel         = "read the level"
 	readHeight        = "read the height"
 	moveDirectory     = "move the directory"
@@ -39,8 +40,12 @@ const (
 	createFile        = "create the file"
 	recordRestriction = "record the restriction"
 	removeRestriction = "remove the restriction"
+	deleteFile        = "delete the file"
+	deleteDirectory   = "delete the directory"
+	purgeFile         = "purge the file"
 	recordEvent       = "record the event"
 	apply             = "apply"
+	clearItem         = "clear"
 )
 
 var (
@@ -95,6 +100,7 @@ func (j *journal) steps() []string {
 type records struct {
 	*journal
 	restricted bool
+	deleting   bool
 	level      int
 	height     int
 	err        error
@@ -110,7 +116,7 @@ func (r *records) Placement(_ context.Context, _ sqlate.Session, id string) (tre
 		return tree.Placement{ID: id}, nil
 	case childID, childIDUpper:
 		parent := parentID
-		return tree.Placement{ID: childID, ParentID: &parent, Name: "audits", Version: readVersion, Restricted: r.restricted}, nil
+		return tree.Placement{ID: childID, ParentID: &parent, Name: "audits", Version: readVersion, Restricted: r.restricted, Deleting: r.deleting}, nil
 	}
 	return tree.Placement{}, blobfs.ErrNotFound
 }
@@ -123,7 +129,7 @@ func (r *records) FilePlacement(_ context.Context, _ sqlate.Session, id string) 
 		return tree.Placement{}, blobfs.ErrNotFound
 	}
 	parent := parentID
-	return tree.Placement{ID: fileID, ParentID: &parent, Name: "plan.md", Version: readVersion}, nil
+	return tree.Placement{ID: fileID, ParentID: &parent, Name: "plan.md", Version: readVersion, Deleting: r.deleting}, nil
 }
 
 func (r *records) LockTree(ctx context.Context, tx *sqlate.Tx) error {
@@ -184,12 +190,49 @@ func (r *records) Hold(ctx context.Context, session sqlate.Session, _ string, ve
 	return r.step(ctx, session, holdDirectory)
 }
 
+func (r *records) HoldAtAnyVersion(ctx context.Context, session sqlate.Session, id string) error {
+	r.inTransaction(session, holdParent)
+	if id != parentID {
+		r.t.Errorf("held %s, want the item's directory, %s", id, parentID)
+	}
+	return r.step(ctx, session, holdParent)
+}
+
 func (r *records) HoldFile(ctx context.Context, session sqlate.Session, _ string, version int64) error {
 	r.inTransaction(session, holdFile)
 	if version != readVersion {
 		return tree.ErrStale
 	}
 	return r.step(ctx, session, holdFile)
+}
+
+func (r *records) DeleteFile(ctx context.Context, tx *sqlate.Tx, id string, version int64) error {
+	if id != fileID {
+		return blobfs.ErrNotFound
+	}
+	if version != readVersion {
+		return tree.ErrVersionMismatch
+	}
+	return r.step(ctx, tx, deleteFile)
+}
+
+func (r *records) DeleteDirectory(ctx context.Context, tx *sqlate.Tx, id string, version int64) error {
+	switch {
+	case id == blobfs.RootID:
+		return blobfs.ErrRootDirectory
+	case id != childID:
+		return blobfs.ErrNotFound
+	case version != readVersion:
+		return tree.ErrVersionMismatch
+	}
+	return r.step(ctx, tx, deleteDirectory)
+}
+
+func (r *records) PurgeFile(ctx context.Context, session sqlate.Session, id string) error {
+	if _, ok := session.(*sqlate.Tx); ok || id != fileID {
+		r.t.Errorf("%s was purged on a %T, want %s, outside any transaction", id, session, fileID)
+	}
+	return r.step(ctx, session, purgeFile)
 }
 
 func (r *records) Restrict(ctx context.Context, session sqlate.Session, _ string) error {
@@ -217,11 +260,20 @@ type applier struct {
 	token   string
 	err     error
 	changes []accesspg.Change
+	cleared []access.Resource
 }
 
 func (a *applier) Apply(ctx context.Context, change accesspg.Change) (string, error) {
 	a.changes = append(a.changes, change)
 	if err := a.step(ctx, a.db, apply); err != nil {
+		return "", err
+	}
+	return a.token, a.err
+}
+
+func (a *applier) Clear(ctx context.Context, item access.Resource) (string, error) {
+	a.cleared = append(a.cleared, item)
+	if err := a.step(ctx, a.db, clearItem); err != nil {
 		return "", err
 	}
 	return a.token, a.err

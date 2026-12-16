@@ -7,7 +7,7 @@ var (
 	// or marked for deletion after the caller read its version.
 	ErrStale = errors.New("tree: the item has changed since its version was read")
 
-	// ErrVersionMismatch refuses to move or rename an item that is not at the
-	// version given for it.
+	// ErrVersionMismatch refuses to move, rename, or delete an item that is not
+	// at the version given for it.
 	ErrVersionMismatch = errors.New("tree: the item is not at the version given")
 )

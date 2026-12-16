@@ -133,11 +133,16 @@ func newService(t *testing.T, e *engine, st *store, responses ...sqltest.Respons
 
 func sendRequest(t *testing.T, e *engine, st *store, r *http.Request, responses ...sqltest.Response) (*httptest.ResponseRecorder, *sqltest.Recorder) {
 	t.Helper()
+	return sendLogging(t, io.Discard, e, st, r, responses...)
+}
+
+func sendLogging(t *testing.T, log io.Writer, e *engine, st *store, r *http.Request, responses ...sqltest.Response) (*httptest.ResponseRecorder, *sqltest.Recorder) {
+	t.Helper()
 	service, recorder := newService(t, e, st, responses...)
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	logger := slog.New(slog.NewTextHandler(log, nil))
 	api := web.NewGroup("/api")
 	api.Use(identity.NewDevelopment(logger).Middleware)
-	for _, g := range items.Routes(service, logger) {
+	for _, g := range items.Routes(service, items.Sweepers{Items: st, Groups: groupSweeper{st}}, logger) {
 		api.Mount(g)
 	}
 	router := web.NewRouter()

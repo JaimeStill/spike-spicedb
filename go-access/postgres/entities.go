@@ -15,6 +15,10 @@ import (
 // refused with [ErrOtherItem]. ctx carries the deadline the read shares with
 // the relationship write.
 //
+// A lock State takes through session lasts until the write has returned. So a
+// State that locks the subject's record keeps the subject from being deleted
+// until what the apply wrote can be cleared with it.
+//
 // subject is the [Change]'s. When it is not zero, State returns only what the
 // record requires between item and that subject, so the write stays small
 // however many subjects the item has. When it is zero, State returns only what

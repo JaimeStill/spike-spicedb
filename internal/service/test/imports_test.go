@@ -71,7 +71,7 @@ func TestOnlyTheCompositionRootReachesSpiceDB(t *testing.T) {
 			}
 		}
 	}
-	for _, name := range []string{"changes", "groups", "identity", "items", "lists", "relay", "settings", "sharing", "tree"} {
+	for _, name := range []string{"changes", "groups", "identity", "items", "lists", "relay", "settings", "sharing", "sweeper", "tree"} {
 		if !slices.Contains(below, module+"/internal/"+name) {
 			t.Errorf("the search never read internal/%s; it read %v", name, below)
 		}

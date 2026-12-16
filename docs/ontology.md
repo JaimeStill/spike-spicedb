@@ -49,9 +49,9 @@ Each operation has a permission of its own, defined from one base permission:
 - **Observed:** `TestEveryOperationAtTheCaps` checks every operation's permission on a directory 32
   levels below the root and on a file in it, for a viewer, an editor, and an owner of the root
   reached through 10 nested groups. Each answers as its base permission does.
-- `administer_groups`, defined from `manage`, is the permission to create and rename groups and to
-  list and change their members. Groups belong to no directory, so the service asks it on the root
-  alone, and an owner of the root has it. The schema has no type for the root, so SpiceDB also
+- `administer_groups`, defined from `manage`, is the permission to create, rename, and delete groups
+  and to list and change their members. Groups belong to no directory, so the service asks it on the
+  root alone, and an owner of the root has it. The schema has no type for the root, so SpiceDB also
   answers it on any other directory, as it answers `manage` there. That answer means nothing, and
   the service never asks for it. **Observed:** in the assertions, it is allowed on the root to an
   owner and to an owner through a group, and refused to an editor, a viewer, and someone with no
@@ -85,11 +85,11 @@ Each operation has a permission of its own, defined from one base permission:
 
 The service keeps its tree in PostgreSQL and its relationships in SpiceDB, and the two share no
 transaction. [Package changes](../internal/changes/doc.go) runs the create, the move, the restrict,
-the unrestrict, the grant, the revoke, and the add and the removal of a group's member, a user or
-another group, which [the service](service.md#changes) serves. Each commits to PostgreSQL first,
-with an event that names it, then writes SpiceDB [from what PostgreSQL
-records](libraries.md#derived-relationships). A change that stops between the two leaves SpiceDB as
-it was:
+the unrestrict, the grant, the revoke, the deletes, and the add and the removal of a group's member,
+a user or another group, which [the service](service.md#changes) serves. Each commits to PostgreSQL
+first. All but the deletes commit with an event that names the change, and then write SpiceDB [from
+what PostgreSQL records](libraries.md#derived-relationships). A change that stops between the two
+leaves SpiceDB as it was:
 
 - **Create** commits the new item, then writes its `parent` and, for a directory, its
   `access_parent`, in one SpiceDB write. A new directory always inherits. Stopped partway, it leaves
@@ -114,11 +114,24 @@ it was:
 - **Remove a member** commits an entry too, and for a group the end of that record, then removes
   `member`. Stopped partway, it leaves more access: the member keeps what the group was granted. A
   group's removal can also leave [a cycle or a chain past the cap](#a-removal-not-yet-applied).
+- **Delete a file** commits the file as being deleted, with no event, then [clears every
+  relationship that names it](libraries.md#deleting-an-item), then removes its row. Stopped partway,
+  it leaves relationships in SpiceDB that give no one anything: the service reads PostgreSQL before
+  every check, and there the file is gone. The sweeper finishes it from the row.
+- **Delete a directory** commits the directory and everything beneath it as being deleted, with no
+  event, and wakes the sweeper, which does the rest as for a file, each item before the directory
+  it is in. Stopped partway, it leaves what a file's delete does, for as many items as remain.
+- **Delete a group** commits the group and its nestings as gone, and that its cleanup is due, with
+  no event, then [clears every relationship that names it](libraries.md#deleting-a-group). Stopped
+  partway, it leaves more access: the members may keep what the group was granted. The sweeper
+  finishes it from the record. Like a group's removal, it can also leave [a cycle or a chain past
+  the cap](#a-removal-not-yet-applied).
 
-A failed SpiceDB write is an error that says the change is recorded and not yet applied. The relay
-over the outbox, which runs in the service, applies it later, once SpiceDB answers. Running a
-restrict, an unrestrict, a grant, a revoke, an add, or a removal again finishes it sooner; a create
-can't be run again, because its name is taken, nor a move, because the item is already there.
+A failed SpiceDB write of any change but an item's delete is an error that says the change is
+recorded and not yet applied. The relay over the outbox, which runs in the service, applies it
+later, once SpiceDB answers, and the sweeper finishes a group's delete. Running a restrict, an
+unrestrict, a grant, a revoke, an add, or a removal again finishes it sooner; a create can't be run
+again, because its name is taken, nor a move, because the item is already there.
 
 A rename changes no relationship, so it writes nothing to SpiceDB. Neither does creating a group.
 
@@ -126,8 +139,6 @@ SpiceDB holds the grants and the memberships, and every decision reads them ther
 only the changes the service makes to them](libraries.md#grants-and-the-access-log), so one written
 straight to SpiceDB has no entry. It also records the groups, and [which is inside
 which](libraries.md#nested-groups).
-
-**Planned:** deleting a group removes its members first, then its grants.
 
 The integration suite checks the state these changes leave, finished or stopped partway:
 
@@ -176,6 +187,10 @@ The integration suite checks the state these changes leave, finished or stopped 
   innermost of 10 groups that the service nested, and grants roles to the outermost. The user opens
   what they reach, loses it when a link in the middle is removed, and has it back once the link is
   added again.
+- **Observed:** `TestTheServiceDeletesAGroupWithEverythingThatNamesIt` deletes a group that has a
+  member, an imported member, a group inside it, grants on a directory and a file, and a place in
+  another group, some of each imported. No one opens what it gave, SpiceDB names it nowhere, and
+  another group's member keeps the directory.
 - **Observed:** `TestAnOwnerAboveARestrictedDirectoryGrantsItselfAccess` has the root's owner,
   refused on a restricted directory and on what it holds, grant itself `viewer` there and open them.
 - **Observed:** `TestGrantAndRevokeAtTheNextCheck` grants and revokes on a directory and a file, to
@@ -190,8 +205,9 @@ The integration suite checks the state these changes leave, finished or stopped 
 When the stores disagree, PostgreSQL decides where an item is and whether a directory is restricted.
 `parent` and `access_parent` are derived from it. It also decides what a holder has on an item, and
 who is in a group, once the service has changed that grant or that membership. For a grant and a
-user it goes by the access log, and for a group in a group by its record of nested groups. Where the
-service changed nothing, SpiceDB decides.
+user it goes by the access log, and for a group in a group by its record of nested groups. A group
+that it records as deleted has no grants and no members, whatever the log holds. Where the service
+changed nothing, SpiceDB decides.
 
 One leftover `access_parent` leaks access. **Observed:** `TestMoveLeavingTheOldAccessParentLeaks`
 moves a directory by replacing its `parent` and adding the new `access_parent`, and leaves the old
@@ -275,6 +291,11 @@ holds one link and no cycle, but SpiceDB holds both links until the relay applie
   (`TestAGroupsRemovalNotYetAppliedCanLeaveAChainPastTheCapInSpiceDB`).
 - It lasts until the relay reaches the removal: at least 5 seconds after it was recorded, and longer
   if an event before it is failing. Repeating the removal ends it as soon as SpiceDB answers.
+- A group's delete that SpiceDB missed has the same effect, until the sweeper finishes it. Take a
+  group between two others, and delete it: the inner one can then hold the outer, while SpiceDB
+  still holds both links of the deleted group. **Observed:** a caller who would be refused then gets
+  a 503, and the 404 is back once the sweeper is done
+  (`TestAGroupsDeleteNotYetClearedCanLeaveACycleInSpiceDB`).
 - It isn't prevented. An add would have to wait for every earlier removal to be applied, so one
   that fails would stop all nesting.
 

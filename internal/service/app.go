@@ -22,6 +22,7 @@ import (
 	"github.com/JaimeStill/spike-spicedb/internal/lists"
 	"github.com/JaimeStill/spike-spicedb/internal/settings"
 	"github.com/JaimeStill/spike-spicedb/internal/sharing"
+	"github.com/JaimeStill/spike-spicedb/internal/sweeper"
 	"github.com/JaimeStill/spike-spicedb/internal/tree"
 )
 
@@ -59,8 +60,10 @@ type Nodes struct {
 	Items      *graph.Node[*items.Service]
 	Statements *graph.Node[*Statements]
 
-	Reactors *graph.Group
-	Relay    *graph.Node[*reactor.Reactor[event.Event]]
+	Reactors     *graph.Group
+	Relay        *graph.Node[*reactor.Reactor[event.Event]]
+	Sweeper      *graph.Node[*sweeper.Sweeper]
+	GroupSweeper *graph.Node[*sweeper.Sweeper]
 
 	DevelopmentCallers *graph.Node[*identity.Development]
 	Readiness          *graph.Node[*lifecycle.Readiness]

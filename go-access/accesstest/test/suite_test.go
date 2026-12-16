@@ -41,6 +41,10 @@ func (c constant) Write(context.Context, access.Write) (string, error) {
 	return "token", c.err
 }
 
+func (c constant) Clear(context.Context, access.Resource) (string, error) {
+	return "token", c.err
+}
+
 func (constant) Limits() access.Limits {
 	return access.Limits{MaxSearch: 10, MaxRelationships: 10, MaxUpdates: 10, MaxPreconditions: 10}
 }
@@ -55,9 +59,11 @@ var cases = []string{
 	"a_read_of_relationships_pages_through_a_resource's_own,_each_once",
 	"a_read_of_relationships_keeps_to_its_limit,_which_can_change_along_its_token",
 	"a_read_of_relationships_reflects_the_last_write",
+	"a_clearing_removes_every_relationship_that_names_an_object,_and_no_other",
 	"an_unknown_permission_is_an_error",
 	"a_mistyped_id_is_refused,_not_an_error",
 	"a_wrong_key_is_an_error,_not_a_refusal",
+	"a_write_the_engine_doesn't_answer_is_told_from_one_it_refuses",
 }
 
 func TestRun_FailsEveryCaseOfABrokenProvider(t *testing.T) {

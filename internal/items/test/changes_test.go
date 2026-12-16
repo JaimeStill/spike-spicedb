@@ -37,6 +37,9 @@ type store struct {
 	ownerErr  error
 	groupErr  error
 	nestErr   error
+	deleteErr error
+	clearErr  error
+	purgeErr  error
 	done      []string
 }
 
@@ -46,7 +49,23 @@ func (s *store) changes(db *sqlate.DB) *changes.Service {
 	}, changes.Options{})
 }
 
+const (
+	wake       = "wake the sweeper"
+	wakeGroups = "wake the groups' sweeper"
+)
+
+type groupSweeper struct{ *store }
+
+func (g groupSweeper) Nudge() {
+	g.done = append(g.done, wakeGroups)
+}
+
 type groupStore struct{ *store }
+
+func (g groupStore) Delete(_ context.Context, _ sqlate.Session, id string) error {
+	g.step("delete group", id)
+	return g.groupErr
+}
 
 func (g groupStore) Create(_ context.Context, _ sqlate.Session, name string) (groups.Group, error) {
 	g.step("create group", name)
@@ -90,6 +109,11 @@ func (s *store) step(name, id string) {
 func (s *store) Hold(_ context.Context, _ sqlate.Session, id string, version int64) error {
 	s.step(fmt.Sprintf("hold at %d", version), id)
 	return s.holdErr
+}
+
+func (s *store) HoldAtAnyVersion(_ context.Context, _ sqlate.Session, id string) error {
+	s.step("hold", id)
+	return nil
 }
 
 func (s *store) HoldFile(ctx context.Context, session sqlate.Session, id string, version int64) error {
@@ -170,6 +194,33 @@ func (s *store) Restrict(_ context.Context, _ sqlate.Session, id string) error {
 func (s *store) Unrestrict(_ context.Context, _ sqlate.Session, id string) error {
 	s.step("unrestrict", id)
 	return nil
+}
+
+func (s *store) DeleteFile(_ context.Context, _ *sqlate.Tx, id string, version int64) error {
+	if s.deleteErr != nil {
+		return s.deleteErr
+	}
+	s.step(fmt.Sprintf("delete at %d", version), id)
+	return nil
+}
+
+func (s *store) DeleteDirectory(ctx context.Context, tx *sqlate.Tx, id string, version int64) error {
+	if s.root {
+		return blobfs.ErrRootDirectory
+	}
+	return s.DeleteFile(ctx, tx, id, version)
+}
+
+func (s *store) Nudge() { s.done = append(s.done, wake) }
+
+func (s *store) PurgeFile(_ context.Context, _ sqlate.Session, id string) error {
+	s.step("purge", id)
+	return s.purgeErr
+}
+
+func (s *store) Clear(_ context.Context, item access.Resource) (string, error) {
+	s.step("clear "+item.Type, item.ID)
+	return "cleared", s.clearErr
 }
 
 func (s *store) Write(_ context.Context, _ *sqlate.Tx, events ...event.Event) error {

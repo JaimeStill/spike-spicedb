@@ -4,13 +4,14 @@
 --| [native]: MySQL, SQLite), or Oracle's own CYCLE clause.
 -- The directories whose grants can reach the item with id: the item itself when kind is directory,
 -- or the directory that holds it when kind is file, then each directory above, nearest first, each
--- with whether it is restricted. One statement reads them all, so they come from one snapshot. A
--- missing item yields no row.
+-- with whether it is restricted. One statement reads them all, so they come from one snapshot. An
+-- item that is missing, pending, or being deleted yields no row.
 WITH RECURSIVE above (id, parent_id, distance) AS (
     SELECT d.id, d.parent_id, 0
     FROM blobfs_directory d
-    WHERE ({{kind:text}} = 'directory' AND d.id = {{id:uuid}})
-       OR ({{kind:text}} = 'file' AND d.id = (SELECT f.directory_id FROM blobfs_file f WHERE f.id = {{id:uuid}}))
+    WHERE ({{kind:text}} = 'directory' AND d.id = {{id:uuid}} AND d.status = 'active')
+       OR ({{kind:text}} = 'file' AND d.id = (
+            SELECT f.directory_id FROM blobfs_file f WHERE f.id = {{id:uuid}} AND f.status = 'available'))
   UNION ALL
     SELECT p.id, p.parent_id, a.distance + 1
     FROM blobfs_directory p

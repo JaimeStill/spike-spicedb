@@ -19,8 +19,8 @@ const (
 
 // Options are an [Applier]'s optional settings.
 type Options struct {
-	// Timeout bounds an item's state read and relationship write together,
-	// from the moment the item's lock is held. Zero is 2 seconds.
+	// Timeout bounds an item's state read and relationship write together, or
+	// its clearing, from the moment the item's lock is held. Zero is 2 seconds.
 	Timeout time.Duration
 
 	// Delay is how old an event must be before [Applier.Handle] applies it. A
@@ -31,9 +31,10 @@ type Options struct {
 	Delay time.Duration
 }
 
-// Applier brings one item's relationships to what its record requires. An
-// Applier is safe for concurrent use when its State is, and Appliers over one
-// database exclude each other, in one process or several.
+// Applier brings one item's relationships to what its record requires, and
+// clears those of an item whose record is gone. An Applier is safe for
+// concurrent use when its State is, and Appliers over one database exclude
+// each other, in one process or several.
 type Applier struct {
 	db            *sqlate.DB
 	relationships *access.Relationships
@@ -112,6 +113,46 @@ func (a *Applier) Apply(ctx context.Context, change Change) (string, error) {
 	if err := ownLeft(change); err != nil {
 		return "", err
 	}
+	token, err := a.locked(ctx, change.Item, func(ctx context.Context, tx *sqlate.Tx) (string, error) {
+		return a.converge(ctx, tx, change)
+	})
+	if err != nil {
+		return "", fmt.Errorf("postgres: apply %+v: %w", change.Item, err)
+	}
+	return token, nil
+}
+
+// Clear locks item as [Applier.Apply] does, removes every relationship that
+// names it with access.Relationships.Clear, releases the lock, and returns the
+// clearing's token. It reads no state. So it waits for an apply of the item
+// that holds the lock, and removes what that apply wrote, and an apply that
+// waits for it reads the state after it.
+//
+// The caller first commits the record that the item is gone, so that a [State]
+// read from then on requires nothing of it. Until then, a later apply writes
+// the item's relationships again. The lock covers the item alone, so an apply
+// of another item whose record still names this one as a subject can also
+// write one during the clearing or after it.
+//
+// ctx bounds the waits for a free connection and for the lock, and ending it
+// during either leaves everything in place. Once the lock is held,
+// [Options.Timeout] alone bounds the clearing, as for Apply. An item with no
+// type or no id is refused with access.ErrIncompleteObject. After any other
+// error the clearing may be partly done, so the caller repeats it until it
+// succeeds, which is always safe. A write an earlier apply's timeout ended can
+// still reach the engine after the clearing, and only another clearing removes
+// it.
+func (a *Applier) Clear(ctx context.Context, item access.Resource) (string, error) {
+	token, err := a.locked(ctx, item, func(ctx context.Context, _ *sqlate.Tx) (string, error) {
+		return a.relationships.Clear(ctx, item)
+	})
+	if err != nil {
+		return "", fmt.Errorf("postgres: clear %+v: %w", item, err)
+	}
+	return token, nil
+}
+
+func (a *Applier) locked(ctx context.Context, item access.Resource, run func(context.Context, *sqlate.Tx) (string, error)) (string, error) {
 	beginning, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	defer cancel()
 	stop := context.AfterFunc(ctx, cancel)
@@ -121,23 +162,20 @@ func (a *Applier) Apply(ctx context.Context, change Change) (string, error) {
 		if begun = stop(); !begun {
 			return "", ctx.Err()
 		}
-		if err := a.store.lockItem(ctx, tx, change.Item); err != nil {
+		if err := a.store.lockItem(ctx, tx, item); err != nil {
 			return "", fmt.Errorf("lock: %w", err)
 		}
-		return a.converge(context.WithoutCancel(ctx), tx, change)
+		running, cancel := context.WithTimeout(context.WithoutCancel(ctx), a.timeout)
+		defer cancel()
+		return run(running, tx)
 	}, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if !begun && ctx.Err() != nil {
 		err = fmt.Errorf("begin: %w", ctx.Err())
 	}
-	if err != nil {
-		return "", fmt.Errorf("postgres: apply %+v: %w", change.Item, err)
-	}
-	return token, nil
+	return token, err
 }
 
 func (a *Applier) converge(ctx context.Context, tx *sqlate.Tx, change Change) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, a.timeout)
-	defer cancel()
 	required, err := a.state(ctx, tx, change.Item, change.Subject)
 	if err != nil {
 		return "", fmt.Errorf("read the state: %w", err)
