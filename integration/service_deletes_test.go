@@ -390,6 +390,10 @@ func TestAShutdownDuringASweepStopsInTimeAndTheNextStartResumes(t *testing.T) {
 		deleted = append(deleted, file(s.id(path)))
 	}
 	age(t, pool, deleted...)
+	staff := s.createGroup(t, "staff")
+	s.grant(t, access.Touch, sharing.GroupResource(staff), "member", userSubject(s.stranger))
+	_ = s.deleteGroup(t, s.owner, staff).Problem(t, http.StatusServiceUnavailable)
+	ageGroups(t, pool)
 	s.change(t, s.owner, "/projects", "restrict").Expect(t, http.StatusNoContent)
 	stop()
 	if _, err := pool.ExecContext(t.Context(), `UPDATE messaging_outbox SET published_at = NULL, header = header - 'ce-time'
@@ -400,7 +404,9 @@ func TestAShutdownDuringASweepStopsInTimeAndTheNextStartResumes(t *testing.T) {
 	reached := make(chan struct{}, 8)
 	again, stop := startStoppable(t, stores, substituteWriter(func(w access.Writer) access.Writer { return stuckWriter{w, reached} }))
 	s.running = again
-	receive(t, "the sweeper's clearing", reached)
+	for range 2 {
+		receive(t, "clearing by each sweeper, of an item and of a group", reached)
+	}
 	processtest.WaitFor(t, "the relay to hold the restrict's event", func() bool { return s.unclaimedEvents(t.Context(), t) == 0 })
 	if n := s.unpublishedEvents(t); n != 1 {
 		t.Fatalf("%d events are unpublished as the service is told to stop, want the one in hand", n)
@@ -414,7 +420,7 @@ func TestAShutdownDuringASweepStopsInTimeAndTheNextStartResumes(t *testing.T) {
 		t.Errorf("%d events are unpublished after the stop, want none:\n%s", n, again.log)
 	}
 	if strings.Contains(again.log.String(), "drain") || len(reached) != 0 {
-		t.Errorf("the sweeper was cut off, or tried %d more files:\n%s", len(reached), again.log)
+		t.Errorf("a sweeper was cut off, or tried %d more:\n%s", len(reached), again.log)
 	}
 	for _, f := range deleted {
 		if rowOf(t, pool, f) != string(blobfs.StatusDeleting) {
@@ -422,9 +428,13 @@ func TestAShutdownDuringASweepStopsInTimeAndTheNextStartResumes(t *testing.T) {
 		}
 	}
 
+	if cleanupsDue(t, pool) != 1 {
+		t.Error("the group is forgotten, and nothing cleared it")
+	}
+
 	startService(t, stores)
-	processtest.WaitFor(t, "the next start to finish both files", func() bool {
-		return rowOf(t, pool, deleted[0]) == "" && rowOf(t, pool, deleted[1]) == ""
+	processtest.WaitFor(t, "the next start to finish both files and the group", func() bool {
+		return rowOf(t, pool, deleted[0]) == "" && rowOf(t, pool, deleted[1]) == "" && cleanupsDue(t, pool) == 0
 	})
-	expectUnnamed(t, deleted...)
+	expectUnnamed(t, append(deleted, group(staff))...)
 }

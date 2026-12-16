@@ -142,7 +142,7 @@ func sendLogging(t *testing.T, log io.Writer, e *engine, st *store, r *http.Requ
 	logger := slog.New(slog.NewTextHandler(log, nil))
 	api := web.NewGroup("/api")
 	api.Use(identity.NewDevelopment(logger).Middleware)
-	for _, g := range items.Routes(service, st, logger) {
+	for _, g := range items.Routes(service, items.Sweepers{Items: st, Groups: groupSweeper{st}}, logger) {
 		api.Mount(g)
 	}
 	router := web.NewRouter()

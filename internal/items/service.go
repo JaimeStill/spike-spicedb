@@ -456,6 +456,25 @@ func (s *Service) RenameGroup(ctx context.Context, caller, id string, n NameGrou
 	return nil
 }
 
+// DeleteGroup deletes the group with id, for a caller who may administer groups,
+// with its members still in it. Its members lose what it was granted, every list
+// of groups and of grants loses the group, and its name is free. It takes no
+// version, and a missing group is groups.ErrNotFound.
+//
+// A [NotAppliedError] means that the group is deleted, and that its members may
+// keep what it was granted until the sweeper finishes. A changes.ErrUncertain
+// means that it may be deleted.
+func (s *Service) DeleteGroup(ctx context.Context, caller, id string) error {
+	err := s.permitGroups(ctx, caller)
+	if err == nil {
+		err = outcome(id, s.deps.Changes.DeleteGroup(ctx, id))
+	}
+	if err != nil {
+		return fmt.Errorf("items: delete group %s: %w", id, err)
+	}
+	return nil
+}
+
 // Members returns one page of the direct members of the group with id, for a
 // caller who may administer groups, as sharing.Service.Members builds it. Every
 // page checks that again. A missing group is groups.ErrNotFound.

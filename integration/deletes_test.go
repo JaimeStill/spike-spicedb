@@ -484,28 +484,50 @@ func (s *subject) secondPool() *sql.DB {
 
 func TestSweepersOfTwoInstancesTakeTurns(t *testing.T) {
 	t.Parallel()
-	s := newSubject(t)
-	files := s.deletedFiles(3)
-	clearing := newGate(t)
-	defer clearing.release()
-	first := &countingClearer{Clearer: s.applier(clearingWriter{provider, func(access.Resource) error { return clearing.hold() }}), answers: asAnswered}
-	second := &countingClearer{Clearer: s.applier(provider), answers: asAnswered}
-	s.sweepWith(s.pool, first, 100, t.Output())
-	receive(t, "first sweeper's clearing", clearing.arrived)
+	const deleted = 3
+	for _, c := range []struct {
+		name  string
+		left  func(s *subject) func() int
+		sweep func(s *subject, pool *sql.DB, clearer sweeper.Clearer)
+	}{
+		{"items", func(s *subject) func() int {
+			files := s.deletedFiles(deleted)
+			return func() int { return s.remaining(files) }
+		}, func(s *subject, pool *sql.DB, clearer sweeper.Clearer) { s.sweepWith(pool, clearer, 100, s.t.Output()) }},
+		{"groups", func(s *subject) func() int {
+			s.deletedGroups(deleted)
+			ageGroups(s.t, s.pool)
+			return func() int { return cleanupsDue(s.t, s.pool) }
+		}, func(s *subject, pool *sql.DB, clearer sweeper.Clearer) {
+			s.sweepGroups(pool, clearer, 100, s.t.Output())
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			s := newSubject(t)
+			left := c.left(s)
+			clearing := newGate(t)
+			defer clearing.release()
+			first := &countingClearer{Clearer: s.applier(clearingWriter{provider, func(access.Resource) error { return clearing.hold() }}), answers: asAnswered}
+			second := &countingClearer{Clearer: s.applier(provider), answers: asAnswered}
+			c.sweep(s, s.pool, first)
+			receive(t, "first sweeper's clearing", clearing.arrived)
 
-	s.sweepWith(s.secondPool(), second, 100, t.Output())
-	processtest.WaitFor(t, "the second sweeper to ask for its turn", func() bool {
-		var asked int
-		if err := s.pool.QueryRowContext(t.Context(), `SELECT count(*) FROM pg_stat_activity
-			WHERE datname = current_database() AND pid <> pg_backend_pid() AND state = 'idle'
-			AND query LIKE 'SELECT pg_try_advisory_lock%'`).Scan(&asked); err != nil {
-			t.Fatal(err)
-		}
-		return asked == 2
-	})
-	clearing.release()
-	processtest.WaitFor(t, "the first sweeper to finish", func() bool { return s.remaining(files) == 0 })
-	if first.count() != len(files) || second.count() != 0 {
-		t.Errorf("the first cleared %d and the second %d, want %d and none", first.count(), second.count(), len(files))
+			c.sweep(s, s.secondPool(), second)
+			processtest.WaitFor(t, "the second sweeper to ask for its turn", func() bool {
+				var asked int
+				if err := s.pool.QueryRowContext(t.Context(), `SELECT count(*) FROM pg_stat_activity
+					WHERE datname = current_database() AND pid <> pg_backend_pid() AND state = 'idle'
+					AND query LIKE 'SELECT pg_try_advisory_lock%'`).Scan(&asked); err != nil {
+					t.Fatal(err)
+				}
+				return asked == 2
+			})
+			clearing.release()
+			processtest.WaitFor(t, "the first sweeper to finish", func() bool { return left() == 0 })
+			if first.count() != deleted || second.count() != 0 {
+				t.Errorf("the first cleared %d and the second %d, want %d and none", first.count(), second.count(), deleted)
+			}
+		})
 	}
 }

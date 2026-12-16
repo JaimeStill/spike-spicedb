@@ -6,8 +6,8 @@
 //     shared with the caller, and what the caller's search finds, creates,
 //     renames, moves, and deletes a directory or a file, restricts and
 //     unrestricts a directory, and lists, grants, and revokes access to either.
-//     It lists, creates, and renames groups, and lists, adds, and removes their
-//     members.
+//     It lists, creates, renames, and deletes groups, and lists, adds, and
+//     removes their members.
 //     New builds it over its Dependencies: the tree's session, go-access's
 //     Authority, and packages lists, changes, groups, and sharing.
 //   - Directory and File are the records opening and creating return.
@@ -16,8 +16,8 @@
 //     those take, each with its Holder, a user or a group. NameGroup is what
 //     creating and renaming a group take, and AddMember and RemoveMember are what
 //     adding and removing a member do.
-//   - Routes returns the HTTP routes, one group for each resource. The Sweeper
-//     it takes is what a directory's delete wakes.
+//   - Routes returns the HTTP routes, one group for each resource. The Sweepers
+//     it takes are what a directory's delete and a group's wake, each a Sweeper.
 //   - ErrNotFound and ErrForbidden are the two refusals, and ErrUnanswered
 //     reports a check that failed.
 //   - InvalidError refuses a name, a type, the id of a directory to move

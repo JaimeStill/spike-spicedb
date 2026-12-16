@@ -2,8 +2,9 @@
 
 The service serves the tree of directories and files, who has access to it, and the groups, over
 HTTP. It also runs the relay that applies each recorded change to SpiceDB again, and the sweeper
-that finishes [a delete](#deleting) its request didn't. [The
-README](../README.md#run-the-service) says how to run it, and how a request names its caller.
+that finishes a delete its request didn't, of [an item](#deleting) or of [a
+group](#deleting-a-group). [The README](../README.md#run-the-service) says how to run it, and how a
+request names its caller.
 
 ## Routes
 
@@ -29,6 +30,7 @@ README](../README.md#run-the-service) says how to run it, and how a request name
 | `POST /api/groups` | 201: the id and the name of the group created |
 | `POST /api/groups/{id}/rename` | 204: the group has the new name |
 | `POST /api/groups/{id}/add`, `POST /api/groups/{id}/remove` | 204: the user or the group is, or isn't, a direct member of the group |
+| `DELETE /api/groups/{id}` | 204: the group is gone, with every membership and grant it had ([Deleting a group](#deleting-a-group)) |
 | `GET /healthz`, `GET /readyz` | whether the process is up, and whether it is ready; neither needs a caller |
 
 The root directory's id is `00000000-0000-0000-0000-000000000000`. Opening, creating, renaming, or
@@ -162,9 +164,10 @@ above a restricted directory, who can't open it, can grant itself access and the
 
 ### Groups
 
-Creating, renaming, and changing the members of a group each check `administer_groups` on the root,
-which an owner of the root has, in a grant of their own or through a group. Anyone else gets 403,
-whether or not the group exists. Each takes a JSON object with no other members than these:
+Creating, renaming, deleting, and changing the members of a group each check `administer_groups` on
+the root, which an owner of the root has, in a grant of their own or through a group. Anyone else
+gets 403, whether or not the group exists. [A delete](#deleting-a-group) takes no body, and the
+others take a JSON object with no other members than these:
 
 | Change | Body |
 |---|---|
@@ -211,6 +214,31 @@ curl -H 'X-Development-Caller: sam' http://127.0.0.1:8086/api/search
 
 A search can take a few seconds to show the change; opening an item shows it at once.
 
+### Deleting a group
+
+A delete takes no body and no `If-Match`, because a group has no version. The group can still have
+members:
+
+```sh
+curl -X DELETE -H 'X-Development-Caller: olivia' http://127.0.0.1:8086/api/groups/<id of staff>
+```
+
+- The group is gone at once, for good: every route answers 404 for it, and a second delete is 404
+  too. Its name is free.
+- Its members lose what it was granted. Its grants on items, its members, and its place in other
+  groups are all removed, imported ones included. The groups that were inside it stay, with their
+  own members and grants. They lose only what reached them through it.
+- A change that names the group, sent at the same time, either commits first, and the delete removes
+  what it wrote, or comes after and is a 404. Revoking the group's grant, or taking the group out of
+  another, still succeeds, with nothing left to remove.
+- If SpiceDB doesn't take the removal, the answer is the 503 for [a change not yet
+  applied](#recorded-not-yet-applied). The group is deleted, and its members may keep what it was
+  granted until the sweeper finishes.
+- The sweeper removes what SpiceDB holds about every deleted group again, once the delete is 5
+  seconds old. So a grant to the group that reached SpiceDB late, up to 5 seconds after the delete,
+  goes too.
+- A delete adds no entry to the access log, and leaves the earlier entries as they are.
+
 ### When a change doesn't finish
 
 Another request can move or rename an item, or mark it for deletion, between a change's check and
@@ -231,25 +259,29 @@ because the item is deleted before the change is applied.
 A change commits to PostgreSQL first, then is applied to SpiceDB. A change that fails before the
 commit, or after it, is usually a 503, whose `type` says whether the change was recorded. A rename
 and a group's creation have nothing to apply, so their 503 always means that nothing was recorded.
-So does a delete's, because one whose [cleanup](#deleting) fails after the commit is a 204.
-When the commit itself fails, the answer is a 500 that says the change may be recorded, because the
-service can't tell. Making that change again is safe. If a create was recorded, the second is
-refused because its name is taken. If a rename or a move was recorded, the second, with the same
-`If-Match`, is refused because the version has changed. If a delete was recorded, the second is 404.
+So does the 503 of an item's delete, because one whose [cleanup](#deleting) fails after the commit
+is a 204. When the commit itself fails, the answer is a 500 that says the change may be recorded,
+because the service can't tell. Making that change again is safe. If a create was recorded, the
+second is refused because its name is taken. If a rename or a move was recorded, the second, with
+the same `If-Match`, is refused because the version has changed. If a delete was recorded, the
+second is 404.
 
 ### Recorded, not yet applied
 
 When PostgreSQL has the change and SpiceDB may not, the 503's `type` is
 `https://github.com/JaimeStill/spike-spicedb/blob/main/docs/service.md#recorded-not-yet-applied`,
-and its `id` is the changed or created item's, or the group's whose member changed. The relay
-applies the change once it is 5 seconds old and SpiceDB answers. Until then access may be as it was:
-after a restrict, readers above can still open the directory; after a create, no one can open the
-new item; and after a move, the item is still open to the readers of the directory it left, and not
-to those of its new one. After a grant or a revoke, the holder still has the role it had before, or
-none. After an add, the member doesn't have what the group is granted yet, and after a removal, it
-still does. After a group's removal, adding groups before it is applied can make [some checks and
-lists fail](ontology.md#a-removal-not-yet-applied) with a 503 until then. Don't repeat a create or a
-move: the name is taken, or the item has a new version. Any other change can be repeated.
+and its `id` is the changed or created item's, or that of the group that was deleted or whose member
+changed. The relay applies the change once it is 5 seconds old and SpiceDB answers. A group's delete
+is finished by the sweeper instead, also once it is 5 seconds old and SpiceDB answers. Until then
+access may be as it was: after a restrict, readers above can still open the directory; after a
+create, no one can open the new item; and after a move, the item is still open to the readers of the
+directory it left, and not to those of its new one. After a grant or a revoke, the holder still has
+the role it had before, or none. After an add, the member doesn't have what the group is granted
+yet, and after a removal, it still does. After a group's delete, its members may still have what it
+was granted. After a group's removal or its delete, adding groups before it is applied can make
+[some checks and lists fail](ontology.md#a-removal-not-yet-applied) with a 503 until then. Don't
+repeat a create, a move, or a group's delete: the name is taken, the item has a new version, or the
+group is gone. Any other change can be repeated.
 
 ### Nothing recorded
 
@@ -319,7 +351,7 @@ change between two pages:
 
 `GET /api/groups` lists every group's `id` and `name`, ordered by name, byte by byte, so capitals
 come before small letters. Any caller may list them. The names are public to callers; who is in a
-group isn't. It comes from PostgreSQL alone, so it shows a create or a rename at once.
+group isn't. It comes from PostgreSQL alone, so it shows a create, a rename, or a delete at once.
 
 ### A group's members
 
@@ -383,19 +415,20 @@ group says that the group is what is missing.
 ## Limits and shutdown
 
 A request has 10 seconds. A change that is already writing to SpiceDB when they end, or when the
-client disconnects, still has the rest of that write's 2 seconds. So does a file's delete that is
-already clearing it.
+client disconnects, still has the rest of that write's 2 seconds. So does a delete of a file or a
+group that is already clearing it.
 
 On an interrupt, the service stops taking requests and answers those in hand. Then the relay
-finishes the event in hand, and beside it the sweeper finishes the clearing in hand, of at most 2
-seconds. Then the stores close. Events the relay hasn't reached stay in the outbox for the next
-start, and deletes the sweeper hasn't finished stay in their rows. All of it has 20 seconds, which
-`SPIKE_SHUTDOWN_TIMEOUT` changes. The service won't start with less than 19 seconds: 12 for the last
-request, and 7 for an event, which the relay applies only once it is 5 seconds old. The sweeper
-stops within those 7. An event that also waits for a connection or for its item's lock can take
-longer, up to 8 seconds before the relay gives up and leaves it for its next pass.
+finishes the event in hand, and beside it the sweeper finishes the clearings in hand, of an item and
+of a group, each of at most 2 seconds. Then the stores close. Events the relay hasn't reached stay
+in the outbox for the next start, and deletes the sweeper hasn't finished stay in PostgreSQL. All of
+it has 20 seconds, which `SPIKE_SHUTDOWN_TIMEOUT` changes. The service won't start with less than 19
+seconds: 12 for the last request, and 7 for an event, which the relay applies only once it is 5
+seconds old. The sweeper stops within those 7. An event that also waits for a connection or for its
+item's lock can take longer, up to 8 seconds before the relay gives up and leaves it for its next
+pass.
 
 The relay logs each event it fails to apply. The sweeper logs each pass that fails to finish a
-delete, and what failed. It leaves an item that SpiceDB refuses and goes on, and when SpiceDB
-doesn't answer it ends the pass until the next one. `/readyz` reports the relay as not ready while
-it can't read the outbox.
+delete, and what failed. It leaves an item or a group that SpiceDB refuses and goes on, and when
+SpiceDB doesn't answer it ends the pass until the next one. `/readyz` reports the relay as not ready
+while it can't read the outbox.

@@ -22,8 +22,8 @@ measurement, and [internal/service](internal/service) for the service. Every oth
 [internal/changes](internal/changes) changes the tree, its grants, and its groups. It applies each
 change that touches a relationship to SpiceDB through `go-access/postgres`, and
 [internal/relay](internal/relay) applies that change again from its event.
-[internal/sweeper](internal/sweeper) finishes a delete that its request didn't, and
-cleans up after a directory's. The service runs all three packages.
+[internal/sweeper](internal/sweeper) finishes a delete that its request didn't, cleans up after a
+directory's, and repeats a group's cleanup. The service runs all three packages.
 
 ## Run the stack
 
@@ -71,7 +71,7 @@ Start from an empty stack, with `mise run db:reset` and then `mise run db:up`, i
 - You changed its tree, the grants on it, or its groups through [the service](#run-the-service). The
   program writes its own links, grants, and members without reading what the service changed, so it
   can open a restricted directory, or give back what was revoked or removed. It makes a new group in
-  place of one that was renamed.
+  place of one that was renamed or deleted.
 
 ## Run the service
 
@@ -161,9 +161,9 @@ mise run test:integration
   limit, and past it, and again as the tree, grants, and groups change. It calls the service as
   callers who may and may not see each item, and compares each list, who has access included, with
   SpiceDB's own checks. It stalls, races, and replays changes, cuts SpiceDB off, and interrupts the
-  built program while its relay holds an event, and the service while its sweeper clears a file.
-  [The ontology](docs/ontology.md), [the libraries as designed](docs/libraries.md), and [the
-  lists](docs/lists.md) record what its tests show. It prints the depth it measured and how a
+  built program while its relay holds an event, and the service while its sweepers clear a file and
+  a group. [The ontology](docs/ontology.md), [the libraries as designed](docs/libraries.md), and
+  [the lists](docs/lists.md) record what its tests show. It prints the depth it measured and how a
   shallow grant beside a chain too deep answered.
 
 The mise task builds and starts two stacks of PostgreSQL and SpiceDB, because the conformance and

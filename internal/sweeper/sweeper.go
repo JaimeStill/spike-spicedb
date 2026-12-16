@@ -14,12 +14,13 @@ import (
 	sqlatepg "github.com/standards-lab/sqlate/postgres"
 
 	access "github.com/JaimeStill/spike-spicedb/go-access"
+	"github.com/JaimeStill/spike-spicedb/internal/groups"
 	"github.com/JaimeStill/spike-spicedb/internal/tree"
 )
 
 const (
-	name           = "tree"
-	minConnections = 3
+	treeConnections  = 3
+	groupConnections = 2
 )
 
 // Tree is the record of the tree in PostgreSQL, as package tree's Service
@@ -30,14 +31,22 @@ type Tree interface {
 	Sweep(ctx context.Context, opts tree.SweepOptions) (more bool, err error)
 }
 
-// Clearer removes every relationship that names an item, as go-access/postgres's
+// Groups is the record of the deleted groups in PostgreSQL, as package groups's
+// Service keeps it.
+type Groups interface {
+	// Sweep runs one pass that finishes deletes as opts says, and reports
+	// whether another can do more.
+	Sweep(ctx context.Context, opts groups.SweepOptions) (more bool, err error)
+}
+
+// Clearer removes every relationship that names an item or a group, as go-access/postgres's
 // Applier does. An error that matches access.ErrUnavailable means that no other
 // item could be cleared now either.
 type Clearer interface {
 	Clear(ctx context.Context, item access.Resource) (string, error)
 }
 
-// Dependencies is what a [Sweeper] is built from. Every field is required.
+// Dependencies is what [New] builds a [Sweeper] from. Every field is required.
 type Dependencies struct {
 	// Pool reaches the PostgreSQL of Tree, where sweepers take turns.
 	Pool *sql.DB
@@ -46,6 +55,22 @@ type Dependencies struct {
 	Tree Tree
 
 	// Clearer clears each item before its row goes.
+	Clearer Clearer
+
+	// Logger receives each pass's failures, as one warning.
+	Logger *slog.Logger
+}
+
+// GroupDependencies is what [NewGroups] builds a [Sweeper] from. Every field is
+// required.
+type GroupDependencies struct {
+	// Pool reaches the PostgreSQL of Groups, where sweepers take turns.
+	Pool *sql.DB
+
+	// Groups holds the deletes to finish.
+	Groups Groups
+
+	// Clearer clears each group before it is forgotten.
 	Clearer Clearer
 
 	// Logger receives each pass's failures, as one warning.
@@ -61,8 +86,9 @@ type Policy struct {
 	// followed by another at once.
 	Batch int
 
-	// Age is tree.SweepOptions.Age: how old a file outside a directory being
-	// deleted must be.
+	// Age is how old a delete must be. For [New] it is tree.SweepOptions.Age,
+	// which covers a file outside a directory being deleted and nothing else. For
+	// [NewGroups] it is groups.SweepOptions.Age, and covers every group.
 	Age time.Duration
 
 	// Shutdown is the time Shutdown has. A pass that a shutdown didn't stop by
@@ -70,21 +96,26 @@ type Policy struct {
 	Shutdown time.Duration
 }
 
-// Sweeper runs the passes. One that fails to clear an item leaves it for a
-// later pass and goes on, but one the access engine doesn't answer ends there.
-// A shutdown ends a pass once the clearing in hand returns. Whatever a pass
-// leaves, the next one finds.
+// Sweeper runs the passes over the items or over the groups. One that fails to
+// clear an item or a group leaves it for a later pass and goes on, but one the
+// access engine doesn't answer ends there. A shutdown ends a pass once the
+// clearing in hand returns. Whatever a pass leaves, the next one finds. Sweepers
+// of the two kinds run side by side, and neither waits for the other.
 type Sweeper struct {
 	*sweep.Sweeper
+	name  string
+	delay time.Duration
 }
 
-// New returns the Sweeper over d that runs as p says. It performs no I/O.
+// New returns the Sweeper that finishes the deletes of d.Tree's directories and
+// files, as p says. It performs no I/O.
 //
-// New returns [ErrPool] when d.Pool allows fewer than three open
-// connections. Three are the minimum for one sweeper alone, and a relay over
-// the same pool needs one more. It returns an error for an Interval, a Batch, or
-// a Shutdown that isn't positive. New panics when a field of d is nil, or p.Age
-// isn't positive.
+// New returns [ErrPool] when d.Pool allows fewer than three open connections: a
+// pass holds one for its turn and one for the directory it removes, while the
+// Clearer takes a third. Three are the minimum for one sweeper alone, and
+// whatever else runs over the same pool needs its own. It returns an error for
+// an Interval, a Batch, or a Shutdown that isn't positive. New panics when a
+// field of d is nil, or p.Age isn't positive.
 func New(d Dependencies, p Policy) (*Sweeper, error) {
 	switch {
 	case d.Pool == nil:
@@ -98,31 +129,91 @@ func New(d Dependencies, p Policy) (*Sweeper, error) {
 	case p.Age <= 0:
 		panic("sweeper: New requires a Policy.Age above zero")
 	}
-	if most := d.Pool.Stats().MaxOpenConnections; most > 0 && most < minConnections {
-		return nil, fmt.Errorf("%w, and it allows %d", ErrPool, most)
+	return task{
+		name: "tree", connections: treeConnections, pool: d.Pool, logger: d.Logger,
+		reclaimer: reclaimer{d.Clearer, func(ctx context.Context, budget int, clearing clearerOf) (bool, error) {
+			return d.Tree.Sweep(ctx, tree.SweepOptions{
+				Batch:          budget,
+				Age:            p.Age,
+				ClearFile:      clearing("file"),
+				ClearDirectory: clearing("directory"),
+			})
+		}},
+	}.sweeper(p)
+}
+
+// NewGroups returns the Sweeper that clears each of d.Groups' deleted groups
+// again and forgets it, as p says. It performs no I/O.
+//
+// Its Nudge wakes it p.Age later, when a group deleted just before the Nudge is
+// old enough for a pass to take. Two open connections are the minimum, one for
+// the pass's turn and one for the Clearer. Its errors and panics are otherwise
+// [New]'s.
+func NewGroups(d GroupDependencies, p Policy) (*Sweeper, error) {
+	switch {
+	case d.Pool == nil:
+		panic("sweeper: NewGroups requires a Pool")
+	case d.Groups == nil:
+		panic("sweeper: NewGroups requires Groups")
+	case d.Clearer == nil:
+		panic("sweeper: NewGroups requires a Clearer")
+	case d.Logger == nil:
+		panic("sweeper: NewGroups requires a Logger")
+	case p.Age <= 0:
+		panic("sweeper: NewGroups requires a Policy.Age above zero")
 	}
-	s, err := sweep.New(sqlate.Wrap(d.Pool, sqlatepg.Dialect{}), []sweep.Registration{{
-		Name:      name,
-		Reclaimer: &reclaimer{tree: d.Tree, clearer: d.Clearer, age: p.Age},
+	return task{
+		name: "groups", connections: groupConnections, pool: d.Pool, logger: d.Logger, delay: p.Age,
+		reclaimer: reclaimer{d.Clearer, func(ctx context.Context, budget int, clearing clearerOf) (bool, error) {
+			return d.Groups.Sweep(ctx, groups.SweepOptions{Batch: budget, Age: p.Age, Clear: clearing("group")})
+		}},
+	}.sweeper(p)
+}
+
+type task struct {
+	name        string
+	connections int
+	pool        *sql.DB
+	logger      *slog.Logger
+	delay       time.Duration
+	reclaimer   reclaimer
+}
+
+func (k task) sweeper(p Policy) (*Sweeper, error) {
+	if most := k.pool.Stats().MaxOpenConnections; most > 0 && most < k.connections {
+		return nil, fmt.Errorf("%w: it allows %d, and the %s need %d", ErrPool, most, k.name, k.connections)
+	}
+	s, err := sweep.New(sqlate.Wrap(k.pool, sqlatepg.Dialect{}), []sweep.Registration{{
+		Name:      k.name,
+		Reclaimer: k.reclaimer,
 		Policy:    sweep.Policy{Interval: p.Interval, Budget: p.Batch},
-	}}, p.Shutdown, d.Logger, sweep.Options{})
+	}}, p.Shutdown, k.logger, sweep.Options{})
 	if err != nil {
 		return nil, fmt.Errorf("sweeper: %w", err)
 	}
-	return &Sweeper{Sweeper: s}, nil
+	return &Sweeper{Sweeper: s, name: k.name, delay: k.delay}, nil
 }
 
-// Nudge wakes the Sweeper for a pass as soon as it is free. It never blocks,
-// and nudges that arrive before that pass starts share it.
-func (s *Sweeper) Nudge() { s.Sweeper.Nudge(name) }
+// Nudge wakes the Sweeper for a pass as soon as it is free, or, for one
+// [NewGroups] built, as soon as it is free once Policy.Age has passed. It never
+// blocks, and nudges that arrive before that pass starts share it. One that
+// comes due after a shutdown does nothing.
+func (s *Sweeper) Nudge() {
+	if s.delay == 0 {
+		s.Sweeper.Nudge(s.name)
+		return
+	}
+	time.AfterFunc(s.delay, func() { s.Sweeper.Nudge(s.name) })
+}
+
+type clearerOf func(itemType string) func(ctx context.Context, id string) error
 
 type reclaimer struct {
-	tree    Tree
 	clearer Clearer
-	age     time.Duration
+	sweep   func(ctx context.Context, budget int, clearing clearerOf) (more bool, err error)
 }
 
-func (r *reclaimer) Pass(ctx context.Context, budget int) (bool, error) {
+func (r reclaimer) Pass(ctx context.Context, budget int) (bool, error) {
 	running, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stopping := reactor.Draining(ctx)
@@ -151,12 +242,7 @@ func (r *reclaimer) Pass(ctx context.Context, budget int) (bool, error) {
 			return err
 		}
 	}
-	more, err := r.tree.Sweep(running, tree.SweepOptions{
-		Batch:          budget,
-		Age:            r.age,
-		ClearFile:      clearing("file"),
-		ClearDirectory: clearing("directory"),
-	})
+	more, err := r.sweep(running, budget, clearing)
 	if unavailable {
 		return false, fmt.Errorf("sweeper: the pass ended early: %w", errors.Join(failed...))
 	}

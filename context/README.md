@@ -37,11 +37,11 @@ what it leaves open.
    [the lists at 100,000 items](../docs/lists.md).
 3. A failure in either store never leaves access wrong for good. This is proved for creating and
    moving directories and files, for granting and revoking access to them, for adding and removing a
-   group's members, nested groups included, and for restricting and unrestricting a directory, under
-   forced interleavings and a SpiceDB outage. [Derived
-   relationships](../docs/libraries.md#derived-relationships) records the tests and the cases that
-   remain open. `proof` must still stop real processes and both stores under load, and measure how
-   long access stays wrong.
+   group's members, nested groups included, for restricting and unrestricting a directory, and for
+   deleting a file, a directory, or a group, under forced interleavings and a SpiceDB outage.
+   [Derived relationships](../docs/libraries.md#derived-relationships) records the tests and the
+   cases that remain open. `proof` must still stop real processes and both stores under load, and
+   measure how long access stays wrong.
 4. A revoke applies the next time an item is opened, and the delay in lists is measured. The first
    half is proved: the service checks every open and every change with full consistency, and
    [a test](../docs/libraries.md#freshness) sees a revoke at the next open. `proof` must still
@@ -78,12 +78,14 @@ what it leaves open.
 - **service** (built): [the service](../docs/service.md), which opens, lists, creates, renames, and
   moves directories and files over HTTP, restricts and unrestricts directories, grants and revokes
   access, lists who has access to each, creates and renames groups, changes the users and groups in
-  them, deletes directories and files, and runs the relay and the
+  them, deletes directories, files, and groups, and runs the relay and the
   [sweeper](../internal/sweeper/doc.go) that finishes a delete
 - **sharing** (built): [who has access, who is in a group, and the log of changes to
   both](../internal/sharing/doc.go), and [which groups exist and which are inside
   which](../internal/groups/doc.go), with the cap on nesting
-- **deletes** (planned): deleting files, directories, and groups through the service
+- **deletes** (built): [deleting files and directories](../docs/libraries.md#deleting-an-item) and
+  [groups](../docs/libraries.md#deleting-a-group) through the service, with nothing left in SpiceDB
+  that names them
 - **proof** (planned): the independent evaluator, the 1M-item run, failures, delay, and operating
   cost
 

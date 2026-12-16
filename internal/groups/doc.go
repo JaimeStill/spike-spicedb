@@ -1,13 +1,14 @@
 // Package groups is PostgreSQL's record of which groups exist, what each is
 // called, and which are inside which:
 //
-//   - Service creates, renames, finds, holds, and lists groups, and nests one
-//     in another and takes it out, built by New over the tree's database.
+//   - Service creates, renames, finds, holds, lists, and deletes groups, and nests
+//     one in another and takes it out, built by New over the tree's database.
 //     Ensure and EnsureNested are how a program that writes to the access
 //     engine itself makes a group, and a group inside another, known to the
 //     service.
 //   - Group is a group's record. Page asks for one page of them, by size and
 //     Cursor, and Listing is the page returned.
+//   - SweepOptions are what one pass of the Service's Sweep does.
 //   - ValidateName refuses a name a group can't have, as a NameError, and
 //     MaxNameLength is the longest one. MaxChain is the most groups in one chain
 //     of nested groups.
@@ -21,6 +22,10 @@
 // engine's memberships between groups from it, as it derives an item's links
 // from the tree. Only Nest reads the record to refuse a change; no access
 // decision and no list does.
+//
+// Deleting a group leaves a row that says its cleanup in the access engine is
+// due. Sweep does that cleanup again and removes the row, so a delete whose own
+// cleanup failed is still finished.
 //
 // A group the engine holds and this record doesn't, such as an imported one,
 // gives its members what it was granted, but the service neither grants to it

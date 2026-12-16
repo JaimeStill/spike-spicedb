@@ -38,11 +38,11 @@ func (e *InvalidError) Error() string {
 
 // NotAppliedError reports a change to an item or a group that PostgreSQL holds
 // and the access authority may not, so the old access can last until the relay
-// applies the change. An item just created had none, so no one can open it
-// until then.
+// applies the change, or the sweeper finishes a group's delete. An item just
+// created had none, so no one can open it until then.
 type NotAppliedError struct {
-	// ID is the id of the changed or created item, or of the group whose member
-	// was added or removed.
+	// ID is the id of the changed or created item, or of the group that was
+	// deleted or whose member was added or removed.
 	ID string
 
 	// Err is the cause, which matches changes.ErrNotApplied.

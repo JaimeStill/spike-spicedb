@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/standards-lab/blobfs"
 	"github.com/standards-lab/go-core/event"
@@ -82,8 +83,8 @@ type Tree interface {
 
 // Groups is the record in PostgreSQL of which groups exist and which are inside
 // which, which package groups keeps, through the session it is given. A missing
-// group is groups.ErrNotFound to Rename, Find, and Hold, and a name another
-// group has groups.ErrNameTaken to Create and Rename.
+// group is groups.ErrNotFound to Rename, Find, Hold, and Delete, and a name
+// another group has groups.ErrNameTaken to Create and Rename.
 type Groups interface {
 	Create(ctx context.Context, session sqlate.Session, name string) (groups.Group, error)
 	Rename(ctx context.Context, session sqlate.Session, groupID, name string) error
@@ -94,7 +95,8 @@ type Groups interface {
 	Hold(ctx context.Context, session sqlate.Session, groupID string) error
 
 	// LockNesting makes changes to which groups are nested run one at a time
-	// until tx ends. A change that also calls Hold calls LockNesting first.
+	// until tx ends. A change that also calls Hold or Delete calls LockNesting
+	// first.
 	LockNesting(ctx context.Context, tx *sqlate.Tx) error
 
 	// Nest records the member, a group, as directly inside the group. It is
@@ -109,6 +111,11 @@ type Groups interface {
 
 	// Nested reports whether the member, a group, is directly inside the group.
 	Nested(ctx context.Context, session sqlate.Session, groupID, memberID string) (bool, error)
+
+	// Delete removes the group and every nesting it is part of, under the lock of
+	// LockNesting, and keeps that its cleanup is due. It waits for each
+	// transaction that holds the group.
+	Delete(ctx context.Context, session sqlate.Session, groupID string) error
 }
 
 // Grants is the log of changes to grants and memberships in PostgreSQL, which
@@ -149,8 +156,8 @@ type DB interface {
 // Service runs the changes: each commits to the Tree or to the Grants with its
 // event, then is applied. A rename and a group's creation change no
 // relationship, so they have no event and nothing to apply. A delete has no
-// event either. A file's is then cleared, and a directory's is left to the
-// sweeper.
+// event either. A file's and a group's are then cleared, and a directory's is
+// left to the sweeper.
 type Service struct {
 	db       DB
 	tree     Tree
@@ -616,10 +623,13 @@ func (s *Service) RenameGroup(ctx context.Context, id, name string) error {
 // made is recorded and applied again.
 //
 // A group that the Groups don't hold is groups.ErrNotFound, and the group can't
-// be deleted before the commit. When e.Holder is a group, the Groups record the
-// link too, and the two groups must exist when one is added to the other.
-// Adding is then groups.ErrCycle when a group would be inside itself, and
-// groups.ErrChainTooLong when a chain of nested groups would be too long.
+// be deleted before the commit. One deleted after the commit and before the
+// apply is groups.ErrNotFound too, and its event stays. When e.Holder is a
+// group, the Groups record the link too, and the two groups must exist when one
+// is added to the other. Adding is then groups.ErrCycle when a group would be
+// inside itself, and groups.ErrChainTooLong when a chain of nested groups would
+// be too long.
+//
 // Changes to nested groups run one at a time until each commits, so no two pass
 // either limit together, and the last to commit has the log's newest entry. A
 // removal doesn't look for the member, so it can take out an imported group.
@@ -640,6 +650,38 @@ func (s *Service) ChangeMember(ctx context.Context, e sharing.Entry) (string, er
 		return "", fmt.Errorf("changes: change the membership of %s %s in %s: %w", e.Holder.Type, e.Holder.ID, e.On.ID, err)
 	}
 	return token, nil
+}
+
+// DeleteGroup deletes the group with id, with its members still in it. From the
+// commit it is gone, with every nesting it was part of: its name is free, it can
+// be granted nothing and put in no group, and [State] restores nothing of it.
+// The delete then removes every relationship that names the group, those the
+// service never made included. Until it has, the group's members keep what the
+// group was granted.
+//
+// The commit waits for each change and each apply that names the group and has
+// begun, so the clearing removes what they wrote. Changes to nested groups wait
+// for the commit, as [Service.ChangeMember]'s do for each other.
+//
+// A missing group is groups.ErrNotFound, and one matching [ErrUncertain] may be
+// deleted. An error matching [ErrNotApplied] means that the group is deleted and
+// that relationships naming it may remain. The sweeper removes them from the
+// record Groups keeps, and the relay has nothing to apply: a delete records no
+// event and no entry in the log, and leaves those that name the group.
+func (s *Service) DeleteGroup(ctx context.Context, id string) error {
+	_, err := transact(ctx, s.db, func(tx *sqlate.Tx) (struct{}, error) {
+		if err := s.groups.LockNesting(ctx, tx); err != nil {
+			return struct{}{}, err
+		}
+		return struct{}{}, s.groups.Delete(ctx, tx, id)
+	})
+	if err != nil {
+		return fmt.Errorf("changes: delete group %s: %w", id, err)
+	}
+	if _, err := s.applier.Clear(ctx, sharing.GroupResource(id)); err != nil {
+		return fmt.Errorf("changes: delete group %s: %w: %w", id, ErrNotApplied, err)
+	}
+	return nil
 }
 
 func (s *Service) placeMember(ctx context.Context, tx *sqlate.Tx, e sharing.Entry) error {
@@ -686,7 +728,11 @@ func (s *Service) commit(ctx context.Context, run func(tx *sqlate.Tx) (accesspg.
 		return "", fmt.Errorf("%w: %w", ErrNotApplied, err)
 	}
 	if token == "" {
-		return "", fmt.Errorf("deleted before it was applied: %w", blobfs.ErrNotFound)
+		missing := blobfs.ErrNotFound
+		if committed.Item.Type == group {
+			missing = groups.ErrNotFound
+		}
+		return "", fmt.Errorf("deleted before it was applied: %w", missing)
 	}
 	return token, nil
 }
@@ -718,11 +764,18 @@ func transact[T any](ctx context.Context, db sqlate.Beginner, run func(tx *sqlat
 // and nothing once the item is being deleted or no longer exists. So no apply
 // that begins after an item's delete commits writes a relationship of it.
 //
+// When the holder is a group, State first holds it in known, so the group can't
+// be deleted until the apply's transaction ends, after its write. Once the group
+// is deleted, State requires that each role grants names be gone, whatever the
+// newest entry gave. A group known never held has no entry that gave it a role,
+// and one with no entry at all keeps what it has.
+//
 // A group has no links, so with no subject it requires nothing. With one it
 // requires what grants does between the group and that member, a user. When the
-// member is a group, known decides instead: the membership must be there when
-// the one is recorded inside the other, and otherwise must not. Either way it
-// requires nothing once the group no longer exists.
+// member is a group, known decides instead: State holds the member as it does a
+// holder, and the membership must be there when the one is recorded inside the
+// other, and otherwise must not. Either way it requires nothing once the group no
+// longer exists.
 //
 // An item of another type is an error, so a relay would hold every later event
 // behind that item's; only directories, files, and groups may be recorded. A
@@ -759,7 +812,17 @@ func State(records Tree, known Groups, grants Grants) accesspg.State {
 			return nil, err
 		}
 		if holder != (access.Subject{}) {
-			return grants.Required(ctx, session, item, holder)
+			exists := true
+			if holder.Type == group {
+				if exists, err = holdIfKnown(ctx, session, known, holder.ID); err != nil {
+					return nil, err
+				}
+			}
+			required, err := grants.Required(ctx, session, item, holder)
+			if !exists {
+				required = withdrawn(required)
+			}
+			return required, err
 		}
 		if placement.ParentID == nil {
 			return nil, nil
@@ -776,7 +839,26 @@ func State(records Tree, known Groups, grants Grants) accesspg.State {
 	}
 }
 
+func withdrawn(required []access.Update) []access.Update {
+	deletes := slices.Clone(required)
+	for i := range deletes {
+		deletes[i].Operation = access.Delete
+	}
+	return deletes
+}
+
+func holdIfKnown(ctx context.Context, session sqlate.Session, known Groups, groupID string) (exists bool, err error) {
+	err = known.Hold(ctx, session, groupID)
+	if errors.Is(err, groups.ErrNotFound) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 func nesting(ctx context.Context, session sqlate.Session, known Groups, item access.Resource, member access.Subject) ([]access.Update, error) {
+	if _, err := holdIfKnown(ctx, session, known, member.ID); err != nil {
+		return nil, err
+	}
 	nested, err := known.Nested(ctx, session, item.ID, member.ID)
 	if err != nil {
 		return nil, err

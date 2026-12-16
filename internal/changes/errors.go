@@ -18,13 +18,14 @@ var (
 	// may not hold it. The error wraps the cause too. Running the change again
 	// is always safe: a create that PostgreSQL holds is then refused, because
 	// its name is taken, a rename or a move of an item, because the item's
-	// version has advanced, and a delete, because the item is gone.
+	// version has advanced, and a delete, because the item or the group is gone.
 	ErrUncertain = errors.New("changes: the commit failed, so the change may be recorded")
 
 	// ErrNotApplied reports a change that PostgreSQL holds, with its event, and
 	// that SpiceDB may not: its relationship write failed or never ran. The
 	// error wraps the cause too. A relay over the event applies the change
-	// later. Running a restrict, an unrestrict, or a change to a grant or a
+	// later. A group's delete has no event, so the sweeper finishes it, and it
+	// can't be run again, because the group is gone. Running a restrict, an unrestrict, or a change to a grant or a
 	// membership again applies it sooner; a create or a move can't be run again,
 	// because the name is taken or the item is already there.
 	ErrNotApplied = errors.New("changes: recorded, not yet applied")

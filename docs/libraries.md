@@ -80,7 +80,8 @@ tier offers one paged read of the relationships written on one resource,
 Deleting an object for good means removing every relationship that names it: those written on it,
 and those where it is the subject, such as what a group was granted, through `group:x#member`.
 [`Relationships.Clear`](../go-access/relationships.go) does both, for an object of any type, and
-every provider implements it. The service calls it for [a deleted item](#deleting-an-item).
+every provider implements it. The service calls it for [a deleted item](#deleting-an-item) and for
+[a deleted group](#deleting-a-group).
 
 - It removes any number of relationships, succeeds when there are none, and returns the provider's
   token. A read at that token sees every removal. It refuses an object with no type or no id with
@@ -126,8 +127,12 @@ every provider implements it. The service calls it for [a deleted item](#deletin
   server. The observations in the table come from one run that stopped and paused the containers of
   a stack of its own.
 - **What remains.** The lock is the cleared item's alone, so an apply of another item can still
-  write a relationship that names the cleared one as its subject. And a write that timed out can
-  land after the clearing. Only another clearing removes either.
+  write a relationship that names the cleared one as its subject, unless its state function holds
+  that one's record, as [the service's does for a group](#deleting-a-group). And a write that timed
+  out can land after the clearing. Only another clearing removes either.
+- **It is one call, with the 2 seconds of an apply**, however much names the object. **Observed:** a
+  group with 10,000 members and 10,000 grants took 0.37 to 0.41 seconds in 10 clearings, on a new
+  stack with nothing else running on it. No test keeps that measurement.
 - Rejected: a method of the SpiceDB provider alone, outside the tier.
 - Rejected: reading the relationships and deleting each. The tier reads them only by resource, so it
   can't find those where the object is the subject.
@@ -200,7 +205,8 @@ service](../internal/service/doc.go).
   directory below the root it requires `parent`, and `access_parent` unless the directory is
   restricted, when it requires that `access_parent` be gone. It requires no link of the root. When
   the event names a holder, it requires [that holder's grant](#grants-and-the-access-log) or
-  membership alone. It requires nothing of an item that no longer exists.
+  membership alone, and that [a deleted group](#deleting-a-group) hold none. It requires nothing of
+  an item that no longer exists.
 - **A file is created without contents, in one transaction.** blobfs writes a file in two steps, a
   pending row before the object is stored and an available one after it. A create here stores no
   object, so [`tree.Service.CreateFile`](../internal/tree/service.go) runs both steps in the
@@ -387,6 +393,70 @@ the rest from the bottom up.
 - Rejected: clearing before the commit. A delete that then failed would leave an item that no one
   may open.
 
+### Deleting a group
+
+A group's delete removes its row at once, so its name is free while SpiceDB may still name it. What
+finds it again is a row in a table of deleted groups, which the same statement adds ([package
+groups](../internal/groups/doc.go)). The request then clears the group, as a file's does. Once the
+delete is 5 seconds old, the sweeper clears the group again and removes that row.
+
+- **The clearing covers both sides of the group**: its members, and, as a subject, its grants and
+  its place in other groups. It needs no list of them, so imported ones go too. **Observed:** after
+  the delete SpiceDB names the group nowhere, with imported relationships on each side of it
+  (`TestTheServiceDeletesAGroupWithEverythingThatNamesIt`).
+- **A deleted group holds nothing, whatever the log says.** The log still has the entry that gave
+  the group a role, so an earlier grant's event would write it again. So the state function looks
+  the group up, and when there is no such group it requires that each role the entry names be gone.
+  Its memberships need no such rule: a group with no row has no nesting, and as an item it requires
+  nothing. **Observed:** replaying a grant on a directory and on a file, a membership, and a nesting
+  each way leaves SpiceDB naming the group nowhere, before the sweeper forgets it and after. Without
+  seeing that the group is gone, the replay restores both roles and a member
+  (`TestNoEarlierEventRestoresADeletedGroup`).
+- **A group that was never recorded is left alone**, because the log has no entry that gives it a
+  role. The service records one only while it holds the group's row, so such an entry means that the
+  group existed. **Observed:** an imported group's grant stays through the same replays. A revoke of
+  one is an entry, and removes its roles as before.
+- **The delete waits for an apply that is already writing.** An apply of the group's own members
+  takes the group's lock, which the clearing takes too. A grant to the group, and a nesting of it in
+  another, take the other item's lock. So for them the state function holds the group's row, and the
+  apply's transaction keeps it until its write returns. The delete's commit waits for it, and a
+  later apply finds no row. **Observed:** with an apply held in its SpiceDB write, the delete waits,
+  and then SpiceDB names the group nowhere, for a grant to it, a user's membership, and a nesting
+  each way. Without the hold, or without the lock, it doesn't wait, and what the apply writes stays
+  (`TestAGroupsDeleteWaitsForAnApplyAlreadyWriting`).
+- **It can't deadlock with another change to a group.** It takes the lock of [the nested
+  groups](#nested-groups), then the group's row, and only then the rows of its nestings. A change to
+  a nesting takes the lock first too, and a grant, a rename, and an apply each hold one group's row
+  at most. **Observed:** with the delete held before its commit, an add, a removal, a second delete,
+  a grant, a revoke, and a rename each wait for it and are answered. When the delete takes the row
+  before the lock, PostgreSQL ends one of the two as a deadlock, for each change that takes the lock
+  (`TestAChangeThatMeetsAGroupsDeleteNeverDeadlocks`). Two renames that each take the other group's
+  name can still deadlock with each other, as two files' can, which is read from the statements.
+- **The sweeper waits 5 seconds**, because a write to SpiceDB that timed out can land until then, as
+  [the relay](#derived-relationships) waits for it. **Observed:** a grant that timed out lands after
+  its group's delete, and after the relay has applied its event. The sweeper takes the group no
+  sooner than 5 seconds after the delete, and removes the grant; without the sweeper it stays
+  (`TestAGrantThatLandsAfterItsGroupsDeleteIsRemovedOnceTheDeleteIsOldEnough`).
+- **The groups have a sweeper of their own**, beside the items', because one sweeper runs its passes
+  one after another, and a slow clearing of a group would hold up the items'. It runs at start,
+  every 30 seconds, and 5 seconds after a delete's request wakes it, one instance at a time. Like
+  the items', it goes on past a refusal, and ends its pass when SpiceDB doesn't answer.
+  **Observed:** it finishes a delete that SpiceDB missed
+  (`TestAGroupsDeleteSpiceDBMissedIsFinishedByTheSweeper`), finishes every group but a refused one
+  (`TestAGroupSweepOnAPoolOfTwoGoesPastARefusalAndALaterOneFinishes`), and tries one of three with
+  SpiceDB cut off (`TestAGroupSweepEndsWhenSpiceDBStopsAnsweringAndALaterOneFinishes`). With both
+  sweepers' clearings unanswered, the service still stops in time
+  (`TestAShutdownDuringASweepStopsInTimeAndTheNextStartResumes`).
+- **What remains.**
+  - A write that timed out and lands after the sweeper has forgotten the group stays in SpiceDB. If
+    it is a grant, it gives its role to the group's members, and a cleared group has none, unless a
+    membership landed as late.
+  - A delete that SpiceDB missed leaves its members' access until the sweeper finishes it, and a
+    group that SpiceDB always refuses to clear keeps it. The log names that group at every pass.
+- Rejected: an event for the delete, for [the reason an item's has none](#deleting-an-item).
+- Rejected: refusing to delete a group that has members. The members would have to be removed one by
+  one, and another could be added meanwhile.
+
 ### Grants and the access log
 
 SpiceDB holds the grants. PostgreSQL holds a log of the changes the service made to them, one entry
@@ -415,11 +485,12 @@ records its event, and the log is only ever added to.
   the commit.** The change takes a shared lock on the group's row, and a delete or a rename of the
   group waits for it. The service makes each group's id, so no id is used twice. **Observed:** a
   delete waits for a grant to the group and for an add of a user to it to commit, and without the
-  lock it doesn't. For an add of a group to another, it waits either way, because the link's row
-  references both groups (`TestAGroupsDeleteWaitsForAChangeThatNamesItToCommit`). A grant and an add
-  of the group to another that waited for its delete are refused
-  (`TestAChangeThatNamesAGroupWaitsForItsDeleteAndIsRefused`). Nothing in the service deletes a
-  group yet.
+  lock it doesn't. For an add of a group to another, or its removal, it waits either way, because
+  both take the lock of [the nested groups](#nested-groups)
+  (`TestAGroupsDeleteWaitsForAChangeThatNamesItToCommit`). A grant and an add of the group to
+  another that waited for its delete are refused
+  (`TestAChangeThatNamesAGroupWaitsForItsDeleteAndIsRefused`). [Deleting a group](#deleting-a-group)
+  records what becomes of its grants.
 - **A program that writes groups to SpiceDB records their names first**, with
   [`groups.Service.Ensure`](../internal/groups/service.go), when the service must know them. It
   returns the id to write under. The scenario does this. The generated dataset doesn't, because only
@@ -472,8 +543,9 @@ tree.
   a removal as its newest entry.
 - The lock comes first, then the outer group's row, then the inner one's. No change takes it while
   it holds a group's row, so no two wait for each other in a circle.
-- Deleting a group's row deletes its links' rows, so a group can be deleted with groups in it. An
-  event for a deleted link then requires that the link be gone.
+- [Deleting a group](#deleting-a-group) takes the lock too. It deletes the group's row, and its
+  links' rows with it, so a group can be deleted with groups in it. An event for a deleted link then
+  requires that the link be gone.
 - **An import records the groups it nests.** Before it writes the memberships to SpiceDB, it calls
   [`groups.Service.Ensure`](../internal/groups/service.go) for each group and `EnsureNested` for
   each link, which refuses what the service refuses. The scenario does this
@@ -597,8 +669,10 @@ same way.
 - The sweeper holds one connection for its turn, and one for the directory it removes, while the
   clearing takes a third. So [`sweeper.New`](../internal/sweeper/sweeper.go) refuses a pool limited
   to fewer than three. **Observed:** three are enough
-  (`TestASweepFinishesWhatDeletesLeftOnAPoolOfThree`). The service runs the relay over the same
-  pool, which needs one more.
+  (`TestASweepFinishesWhatDeletesLeftOnAPoolOfThree`). The groups' sweeper holds its turn and the
+  clearing's, so `sweeper.NewGroups` refuses fewer than two, and two are enough
+  (`TestAGroupSweepOnAPoolOfTwoGoesPastARefusalAndALaterOneFinishes`). The service runs the relay
+  and both sweepers over one pool.
 - Rejected: a constant in the package that uses the pool, which no composition root could size.
 
 ## The conformance suite

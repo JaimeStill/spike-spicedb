@@ -55,6 +55,8 @@ var groupOperations = map[string]struct {
 	"an unnesting": {http.MethodPost, groupTarget + "/remove", memberBody("group", innerID), http.StatusNoContent, "",
 		[]string{"hold group " + groupID, "take " + innerID + " out of " + groupID,
 			"log that olivia made group:" + innerID + `#member "" on ` + groupID, "record " + groupID, "apply " + groupID}},
+	"a delete": {http.MethodDelete, groupTarget, "", http.StatusNoContent, "",
+		[]string{"delete group " + groupID, "clear group " + groupID, wakeGroups}},
 	"the members": {http.MethodGet, groupTarget + "/members", "", http.StatusOK,
 		`{"items":[{"kind":"group","id":"engineering"},{"kind":"user","id":"nora"}],"page":1,"size":50,"more":false}`, nil},
 }
@@ -194,6 +196,7 @@ func TestAMalformedRequestAboutGroupsAsksNothing(t *testing.T) {
 		"an add of no one":                {http.MethodPost, groupTarget + "/add", memberBody("user", ""), "member.id"},
 		"an add with a role":              {http.MethodPost, groupTarget + "/add", `{"member":{"kind":"user","id":"nora"},"role":"owner"}`, ""},
 		"an add to no UUID":               {http.MethodPost, "/api/groups/staff/add", memberBody("user", "nora"), ""},
+		"a delete of no UUID":             {http.MethodDelete, "/api/groups/staff", "", ""},
 		"the members of no UUID":          {http.MethodGet, "/api/groups/staff/members", "", ""},
 		"the members by a filter":         {http.MethodGet, groupTarget + "/members?kind=user", "", "kind"},
 		"too many members":                {http.MethodGet, groupTarget + "/members?size=1001", "", "size"},
@@ -234,6 +237,38 @@ func TestAChangeToAMembershipThatStopsPartwaySaysWhatWasRecorded(t *testing.T) {
 			if !strings.Contains(w.Body.String(), "may be recorded") {
 				t.Errorf("the body doesn't say the change may be recorded: %s", w.Body)
 			}
+		})
+	}
+}
+
+func TestAGroupsDeleteTakesNoVersion(t *testing.T) {
+	for _, ifMatch := range []string{"", `"5"`, "*"} {
+		st := &store{}
+		w, _ := sendRequest(t, &engine{allowed: administers}, st, deletion(t, ifMatch, groupTarget))
+		expectDeleted(t, w)
+		st.expect(t, groupOperations["a delete"].steps...)
+	}
+}
+
+func TestAGroupsDeleteThatStopsPartwayWakesTheSweeperOnceItCommits(t *testing.T) {
+	deleted := "delete group " + groupID
+	for name, c := range map[string]struct {
+		store   store
+		status  int
+		problem string
+		done    []string
+	}{
+		"SpiceDB doesn't take it":  {store{clearErr: errors.New("down")}, http.StatusServiceUnavailable, items.NotAppliedType, []string{deleted, "clear group " + groupID, wakeGroups}},
+		"the commit fails":         {store{commitErr: sqlate.ErrConnectionFailed}, http.StatusInternalServerError, "may be recorded", []string{deleted}},
+		"the group is gone by now": {store{groupErr: groups.ErrNotFound}, http.StatusNotFound, "no group has that id", []string{deleted}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := sendGroup(t, &engine{allowed: administers}, &c.store, http.MethodDelete, groupTarget, "")
+			expectProblem(t, w, c.status)
+			if !strings.Contains(w.Body.String(), c.problem) || (c.status == http.StatusServiceUnavailable) != strings.Contains(w.Body.String(), `"id":"`+groupID+`"`) {
+				t.Errorf("the problem lacks %q or its id: %s", c.problem, w.Body)
+			}
+			c.store.expect(t, c.done...)
 		})
 	}
 }

@@ -49,9 +49,23 @@ func (s *store) changes(db *sqlate.DB) *changes.Service {
 	}, changes.Options{})
 }
 
-const wake = "wake the sweeper"
+const (
+	wake       = "wake the sweeper"
+	wakeGroups = "wake the groups' sweeper"
+)
+
+type groupSweeper struct{ *store }
+
+func (g groupSweeper) Nudge() {
+	g.done = append(g.done, wakeGroups)
+}
 
 type groupStore struct{ *store }
+
+func (g groupStore) Delete(_ context.Context, _ sqlate.Session, id string) error {
+	g.step("delete group", id)
+	return g.groupErr
+}
 
 func (g groupStore) Create(_ context.Context, _ sqlate.Session, name string) (groups.Group, error) {
 	g.step("create group", name)

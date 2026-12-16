@@ -10,8 +10,9 @@
 //     check of their statements, and the /api mount. The Inspector, which reads
 //     relationships themselves, goes to package sharing alone.
 //   - reactors.go: the relay, which gives each recorded change to the applier,
-//     and the sweeper, which finishes the deletes that requests left, and which
-//     the routes wake for a directory's. Each logs its failures.
+//     and the two sweepers, which finish the deletes that requests left: one of
+//     items, which the routes wake for a directory's, and one of groups, which
+//     they wake for a group's. Each logs its failures.
 //   - server.go: the request edge, which names the callers, reports readiness,
 //     routes, and serves.
 //   - routes.go and middleware.go: the mounts, and the middleware around them.
@@ -31,17 +32,17 @@
 // tree applies its migrations and verifies its statements, the applier's, the
 // lists', the groups', the access lists' and the access log's, and the items'
 // statements are verified, SpiceDB takes the schema, and then the relay and the
-// sweeper start.
+// sweepers start.
 // A step that fails stops the process, and the log names the step's node. The
 // probes, /healthz and /readyz, sit outside /api and need no caller.
 //
 // # Shutdown
 //
 // The server stops first, once the requests in hand are answered; then the
-// relay, once it has finished the event in hand, and beside it the sweeper, once
-// the clearing in hand returns; then the stores close. The shutdown timeout
+// relay, once it has finished the event in hand, and beside it the sweepers, once
+// the clearing each has in hand returns; then the stores close. The shutdown timeout
 // covers all of it. Run refuses, before it starts anything, a timeout shorter
-// than one request and one event can take. The sweeper stops within the event's
+// than one request and one event can take. The sweepers stop within the event's
 // share.
 //
 // # The provider

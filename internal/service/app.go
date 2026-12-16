@@ -60,9 +60,10 @@ type Nodes struct {
 	Items      *graph.Node[*items.Service]
 	Statements *graph.Node[*Statements]
 
-	Reactors *graph.Group
-	Relay    *graph.Node[*reactor.Reactor[event.Event]]
-	Sweeper  *graph.Node[*sweeper.Sweeper]
+	Reactors     *graph.Group
+	Relay        *graph.Node[*reactor.Reactor[event.Event]]
+	Sweeper      *graph.Node[*sweeper.Sweeper]
+	GroupSweeper *graph.Node[*sweeper.Sweeper]
 
 	DevelopmentCallers *graph.Node[*identity.Development]
 	Readiness          *graph.Node[*lifecycle.Readiness]
