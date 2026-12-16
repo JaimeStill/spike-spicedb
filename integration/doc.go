@@ -70,6 +70,42 @@
 //     once, look for items that are missing, pending, or being deleted, and
 //     cut the service off from SpiceDB. They also fail each startup step and
 //     check that the service names it and never listens.
+//   - the service access tests list who has access to directories and files over
+//     HTTP, inheriting, restricted, and beneath one restriction or two, and
+//     compare each list with SpiceDB's own checks of open and manage. They
+//     refuse callers who may not share, walk a list at every page size, and list
+//     again right after each grant and revoke. Between two pages they take the
+//     caller's access away, move and restrict directories, and revoke a grant.
+//   - the service grant tests grant and revoke over HTTP, allowed and refused, on
+//     directories, files, and the root, and compare SpiceDB's roles and the
+//     access log after each change. They leave an imported grant alone and then
+//     change it, have an owner above a restricted directory grant itself access,
+//     and apply every kind of holder id the service takes. They change an item
+//     between a grant's check and its commit, cut the service off from SpiceDB
+//     during a grant and a revoke, stall a grant while its revoke commits, land
+//     a timed-out grant after its revoke, and race two removals of the root's
+//     owners. Each of those but the outage has a counterpart without what
+//     protects it.
+//   - the service group tests create, rename, and list groups over HTTP, and
+//     add, remove, and list their members, allowed and refused, and compare
+//     SpiceDB's memberships and the access log after each change. They check
+//     that a member opens what its group was granted, leave an imported member
+//     alone and then remove it, walk both lists at every page size, and cut the
+//     service off from SpiceDB before a check and during an add and a removal.
+//     Each of those is for a user and for a group. They land a timed-out add
+//     after its removal, and delete a group while a grant to it, or an add to
+//     it or of it, commits. Those two have a counterpart without what protects
+//     them.
+//   - the service nesting tests put groups in groups over HTTP and take them
+//     out. A person in the innermost of ten opens what the outermost was
+//     granted. They refuse a group inside itself and an 11th in a chain,
+//     wherever the new link goes and by whatever path, count groups that share
+//     many groups, refuse a group the service doesn't know, and take out
+//     imported ones. They race two adds that together pass the cap, two that
+//     make a cycle, and a removal with the add of its link, each with a
+//     counterpart without the lock. They keep a removal from SpiceDB, nest the
+//     groups the other way or into full chains, and check who is answered
+//     before and after the relay applies it.
 //   - the service create tests create directories and files over HTTP, allowed
 //     and refused, in inheriting and restricted directories, and compare what
 //     each reader, editor, and owner may do with the new item. They check that

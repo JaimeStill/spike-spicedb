@@ -89,10 +89,10 @@ func (a *Applier) Verify(ctx context.Context) error {
 	return nil
 }
 
-// Apply locks the change's item, reads its state, makes at most one
-// relationship write, and releases the lock. The write holds the state's
-// updates and a Delete for each relationship in change.Left that they don't
-// name. With nothing to write, as for an item that no longer exists and left
+// Apply locks the change's item, reads its state, narrowed to change.Subject
+// when there is one, makes at most one relationship write, and releases the
+// lock. The write holds the state's updates and a Delete for each relationship
+// in change.Left that they don't name. With nothing to write, as for an item that no longer exists and left
 // nothing, Apply succeeds with no write and an empty token; otherwise it
 // returns the write's token, which access.AtLeast takes.
 //
@@ -138,7 +138,7 @@ func (a *Applier) Apply(ctx context.Context, change Change) (string, error) {
 func (a *Applier) converge(ctx context.Context, tx *sqlate.Tx, change Change) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, a.timeout)
 	defer cancel()
-	required, err := a.state(ctx, tx, change.Item)
+	required, err := a.state(ctx, tx, change.Item, change.Subject)
 	if err != nil {
 		return "", fmt.Errorf("read the state: %w", err)
 	}

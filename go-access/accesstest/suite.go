@@ -6,9 +6,10 @@ import (
 	access "github.com/JaimeStill/spike-spicedb/go-access"
 )
 
-// Provider is the provider under test, both interfaces over one engine.
+// Provider is the provider under test, every interface over one engine.
 type Provider interface {
 	access.Reader
+	access.RelationshipReader
 	access.Writer
 }
 
@@ -29,10 +30,10 @@ type Suite struct {
 }
 
 // Run runs every case as a subtest named for what it proves. It reaches the
-// provider through [access.Authority] and [access.Relationships], as a
-// consumer does. Every object a case names has an id no other case or run
-// uses, and the suite leaves its relationships behind, so it can repeat on
-// one engine. Run panics when a required field is missing.
+// provider through [access.Authority], [access.Inspector], and
+// [access.Relationships], as a consumer does. Every object a case names has an
+// id no other case or run uses, and the suite leaves its relationships behind,
+// so it can repeat on one engine. Run panics when a required field is missing.
 func (s Suite) Run(t *testing.T) {
 	t.Helper()
 	switch {
@@ -51,6 +52,9 @@ func (s Suite) Run(t *testing.T) {
 		{"every write returns a token, and a read at that token reflects it", tokenReflects},
 		{"a bulk check answers in order, split past the provider's cap", s.bulkInOrder},
 		{"a lookup keeps one limit along its cursor", lookupKeepsLimit},
+		{"a read of relationships pages through a resource's own, each once", relationshipsPage},
+		{"a read of relationships keeps to its limit, which can change along its token", relationshipsKeepLimit},
+		{"a read of relationships reflects the last write", relationshipsReflect},
 		{"an unknown permission is an error", unknownPermissionFails},
 		{"a mistyped id is refused, not an error", mistypedIDRefused},
 		{"a wrong key is an error, not a refusal", s.wrongKeyFails},
@@ -63,9 +67,10 @@ func (s Suite) Run(t *testing.T) {
 
 type fronts struct {
 	authority     *access.Authority
+	inspector     *access.Inspector
 	relationships *access.Relationships
 }
 
 func front(p Provider) fronts {
-	return fronts{access.New(p), access.NewRelationships(p)}
+	return fronts{access.New(p), access.NewInspector(p), access.NewRelationships(p)}
 }

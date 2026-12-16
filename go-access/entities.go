@@ -96,10 +96,41 @@ type Page struct {
 	Token string
 }
 
+// Inspection asks for the relationships written on one resource, one page at
+// a time.
+type Inspection struct {
+	Resource Resource
+
+	// Relation, when not empty, narrows the read to the relationships through
+	// the relation it names.
+	Relation string
+
+	// Limit is the most relationships one page returns. It can differ from one
+	// page to the next.
+	Limit int
+
+	// Token continues the read from the page that returned it; empty asks for
+	// the first page.
+	Token string
+}
+
+// RelationshipPage is one page of an inspection's relationships and the token
+// for the next.
+type RelationshipPage struct {
+	// Relationships are the relationships the page found.
+	Relationships []Relationship
+
+	// Token continues the read; empty means it has no more pages.
+	Token string
+}
+
 // Limits states the bounds a provider sets on its reads and writes.
 type Limits struct {
 	// MaxSearch is the largest Search.Limit the provider accepts.
 	MaxSearch int
+
+	// MaxRelationships is the largest Inspection.Limit the provider accepts.
+	MaxRelationships int
 
 	// MaxUpdates is the most updates one write carries.
 	MaxUpdates int

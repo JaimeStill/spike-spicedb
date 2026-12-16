@@ -1,6 +1,6 @@
 # The answers the schema must give. Under directory:root, projects inherits its access, and payroll
 # and legal are restricted. Under payroll, payslips inherits and audits is restricted again. Groups
-# nest company > staff > engineering.
+# nest company > staff > engineering, and admins, which owns the root, holds ada.
 # See docs/ontology.md
 schemaFile: "schema.zed"
 
@@ -11,8 +11,10 @@ relationships: |-
   group:company#member@group:staff#member
   group:writers#member@user:wes
   group:leads#member@user:lena
+  group:admins#member@user:ada
 
   directory:root#owner@user:olivia
+  directory:root#owner@group:admins#member
   directory:root#editor@user:eli
   directory:root#viewer@user:vera
   file:handbook#parent@directory:root
@@ -171,6 +173,10 @@ assertions:
     - "file:salaries#share@user:paula"
     - "file:salaries#move@user:paula"
     - "file:salaries#delete@user:paula"
+
+    - "directory:root#administer_groups@user:olivia"
+    - "directory:root#administer_groups@user:ada"
+    - "directory:projects#administer_groups@user:lena"
   assertFalse:
     - "directory:projects#granted@user:vera"
     - "file:roadmap#granted@user:vera"
@@ -310,3 +316,10 @@ assertions:
     - "file:salaries#open@user:eli"
     - "directory:legal#open@user:eli"
     - "file:contract#open@user:eli"
+
+    - "directory:root#administer_groups@user:eli"
+    - "directory:root#administer_groups@user:vera"
+    - "directory:root#administer_groups@user:priya"
+    - "directory:root#administer_groups@user:paula"
+    - "directory:root#administer_groups@user:lena"
+    - "directory:projects#administer_groups@user:wes"

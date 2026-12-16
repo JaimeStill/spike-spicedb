@@ -44,6 +44,7 @@ func defineInfrastructure(g *graph.Graph, n *Nodes) {
 	n.Database = g.Define("database", n.newDatabase)
 	n.AccessProvider = g.Define("access provider", n.newAccessProvider)
 	n.Authority = g.Define("authority", n.newAuthority)
+	n.Inspector = g.Define("inspector", n.newInspector)
 	n.Relationships = g.Define("relationships", n.newRelationships)
 	n.Outbox = g.Define("outbox", n.newOutbox)
 	n.Recorder = g.Define("recorder", n.newRecorder)
@@ -79,6 +80,10 @@ func (n *Nodes) newAccessProvider(s *graph.Scope) (*AccessProvider, error) {
 
 func (n *Nodes) newAuthority(s *graph.Scope) (*access.Authority, error) {
 	return access.New(s.Use(n.AccessProvider)), nil
+}
+
+func (n *Nodes) newInspector(s *graph.Scope) (*access.Inspector, error) {
+	return access.NewInspector(s.Use(n.AccessProvider)), nil
 }
 
 func (n *Nodes) newRelationships(s *graph.Scope) (*access.Relationships, error) {

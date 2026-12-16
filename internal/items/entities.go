@@ -10,6 +10,8 @@ import (
 	"github.com/standards-lab/blobfs"
 
 	access "github.com/JaimeStill/spike-spicedb/go-access"
+	"github.com/JaimeStill/spike-spicedb/internal/groups"
+	"github.com/JaimeStill/spike-spicedb/internal/sharing"
 )
 
 // Directory is a directory's record.
@@ -93,6 +95,120 @@ func (r Rename) Validate() error {
 type Move struct {
 	// ParentID is the directory it moves into.
 	ParentID string `json:"parent_id"`
+}
+
+// Holder names a user or a group: one that a grant is made to, or a member.
+type Holder struct {
+	// Kind is user or group.
+	Kind string `json:"kind"`
+
+	ID string `json:"id"`
+}
+
+// Validate refuses a kind that is neither user nor group, and an id that isn't
+// a sharing.ValidHolderID. A refusal is an [InvalidError].
+func (h Holder) Validate() error {
+	return h.validate("holder")
+}
+
+func (h Holder) validate(field string) error {
+	if h.Kind != userKind && h.Kind != groupKind {
+		return &InvalidError{Field: field + ".kind", Reason: "must be user or group"}
+	}
+	if !sharing.ValidHolderID(h.ID) {
+		return &InvalidError{Field: field + ".id", Reason: "must be 1 to 1,024 ASCII letters, digits, and the characters / _ | - = +"}
+	}
+	return nil
+}
+
+func (h Holder) validateGroup(field string) error {
+	if id, err := uuid.Parse(h.ID); h.Kind == groupKind && (err != nil || id.String() != h.ID) {
+		return &InvalidError{Field: field + ".id", Reason: "must be a group's id, a UUID in lower case"}
+	}
+	return nil
+}
+
+func (h Holder) subject() access.Subject {
+	if h.Kind == groupKind {
+		return sharing.Group(h.ID)
+	}
+	return sharing.User(h.ID)
+}
+
+// Grant is what granting access to a directory or a file takes.
+type Grant struct {
+	Holder Holder `json:"holder"`
+
+	// Role is the one role the holder has on the item from now on.
+	Role sharing.Role `json:"role"`
+}
+
+// Validate refuses a holder as [Holder.Validate] does, a group whose id isn't a
+// UUID as the service writes one, in lower case, and a role that isn't one. A
+// refusal is an [InvalidError].
+func (g Grant) Validate() error {
+	if err := g.Holder.Validate(); err != nil {
+		return err
+	}
+	if err := g.Holder.validateGroup("holder"); err != nil {
+		return err
+	}
+	if !g.Role.Valid() {
+		return &InvalidError{Field: "role", Reason: "must be viewer, editor, or owner"}
+	}
+	return nil
+}
+
+// Revoke is what revoking access to a directory or a file takes. It names no
+// role, because a holder has at most one on an item.
+type Revoke struct {
+	Holder Holder `json:"holder"`
+}
+
+// Validate refuses a holder as [Holder.Validate] does.
+func (r Revoke) Validate() error {
+	return r.Holder.Validate()
+}
+
+// NameGroup is what creating a group takes, and what renaming one does.
+type NameGroup struct {
+	// Name is one that no other group has.
+	Name string `json:"name"`
+}
+
+// Validate refuses a name as groups.ValidateName does. A refusal is an
+// [InvalidError].
+func (n NameGroup) Validate() error {
+	err := groups.ValidateName(n.Name)
+	if refused, ok := errors.AsType[*groups.NameError](err); ok {
+		return &InvalidError{Field: "name", Reason: refused.Reason}
+	}
+	return err
+}
+
+// AddMember is what adding a member to a group takes.
+type AddMember struct {
+	// Member is a user, or a group whose members are members too.
+	Member Holder `json:"member"`
+}
+
+// Validate refuses a member as [Grant.Validate] refuses a holder.
+func (a AddMember) Validate() error {
+	if err := a.Member.validate("member"); err != nil {
+		return err
+	}
+	return a.Member.validateGroup("member")
+}
+
+// RemoveMember is what removing a member from a group takes.
+type RemoveMember struct {
+	Member Holder `json:"member"`
+}
+
+// Validate refuses a member as [Holder.Validate] refuses a holder. A group's id
+// needn't be a UUID, because an imported one's may not be.
+func (r RemoveMember) Validate() error {
+	return r.Member.validate("member")
 }
 
 func (m Move) destination() (access.Resource, error) {

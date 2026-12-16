@@ -29,6 +29,7 @@ definition directory {
   permission unrestrict = manage
   permission move = manage
   permission delete = manage
+  permission administer_groups = manage
 }
 
 definition file {

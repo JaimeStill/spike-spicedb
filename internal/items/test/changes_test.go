@@ -18,7 +18,9 @@ import (
 	access "github.com/JaimeStill/spike-spicedb/go-access"
 	accesspg "github.com/JaimeStill/spike-spicedb/go-access/postgres"
 	"github.com/JaimeStill/spike-spicedb/internal/changes"
+	"github.com/JaimeStill/spike-spicedb/internal/groups"
 	"github.com/JaimeStill/spike-spicedb/internal/items"
+	"github.com/JaimeStill/spike-spicedb/internal/sharing"
 	"github.com/JaimeStill/spike-spicedb/internal/tree"
 )
 
@@ -32,11 +34,53 @@ type store struct {
 	height    int
 	createErr error
 	moveErr   error
+	ownerErr  error
+	groupErr  error
+	nestErr   error
 	done      []string
 }
 
 func (s *store) changes(db *sqlate.DB) *changes.Service {
-	return changes.New(db, s, event.NewRecorder(s, "test", event.Options{}), s, changes.Options{})
+	return changes.New(changes.Dependencies{
+		DB: db, Tree: s, Groups: groupStore{s}, Grants: s, Recorder: event.NewRecorder(s, "test", event.Options{}), Applier: s,
+	}, changes.Options{})
+}
+
+type groupStore struct{ *store }
+
+func (g groupStore) Create(_ context.Context, _ sqlate.Session, name string) (groups.Group, error) {
+	g.step("create group", name)
+	return groups.Group{ID: groupID, Name: name}, g.groupErr
+}
+
+func (g groupStore) Rename(_ context.Context, _ sqlate.Session, id, name string) error {
+	g.step("rename group to "+name, id)
+	return g.groupErr
+}
+
+func (g groupStore) Find(_ context.Context, _ sqlate.Session, id string) (groups.Group, error) {
+	return groups.Group{ID: id}, g.groupErr
+}
+
+func (g groupStore) Hold(_ context.Context, _ sqlate.Session, id string) error {
+	g.step("hold group", id)
+	return g.groupErr
+}
+
+func (g groupStore) LockNesting(context.Context, *sqlate.Tx) error { return nil }
+
+func (g groupStore) Nest(_ context.Context, _ sqlate.Session, groupID, memberID string) error {
+	g.step("nest "+memberID+" in", groupID)
+	return g.nestErr
+}
+
+func (g groupStore) Unnest(_ context.Context, _ sqlate.Session, groupID, memberID string) error {
+	g.step("take "+memberID+" out of", groupID)
+	return nil
+}
+
+func (g groupStore) Nested(context.Context, sqlate.Session, string, string) (bool, error) {
+	return false, nil
 }
 
 func (s *store) step(name, id string) {
@@ -46,6 +90,23 @@ func (s *store) step(name, id string) {
 func (s *store) Hold(_ context.Context, _ sqlate.Session, id string, version int64) error {
 	s.step(fmt.Sprintf("hold at %d", version), id)
 	return s.holdErr
+}
+
+func (s *store) HoldFile(ctx context.Context, session sqlate.Session, id string, version int64) error {
+	return s.Hold(ctx, session, id, version)
+}
+
+func (s *store) LockOwners(context.Context, *sqlate.Tx) error { return nil }
+
+func (s *store) KeepOwner(context.Context, sqlate.Session, sharing.Entry) error { return s.ownerErr }
+
+func (s *store) Record(_ context.Context, _ sqlate.Session, e sharing.Entry) error {
+	s.step(fmt.Sprintf("log that %s made %s:%s#%s %q on", e.By, e.Holder.Type, e.Holder.ID, e.Holder.Relation, e.Role), e.On.ID)
+	return nil
+}
+
+func (s *store) Required(context.Context, sqlate.Session, access.Resource, access.Subject) ([]access.Update, error) {
+	return nil, nil
 }
 
 func (s *store) Placement(_ context.Context, _ sqlate.Session, id string) (tree.Placement, error) {

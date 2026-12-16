@@ -24,7 +24,7 @@ func scripted(t *testing.T) (*sqlate.DB, *sqltest.Recorder) {
 }
 
 func returning(updates ...access.Update) postgres.State {
-	return func(context.Context, sqlate.Session, access.Resource) ([]access.Update, error) {
+	return func(context.Context, sqlate.Session, access.Resource, access.Subject) ([]access.Update, error) {
 		return updates, nil
 	}
 }
@@ -163,7 +163,7 @@ func TestApply_RefusesAStateOfAnotherItem(t *testing.T) {
 
 func TestApply_WritesNothingWhenPostgreSQLFails(t *testing.T) {
 	failure := errors.New("no server")
-	read := func(ctx context.Context, session sqlate.Session, item access.Resource) ([]access.Update, error) {
+	read := func(ctx context.Context, session sqlate.Session, item access.Resource, _ access.Subject) ([]access.Update, error) {
 		_, err := session.ExecContext(ctx, "SELECT folder")
 		return []access.Update{touch(in(item, "a"))}, err
 	}
@@ -230,7 +230,7 @@ func TestApply_BoundsTheReadAndTheWriteTogether(t *testing.T) {
 				write, _ = ctx.Deadline()
 				return nil
 			}
-			state := func(ctx context.Context, _ sqlate.Session, item access.Resource) ([]access.Update, error) {
+			state := func(ctx context.Context, _ sqlate.Session, item access.Resource, _ access.Subject) ([]access.Update, error) {
 				read, _ = ctx.Deadline()
 				return []access.Update{touch(in(item, "a"))}, nil
 			}

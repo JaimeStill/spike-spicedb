@@ -6,7 +6,8 @@
 //
 //   - [Suite], what a provider's test supplies, whose [Suite.Run] runs every
 //     case.
-//   - [Provider], the access.Reader and access.Writer under test.
+//   - [Provider], the access.Reader, access.RelationshipReader, and
+//     access.Writer under test.
 //
 // # The model
 //
@@ -15,9 +16,9 @@
 //
 //   - user is an object type with no relations.
 //   - group is an object type with one relation, member, which holds users.
-//   - document is an object type with one relation, viewer, which holds users
-//     and the members of groups, and one permission, view, which every viewer
-//     has and no one else does.
+//   - document is an object type with two relations: viewer, which holds users
+//     and the members of groups, and author, which holds users. It has one
+//     permission, view, which every viewer has and no one else does.
 //
 // The model has no relation or permission named unknown: the suite asks for
 // it and expects an error.

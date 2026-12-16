@@ -22,6 +22,11 @@ const planLeftDrafts = `{"Item":{"Type":"document","ID":"plan"},` +
 	`"Left":[{"Resource":{"Type":"document","ID":"plan"},"Relation":"folder",` +
 	`"Subject":{"Type":"folder","ID":"drafts","Relation":""}}]}`
 
+const planForStaff = `{"Item":{"Type":"document","ID":"plan"},"Left":null,` +
+	`"Subject":{"Type":"group","ID":"staff","Relation":"member"}}`
+
+var staff = access.Subject{Type: "group", ID: "staff", Relation: "member"}
+
 func holding(data string, recorded time.Time) event.Event {
 	return event.Event{ID: "1", Source: "test", Type: "test.changed", Time: recorded, Data: []byte(data)}
 }
@@ -33,6 +38,7 @@ func TestChange_KeepsItsJSONForm(t *testing.T) {
 	for want, change := range map[string]postgres.Change{
 		planLeftDrafts: {Item: item, Left: []access.Relationship{in(item, "drafts")}},
 		`{"Item":{"Type":"document","ID":"plan"},"Left":null}`: {Item: item},
+		planForStaff: {Item: item, Subject: staff},
 	} {
 		got, err := json.Marshal(change)
 		if err != nil || string(got) != want {
@@ -42,6 +48,30 @@ func TestChange_KeepsItsJSONForm(t *testing.T) {
 		if err := json.Unmarshal([]byte(want), &read); err != nil || !reflect.DeepEqual(read, change) {
 			t.Errorf("%s reads as %+v, %v, want %+v", want, read, err, change)
 		}
+	}
+}
+
+func TestHandle_NarrowsTheStateToTheEventsSubject(t *testing.T) {
+	for name, test := range map[string]struct {
+		data string
+		want access.Subject
+	}{
+		"one subject":                 {planForStaff, staff},
+		"none, as an earlier release": {planLeftDrafts, access.Subject{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db, _ := scripted(t)
+			var asked []access.Subject
+			state := func(_ context.Context, _ sqlate.Session, _ access.Resource, subject access.Subject) ([]access.Update, error) {
+				asked = append(asked, subject)
+				return nil, nil
+			}
+			err := postgres.New(db, access.NewRelationships(newEngine()), state, postgres.Options{}).
+				Handle(t.Context(), holding(test.data, longAgo()))
+			if err != nil || !slices.Equal(asked, []access.Subject{test.want}) {
+				t.Errorf("the state was asked about %+v, %v, want %+v once", asked, err, test.want)
+			}
+		})
 	}
 }
 
@@ -75,6 +105,8 @@ func TestHandle_RefusesForGoodAnEventThatDoesNotDecode(t *testing.T) {
 		"another shape":             {data: `{"grant":"viewer"}`},
 		"an item with no type":      {data: `{"Item":{"ID":"plan"}}`},
 		"an item with no id":        {data: `{"Item":{"Type":"document"}}`},
+		"a subject with no type":    {data: `{` + item + `,"Subject":{"ID":"staff"}}`},
+		"a subject with no id":      {data: `{` + item + `,"Subject":{"Type":"group","Relation":"member"}}`},
 		"one left with no relation": {data: left(plan, "", drafts)},
 		"one left to no type":       {data: left(plan, "folder", `{"ID":"drafts"}`)},
 		"one left to no id":         {data: left(plan, "folder", `{"Type":"folder"}`)},
@@ -121,7 +153,7 @@ func TestHandle_LeavesEveryOtherFailureToBeRetried(t *testing.T) {
 		"PostgreSQL fails to commit": {responses: []sqltest.Response{{}}, commit: failure, want: failure},
 		"the state fails": {
 			responses: []sqltest.Response{{}},
-			state: func(context.Context, sqlate.Session, access.Resource) ([]access.Update, error) {
+			state: func(context.Context, sqlate.Session, access.Resource, access.Subject) ([]access.Update, error) {
 				return nil, failure
 			},
 			want: failure,

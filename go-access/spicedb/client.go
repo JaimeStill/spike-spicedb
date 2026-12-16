@@ -15,17 +15,20 @@ import (
 
 const (
 	maxSearch        = 1_000
+	maxRelationships = 1_000
 	maxUpdates       = 1_000
 	maxPreconditions = 1_000
 )
 
 var (
-	_ access.Reader = (*Client)(nil)
-	_ access.Writer = (*Client)(nil)
+	_ access.Reader             = (*Client)(nil)
+	_ access.RelationshipReader = (*Client)(nil)
+	_ access.Writer             = (*Client)(nil)
 )
 
-// Client is the SpiceDB provider: an access.Reader and an access.Writer over
-// one SpiceDB. A Client is safe for concurrent use.
+// Client is the SpiceDB provider: an access.Reader, an
+// access.RelationshipReader, and an access.Writer over one SpiceDB. A Client is
+// safe for concurrent use.
 type Client struct {
 	api *authzed.Client
 }
@@ -75,10 +78,16 @@ func (c *Client) WriteSchema(ctx context.Context, text string) error {
 }
 
 // Limits returns the defaults of SpiceDB's --max-lookup-resources-limit,
+// --max-read-relationships-limit,
 // --write-relationships-max-updates-per-call, and
 // --update-relationships-max-preconditions-per-call, 1,000 each.
 func (c *Client) Limits() access.Limits {
-	return access.Limits{MaxSearch: maxSearch, MaxUpdates: maxUpdates, MaxPreconditions: maxPreconditions}
+	return access.Limits{
+		MaxSearch:        maxSearch,
+		MaxRelationships: maxRelationships,
+		MaxUpdates:       maxUpdates,
+		MaxPreconditions: maxPreconditions,
+	}
 }
 
 func object(kind, id string) *v1.ObjectReference {

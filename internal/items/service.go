@@ -10,12 +10,16 @@ import (
 
 	access "github.com/JaimeStill/spike-spicedb/go-access"
 	"github.com/JaimeStill/spike-spicedb/internal/changes"
+	"github.com/JaimeStill/spike-spicedb/internal/groups"
 	"github.com/JaimeStill/spike-spicedb/internal/lists"
+	"github.com/JaimeStill/spike-spicedb/internal/sharing"
 )
 
 const (
 	directoryType = "directory"
 	fileType      = "file"
+	userKind      = "user"
+	groupKind     = "group"
 )
 
 const (
@@ -24,48 +28,69 @@ const (
 	createPermission     = "create"
 	renamePermission     = "rename"
 	movePermission       = "move"
+	sharePermission      = "share"
 	restrictPermission   = "restrict"
 	unrestrictPermission = "unrestrict"
+
+	administerGroupsPermission = "administer_groups"
 )
 
-// Service runs a caller's operations on the tree. Its methods are safe for
-// concurrent use.
+// Service runs a caller's operations on the tree and on groups. Its methods are
+// safe for concurrent use.
 type Service struct {
-	db        sqlate.Session
-	authority *access.Authority
-	lists     *lists.Service
-	changes   *changes.Service
-	store     *store
+	deps  Dependencies
+	store *store
 }
 
-// New returns the Service that reads records through db, checks each
-// operation with authority, lists through lister, and makes changes through
-// changer. It compiles the statements and performs no I/O. It panics when any
-// is nil.
-func New(db sqlate.Session, authority *access.Authority, lister *lists.Service, changer *changes.Service) (*Service, error) {
-	if db == nil {
+// Dependencies is what a [Service] is built from. Every field is required.
+type Dependencies struct {
+	// DB is the session the Service reads records through.
+	DB sqlate.Session
+
+	// Authority answers the check of each operation.
+	Authority *access.Authority
+
+	// Lists builds the lists.
+	Lists *lists.Service
+
+	// Changes makes the changes.
+	Changes *changes.Service
+
+	// Groups reads which groups exist.
+	Groups *groups.Service
+
+	// Sharing reads who has access to an item, and who is in a group.
+	Sharing *sharing.Service
+}
+
+// New returns the Service over d. It compiles the statements and performs no
+// I/O. It panics when a field is nil, and names it.
+func New(d Dependencies) (*Service, error) {
+	switch {
+	case d.DB == nil:
 		panic("items: New requires a DB")
-	}
-	if authority == nil {
+	case d.Authority == nil:
 		panic("items: New requires an Authority")
-	}
-	if lister == nil {
-		panic("items: New requires a lists.Service")
-	}
-	if changer == nil {
-		panic("items: New requires a changes.Service")
+	case d.Lists == nil:
+		panic("items: New requires Lists")
+	case d.Changes == nil:
+		panic("items: New requires Changes")
+	case d.Groups == nil:
+		panic("items: New requires Groups")
+	case d.Sharing == nil:
+		panic("items: New requires Sharing")
 	}
 	st, err := newStore()
 	if err != nil {
 		return nil, err
 	}
-	return &Service{db: db, authority: authority, lists: lister, changes: changer, store: st}, nil
+	return &Service{deps: d, store: st}, nil
 }
 
 // Verify prepares every statement against the database, so one the schema
 // no longer satisfies fails at startup.
 func (s *Service) Verify(ctx context.Context) error {
-	if err := s.store.verify(ctx, s.db); err != nil {
+	if err := s.store.verify(ctx, s.deps.DB); err != nil {
 		return fmt.Errorf("items: verify: %w", err)
 	}
 	return nil
@@ -74,7 +99,7 @@ func (s *Service) Verify(ctx context.Context) error {
 // OpenDirectory returns the record of the directory with id, for a caller
 // who may open it.
 func (s *Service) OpenDirectory(ctx context.Context, caller, id string) (Directory, error) {
-	d, err := s.store.openDirectory(ctx, s.db, id)
+	d, err := s.store.openDirectory(ctx, s.deps.DB, id)
 	if err != nil {
 		return Directory{}, fmt.Errorf("items: open directory %s: %w", id, err)
 	}
@@ -87,7 +112,7 @@ func (s *Service) OpenDirectory(ctx context.Context, caller, id string) (Directo
 // OpenFile returns the record of the file with id, for a caller who may open
 // it.
 func (s *Service) OpenFile(ctx context.Context, caller, id string) (File, error) {
-	f, err := s.store.openFile(ctx, s.db, id)
+	f, err := s.store.openFile(ctx, s.deps.DB, id)
 	if err != nil {
 		return File{}, fmt.Errorf("items: open file %s: %w", id, err)
 	}
@@ -104,20 +129,20 @@ func (s *Service) DirectoryPage(ctx context.Context, caller, id string, page lis
 	if err != nil {
 		return lists.Listing{}, err
 	}
-	return s.lists.DirectoryPage(ctx, caller, d.ID, page, lists.ListOptions{SkipOpenCheck: true})
+	return s.deps.Lists.DirectoryPage(ctx, caller, d.ID, page, lists.ListOptions{SkipOpenCheck: true})
 }
 
 // SharedWithMe returns one page of the items caller holds a grant on, as
 // lists.Service.SharedWithMe builds it: empty for a caller with no grants.
 func (s *Service) SharedWithMe(ctx context.Context, caller string, page lists.Page) (lists.Listing, error) {
-	return s.lists.SharedWithMe(ctx, caller, page, lists.ListOptions{})
+	return s.deps.Lists.SharedWithMe(ctx, caller, page, lists.ListOptions{})
 }
 
 // Search returns one page of the items caller may see whose names contain
 // term, as lists.Service.Search builds it: empty for a caller with no
 // grants.
 func (s *Service) Search(ctx context.Context, caller, term string, page lists.Page) (lists.Listing, error) {
-	return s.lists.Search(ctx, caller, term, page, lists.ListOptions{})
+	return s.deps.Lists.Search(ctx, caller, term, page, lists.ListOptions{})
 }
 
 // CreateDirectory creates a directory in the directory with parentID, for a
@@ -134,7 +159,7 @@ func (s *Service) Search(ctx context.Context, caller, term string, page lists.Pa
 func (s *Service) CreateDirectory(ctx context.Context, caller, parentID string, c CreateDirectory) (Directory, error) {
 	var created blobfs.Directory
 	err := s.createIn(ctx, caller, parentID, c, func(parent located) (id string, err error) {
-		created, _, err = s.changes.CreateDirectory(ctx, parent.ID, parent.version, c.Name)
+		created, _, err = s.deps.Changes.CreateDirectory(ctx, parent.ID, parent.version, c.Name)
 		return created.ID, err
 	})
 	if err != nil {
@@ -150,13 +175,24 @@ func (s *Service) CreateDirectory(ctx context.Context, caller, parentID string, 
 func (s *Service) CreateFile(ctx context.Context, caller, parentID string, c CreateFile) (File, error) {
 	var created blobfs.File
 	err := s.createIn(ctx, caller, parentID, c, func(parent located) (id string, err error) {
-		created, _, err = s.changes.CreateFile(ctx, parent.ID, parent.version, c.Name, c.Type)
+		created, _, err = s.deps.Changes.CreateFile(ctx, parent.ID, parent.version, c.Name, c.Type)
 		return created.ID, err
 	})
 	if err != nil {
 		return File{}, fmt.Errorf("items: create file in %s: %w", parentID, err)
 	}
 	return File{ID: created.ID, ParentID: created.DirectoryID, Name: created.Name, Version: created.Version, Type: created.ContentType, Size: *created.Size}, nil
+}
+
+// AccessList returns one page of the grants that give access to item, a
+// directory or a file, for a caller who may share it, as
+// sharing.Service.AccessList builds it. Every page checks share again.
+func (s *Service) AccessList(ctx context.Context, caller string, item access.Resource, page sharing.Page) (sharing.AccessList, error) {
+	found, err := s.permit(ctx, caller, sharePermission, item)
+	if err != nil {
+		return sharing.AccessList{}, fmt.Errorf("items: access to %s %s: %w", item.Type, item.ID, err)
+	}
+	return s.deps.Sharing.AccessList(ctx, found.Resource, page)
 }
 
 type command interface {
@@ -208,7 +244,7 @@ func (s *Service) rename(ctx context.Context, caller string, item access.Resourc
 	if err != nil {
 		return 0, err
 	}
-	return s.changes.Rename(ctx, found.Resource, version, r.Name)
+	return s.deps.Changes.Rename(ctx, found.Resource, version, r.Name)
 }
 
 // Move moves item, a directory or a file, into the directory m names, for a
@@ -246,7 +282,7 @@ func (s *Service) move(ctx context.Context, caller string, item access.Resource,
 	if err != nil {
 		return 0, err
 	}
-	moved, _, err := s.changes.Move(ctx, found.Resource, version, into.ID, into.version)
+	moved, _, err := s.deps.Changes.Move(ctx, found.Resource, version, into.ID, into.version)
 	return moved, outcome(found.ID, err)
 }
 
@@ -265,10 +301,10 @@ func (s *Service) permit(ctx context.Context, caller, permission string, item ac
 
 func (s *Service) locate(ctx context.Context, item access.Resource) (located, error) {
 	if item.Type == fileType {
-		f, err := s.store.openFile(ctx, s.db, item.ID)
+		f, err := s.store.openFile(ctx, s.deps.DB, item.ID)
 		return located{access.Resource{Type: fileType, ID: f.ID}, f.Version}, err
 	}
-	d, err := s.store.openDirectory(ctx, s.db, item.ID)
+	d, err := s.store.openDirectory(ctx, s.deps.DB, item.ID)
 	return located{access.Resource{Type: directoryType, ID: d.ID}, d.Version}, err
 }
 
@@ -281,14 +317,14 @@ func (s *Service) locate(ctx context.Context, item access.Resource) (located, er
 // records anything. A [NotAppliedError] means the change is recorded, and a
 // changes.ErrUncertain that it may be.
 func (s *Service) Restrict(ctx context.Context, caller, id string) error {
-	return s.changeDirectory(ctx, caller, id, restrictPermission, s.changes.Restrict)
+	return s.changeDirectory(ctx, caller, id, restrictPermission, s.deps.Changes.Restrict)
 }
 
 // Unrestrict lets the directory with id inherit again, for a caller who may
 // unrestrict it. Unrestricting a directory that inherits succeeds. Its errors
 // are [Service.Restrict]'s.
 func (s *Service) Unrestrict(ctx context.Context, caller, id string) error {
-	return s.changeDirectory(ctx, caller, id, unrestrictPermission, s.changes.Unrestrict)
+	return s.changeDirectory(ctx, caller, id, unrestrictPermission, s.deps.Changes.Unrestrict)
 }
 
 type change func(ctx context.Context, id string, version int64) (token string, err error)
@@ -302,6 +338,150 @@ func (s *Service) changeDirectory(ctx context.Context, caller, id, permission st
 		return fmt.Errorf("items: %s directory %s: %w", permission, id, err)
 	}
 	return nil
+}
+
+// Grant gives g.Holder the role g.Role on item, a directory or a file, in place
+// of any other it has there, for a caller who may share the item. Granting the
+// role it has succeeds and applies it again.
+//
+// A command that doesn't validate is an [InvalidError], before any check. An
+// item moved, renamed, or marked for deletion while the caller was being
+// checked is tree.ErrStale, a group that doesn't exist groups.ErrNotFound, and
+// a lower role for the last user who owns the root sharing.ErrLastOwner. None
+// of them records anything. A [NotAppliedError] means the grant is recorded,
+// and a changes.ErrUncertain that it may be.
+func (s *Service) Grant(ctx context.Context, caller string, item access.Resource, g Grant) error {
+	return s.share(ctx, item, g, sharing.Entry{Holder: g.Holder.subject(), Role: g.Role, By: caller})
+}
+
+// Revoke takes back whatever role r.Holder has on item, a directory or a file,
+// for a caller who may share the item. Revoking from a holder that has none
+// succeeds, as does revoking from a group the service has no record of. What
+// the holder is granted above the item, or through a group, stays. Its errors
+// are [Service.Grant]'s.
+func (s *Service) Revoke(ctx context.Context, caller string, item access.Resource, r Revoke) error {
+	return s.share(ctx, item, r, sharing.Entry{Holder: r.Holder.subject(), Role: sharing.NoRole, By: caller})
+}
+
+func (s *Service) share(ctx context.Context, item access.Resource, c command, e sharing.Entry) error {
+	err := c.Validate()
+	if err == nil {
+		var found located
+		if found, err = s.permit(ctx, e.By, sharePermission, item); err == nil {
+			e.On = found.Resource
+			_, err = s.deps.Changes.ChangeGrant(ctx, e, found.version)
+			err = outcome(found.ID, err)
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("items: share %s %s: %w", item.Type, item.ID, err)
+	}
+	return nil
+}
+
+// Groups returns one page of every group's id and name, as groups.Service.List
+// builds it. Any caller may list them, so it asks the authority nothing.
+func (s *Service) Groups(ctx context.Context, page groups.Page) (groups.Listing, error) {
+	return s.deps.Groups.List(ctx, page)
+}
+
+// CreateGroup creates a group with no members, for a caller who may administer
+// groups, and returns its record. The caller isn't put in it.
+//
+// A command that doesn't validate is an [InvalidError], before any check, and a
+// name another group has groups.ErrNameTaken. Neither records anything. A
+// changes.ErrUncertain means that the group may be recorded.
+func (s *Service) CreateGroup(ctx context.Context, caller string, n NameGroup) (groups.Group, error) {
+	var created groups.Group
+	err := s.administerGroups(ctx, caller, n, func() (err error) {
+		created, err = s.deps.Changes.CreateGroup(ctx, n.Name)
+		return err
+	})
+	if err != nil {
+		return groups.Group{}, fmt.Errorf("items: create group: %w", err)
+	}
+	return created, nil
+}
+
+// RenameGroup gives the group with id the name n holds, for a caller who may
+// administer groups. A rename changes no one's access. A missing group is
+// groups.ErrNotFound, which only such a caller learns. Its other errors are
+// [Service.CreateGroup]'s.
+func (s *Service) RenameGroup(ctx context.Context, caller, id string, n NameGroup) error {
+	err := s.administerGroups(ctx, caller, n, func() error { return s.deps.Changes.RenameGroup(ctx, id, n.Name) })
+	if err != nil {
+		return fmt.Errorf("items: rename group %s: %w", id, err)
+	}
+	return nil
+}
+
+// Members returns one page of the direct members of the group with id, for a
+// caller who may administer groups, as sharing.Service.Members builds it. Every
+// page checks that again. A missing group is groups.ErrNotFound.
+func (s *Service) Members(ctx context.Context, caller, id string, page sharing.MemberPage) (sharing.MemberList, error) {
+	err := s.permitGroups(ctx, caller)
+	if err == nil {
+		_, err = s.deps.Groups.Find(ctx, s.deps.DB, id)
+	}
+	if err != nil {
+		return sharing.MemberList{}, fmt.Errorf("items: members of group %s: %w", id, err)
+	}
+	return s.deps.Sharing.Members(ctx, id, page)
+}
+
+// AddMember puts a.Member, a user or a group, in the group with id, for a
+// caller who may administer groups. The member then has what the group is
+// granted, and so has every member of a group that is put in it. Adding one
+// already there succeeds and applies it again.
+//
+// A command that doesn't validate is an [InvalidError], before any check, and a
+// missing group, either of the two, groups.ErrNotFound. A group that would be
+// inside itself is groups.ErrCycle, and a chain of nested groups that would be
+// too long groups.ErrChainTooLong. None of them records anything. A
+// [NotAppliedError] means the change is recorded, and a changes.ErrUncertain
+// that it may be.
+func (s *Service) AddMember(ctx context.Context, caller, id string, a AddMember) error {
+	return s.changeMember(ctx, id, a, sharing.Entry{Holder: a.Member.subject(), Role: sharing.RoleMember, By: caller})
+}
+
+// RemoveMember takes r.Member out of the group with id, for a caller who may
+// administer groups. What the member is granted itself, or through another
+// group, stays. Removing one that isn't in the group succeeds, as does removing
+// a group the service has no record of. Its errors are otherwise
+// [Service.AddMember]'s.
+func (s *Service) RemoveMember(ctx context.Context, caller, id string, r RemoveMember) error {
+	return s.changeMember(ctx, id, r, sharing.Entry{Holder: r.Member.subject(), Role: sharing.NoRole, By: caller})
+}
+
+func (s *Service) changeMember(ctx context.Context, id string, c command, e sharing.Entry) error {
+	e.On = sharing.GroupResource(id)
+	err := s.administerGroups(ctx, e.By, c, func() error {
+		_, err := s.deps.Changes.ChangeMember(ctx, e)
+		return outcome(id, err)
+	})
+	if err != nil {
+		return fmt.Errorf("items: change a member of group %s: %w", id, err)
+	}
+	return nil
+}
+
+func (s *Service) administerGroups(ctx context.Context, caller string, c command, run func() error) error {
+	if err := c.Validate(); err != nil {
+		return err
+	}
+	if err := s.permitGroups(ctx, caller); err != nil {
+		return err
+	}
+	return run()
+}
+
+func (s *Service) permitGroups(ctx context.Context, caller string) error {
+	root := access.Resource{Type: directoryType, ID: blobfs.RootID}
+	allowed, err := s.allowed(ctx, caller, administerGroupsPermission, root)
+	if err == nil && !allowed {
+		err = ErrForbidden
+	}
+	return err
 }
 
 func (s *Service) authorize(ctx context.Context, caller, permission string, item access.Resource) error {
@@ -325,8 +505,8 @@ func (s *Service) authorize(ctx context.Context, caller, permission string, item
 }
 
 func (s *Service) allowed(ctx context.Context, caller, permission string, item access.Resource) (bool, error) {
-	allowed, err := s.authority.Evaluate(ctx, access.Consistent(), access.Evaluation{
-		Subject:  access.Subject{Type: "user", ID: caller},
+	allowed, err := s.deps.Authority.Evaluate(ctx, access.Consistent(), access.Evaluation{
+		Subject:  sharing.User(caller),
 		Action:   access.Action{Name: permission},
 		Resource: item,
 	})

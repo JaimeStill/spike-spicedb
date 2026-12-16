@@ -5,8 +5,8 @@ This page records the design of the three libraries the service reaches SpiceDB 
 provider; and `go-access/postgres`, the reliable writes.
 
 All three are built, as is `go-access`'s conformance suite, and [the service](service.md) runs on
-them. `go-access/postgres` applies one change, from a request or from the outbox's relay, and the
-service's create, move, restrict, and unrestrict run on it. The package documentation of
+them. `go-access/postgres` applies one change, from a request or from the outbox's relay, and every
+change the service makes to a relationship runs on it. The package documentation of
 [go-access](../go-access/doc.go), [accesstest](../go-access/accesstest/doc.go),
 [spicedb](../go-access/spicedb/doc.go), and [postgres](../go-access/postgres/doc.go) lists what each
 exports.
@@ -27,6 +27,8 @@ Each section states its decisions and the alternatives they reject, and marks it
   request order; and Resource Search, which pages by a limit and an opaque token. Every read
   carries a freshness choice, which AuthZEN lacks. Subject Search and Action Search are left out,
   because nothing here uses them.
+- Reading relationships themselves is an interface of its own, `RelationshipReader`, behind a front
+  of its own, `Inspector`, described [below](#reading-relationships).
 - Writes are a second interface, since AuthZEN has none. A write applies `TOUCH` and `DELETE`
   updates atomically under preconditions and returns the provider's token. A write over the
   provider's per-call maximum of updates or preconditions is refused, never split, so a caller
@@ -40,6 +42,37 @@ Each section states its decisions and the alternatives they reject, and marks it
   service's, built on the tier.
 - Rejected: SpiceDB's own vocabulary, renamed to be neutral. It would carry one engine's shape
   into every consumer; AuthZEN is an engine-neutral standard.
+
+## Reading relationships
+
+A list of who has access shows grants as they were given, which no decision read returns. So the
+tier offers one paged read of the relationships written on one resource,
+[`Inspector.Relationships`](../go-access/inspector.go), and can narrow it to one relation.
+
+- It is apart from `Reader` and `Authority`, so a consumer of decisions never holds it. In the
+  service, only [package sharing](../internal/sharing/doc.go) does.
+- It returns only what is written on the resource, inherits nothing, and leaves a group as a group.
+- **SpiceDB binds a cursor to its limit.** **Observed:** continuing a cursor under another limit is
+  `InvalidArgument` (`TestSpiceDBRefusesACursorUnderAnotherLimit`). One page of an access list spans
+  several resources, so it asks each for only what the page still has room for. The provider
+  therefore sends every request at one limit, 1,000, and stops the stream once it has the page. So a
+  read can change its limit along its token, where a Resource Search can't.
+- **SpiceDB continues a cursor at its first page's revision, even when fully consistent.**
+  **Documented:** the [consistency middleware][middleware] always takes the cursor's revision.
+  **Observed:** a page read after every relationship was deleted still returns them, and a read
+  begun again returns none (`TestReadRelationships_ContinuesAtTheFirstPagesRevision`). The tier's
+  contract allows it: a later page is at least as fresh as the first. [The
+  service](service.md#who-has-access) says what that means for its list.
+- **Documented:** SpiceDB refuses a cursor once its revision is past the
+  [garbage collection window][gc]. The provider reports that, and a cursor SpiceDB can't read, as
+  `ErrInvalidToken`, which the service answers with a 400.
+- Rejected: reading each resource's grants again from the start for every page, which would show a
+  change on the next page. Each page would cost more than the one before, and it would depend on an
+  order SpiceDB doesn't promise.
+- Rejected: the read as a method of `Reader`, which would give relationships to every consumer of
+  decisions.
+- Rejected: a list of every person with access, from SpiceDB's `LookupSubjects`, which has no limit
+  or cursor.
 
 ## The schema
 
@@ -60,11 +93,13 @@ Each section states its decisions and the alternatives they reject, and marks it
 - The tier names three choices: the fastest answer, at least as fresh as a token, and fully
   consistent. The provider maps each to SpiceDB's own
   ([package spicedb](../go-access/spicedb/doc.go)).
-- [Package items](../internal/items/doc.go) checks with full consistency when a caller opens or
-  changes an item, creates one, or lists a directory, so a revoke counts at once. **Observed:** a
-  caller is refused by the first request after its grant is deleted
-  (`TestTheServiceSeesARevokeAtOnce`). What a list holds comes from the fastest answer,
-  `minimize_latency`, the restricted directories in a directory's page included.
+- [Package items](../internal/items/doc.go) checks with full consistency when a caller opens,
+  creates, or changes an item, lists a directory or who has access to an item, or administers
+  groups, so a revoke counts at once. **Observed:** a caller is refused by the first request after
+  its grant is deleted (`TestTheServiceSeesARevokeAtOnce`).
+- What a list of items holds comes from the fastest answer, `minimize_latency`, the restricted
+  directories in a directory's page included. The lists of who has access and of a group's members
+  are read fully consistent.
 - **Observed:** right after a revoke, `minimize_latency` still allowed the check 10 times of 10,
   and the check carrying the revoke's token refused it 10 times of 10
   ([Freshness](spicedb-setup.md#freshness)).
@@ -78,28 +113,36 @@ Each section states its decisions and the alternatives they reject, and marks it
 
 ## Derived relationships
 
-`parent` and `access_parent` derive from the tree, so both are written to SpiceDB from PostgreSQL's
-record: first by the request that changes the tree, then again by a relay. [Package
-changes](../internal/changes/doc.go) creates and moves a directory or a file this way, and restricts
-and unrestricts a directory, and [package relay](../internal/relay/doc.go) wires the relay, which
-runs in [the service](../internal/service/doc.go).
+Every relationship the service writes to SpiceDB comes from PostgreSQL's record: first from the
+request that makes the change, then again from a relay. `parent` and `access_parent` come from the
+tree, a grant and a user's membership from [the access log](#grants-and-the-access-log), and a
+group's membership of another from [the nested groups](#nested-groups). [Package
+changes](../internal/changes/doc.go) makes the changes, and [package
+relay](../internal/relay/doc.go) wires the relay, which runs in [the
+service](../internal/service/doc.go).
 
-- The transaction that changes the tree also inserts one event into go-messaging's outbox. Right
+- The transaction that records a change also inserts one event into go-messaging's outbox. Right
   after the commit, the request that made the change applies it to SpiceDB through
   `go-access/postgres`.
 - The event names the item and the relationships the change ended, and never what SpiceDB should
   hold. A restrict ends the directory's `access_parent`; an unrestrict and a create end nothing. A
   move ends the item's `parent` and, for a directory, its `access_parent`, restricted or not. A
-  restrict and an unrestrict are recorded and applied even when the directory is already as asked.
-- A rename changes no relationship, so it commits to PostgreSQL alone, with no event. **Observed:**
-  renaming a directory and a file leaves no outbox row and makes no SpiceDB write, where a move
-  makes both (`TestARenameWritesNothingToSpiceDBAndNoEvent`).
+  grant and a revoke end nothing, and their event names the holder too. The event of an add or a
+  removal names the group as its item and the member, a user or a group, as its holder. A change is
+  recorded and applied even when PostgreSQL already records what it asks for, but for a create and a
+  move, which are then refused.
+- A rename changes no relationship, so it commits to PostgreSQL alone, with no event, and so does a
+  group's creation. **Observed:** renaming a directory and a file leaves no outbox row and makes no
+  SpiceDB write, where a move makes both (`TestARenameWritesNothingToSpiceDBAndNoEvent`). Creating
+  and renaming groups leaves no event (`TestAnyCallerListsEveryGroupByName`).
 - An apply locks the item, reads its record, and makes at most one SpiceDB write from what it read
   ([package postgres](../go-access/postgres/doc.go)). The function that turns an item's record into
   relationships is the spike's, [`changes.State`](../internal/changes/service.go), never the
-  library's. It requires `parent` of a file, and nothing else. Of a directory below the root it
-  requires `parent`, and `access_parent` unless the directory is restricted, when it requires that
-  `access_parent` be gone. It requires nothing of the root or of an item that no longer exists.
+  library's. When the event names no holder, it requires `parent` of a file, and nothing else. Of a
+  directory below the root it requires `parent`, and `access_parent` unless the directory is
+  restricted, when it requires that `access_parent` be gone. It requires no link of the root. When
+  the event names a holder, it requires [that holder's grant](#grants-and-the-access-log) or
+  membership alone. It requires nothing of an item that no longer exists.
 - **A file is created without contents, in one transaction.** blobfs writes a file in two steps, a
   pending row before the object is stored and an available one after it. A create here stores no
   object, so [`tree.Service.CreateFile`](../internal/tree/service.go) runs both steps in the
@@ -134,6 +177,10 @@ runs in [the service](../internal/service/doc.go).
 | A restrict racing an unrestrict, whichever commits last | `TestARestrictRacingAnUnrestrictConverges` | requests that apply their recorded changes leave the first to commit in place |
 | An item moved twice, then the first move's event applied again | `TestHandle_ConvergesWhenAnEarlierMoveIsReplayed`, with a stand-in for SpiceDB | a write of the recorded move puts the item back where the first move left it |
 | The same over SpiceDB, through package changes: a create's or an earlier move's event applied again after later moves, for a directory and a file | `TestAnEarlierEventReplayedAfterAMoveLeavesTheLatestDirectoryAlone` | a write of the recorded change links the item to two directories |
+| A grant that stalls before its commit, after it, or in its SpiceDB write, while a revoke commits | `TestAStalledGrantNeverOutlivesALaterRevoke` | requests that apply their recorded changes leave the grant in place |
+| A timed-out grant that lands after its revoke | `TestTheRelayTakesBackAGrantThatLandsAfterItsRevoke` | with no relay pass, the grant stays |
+| A timed-out add to a group, of a user or of a group, that lands after the member's removal | `TestTheRelayTakesBackAnAddThatLandsAfterItsRemoval` | with no relay pass, the member stays |
+| A group's removal from another while its add hasn't committed | `TestRacingChangesToNestedGroupsRunOneAtATime` | with no lock, the removal finds nothing to remove, and the group stays nested |
 | SpiceDB unreachable for the request | `TestTheRelayAppliesAChangeRecordedWhileSpiceDBWasUnreachable` | with no relay, SpiceDB keeps the old link |
 | A timed-out write that lands after a newer one | `TestTheRelayCorrectsATimedOutWriteThatLandsAfterANewerOne` | a relay that doesn't wait runs too early, and the directory stays open |
 
@@ -142,7 +189,9 @@ runs in [the service](../internal/service/doc.go).
   (`TestTheServicesRelayAppliesAChangeSpiceDBMissed`). It does the same for a create of either kind,
   and then applies the change recorded behind it
   (`TestTheServicesRelayAppliesACreateSpiceDBMissed`), and for a move of either kind
-  (`TestTheServicesRelayAppliesAMoveSpiceDBMissed`).
+  (`TestTheServicesRelayAppliesAMoveSpiceDBMissed`), for a grant and a revoke
+  (`TestTheServicesRelayAppliesAGrantAndARevokeSpiceDBMissed`), and for an add and a removal of a
+  group's member (`TestTheServicesRelayAppliesAMembershipSpiceDBMissed`).
 - **The relay waits before it applies an event.** A SpiceDB write that timed out can still land,
   after a newer one. So `Handle` waits until its event is 5 seconds old, and an apply's state read
   and write share 2 seconds. The 3 seconds between are the relay's margin: a timed-out write that
@@ -157,7 +206,11 @@ runs in [the service](../internal/service/doc.go).
   (`TestTheRelayQuarantinesOnlyAnEventItCannotDecode`).
 - The event's data is `go-access/postgres`'s [`Change`](../go-access/postgres/entities.go) as JSON,
   and that form is the library's contract, because an outbox can hold an event across a release
-  (`TestChange_KeepsItsJSONForm`).
+  (`TestChange_KeepsItsJSONForm`). An event recorded before `Change` had a `Subject` decodes as one
+  with none. The reverse isn't safe: a program from before `Subject` ignores it, so it applies the
+  item's links and drops the grant's event without applying it. Stop every older program before a
+  newer one records a grant. The same goes for a change to a group's members: an older program's
+  state function fails on a group, so its relay holds that event and every later one.
 - **What remains.** The relay doesn't close these:
   - A SpiceDB write that lands after the relay's margin. It can undo a newer change, and nothing
     corrects it until the item is applied again. The margin counts from when the event is
@@ -170,11 +223,14 @@ runs in [the service](../internal/service/doc.go).
     write SpiceDB always refuses. The relay never drops the event, so the fix is to correct the
     code. At each pass it gives the failure to the `Report` function its caller supplies, and
     nothing else records it. The service's writes it to the log.
+  - A nesting allowed while the removal of another isn't applied yet. SpiceDB can then hold a cycle
+    or a chain past the cap, and [some requests fail](ontology.md#a-removal-not-yet-applied) until
+    the relay applies the removal.
   - A change whose request stopped or failed before applying it. Access stays wrong until the relay
     applies it, at least 5 seconds after it was recorded, and `proof` will measure for how long.
 - `context/auth-strategy.md` §9, in standards-lab/org, plans for grant writes to emit events through
-  go-messaging's outbox. A grant here is a SpiceDB write alone today, so no PostgreSQL transaction
-  commits it with an event.
+  go-messaging's outbox. A grant made through the service does: its event commits with its log
+  entry.
 - Rejected: applying the change each request recorded. It converges only when the last one applied
   is the latest, which a stalled request breaks.
 - Rejected: the relay alone, with no apply in the request. A restrict would return while the
@@ -184,6 +240,102 @@ runs in [the service](../internal/service/doc.go).
 - Rejected: the ordered writes plus a repair. Each change needs its own order, and a change stopped
   partway stays wrong, with too much access after a missed delete, until someone runs the repair.
 
+### Grants and the access log
+
+SpiceDB holds the grants. PostgreSQL holds a log of the changes the service made to them, one entry
+for each ([package sharing](../internal/sharing/doc.go)). An entry commits in the transaction that
+records its event, and the log is only ever added to.
+
+- **An apply covers one holder on one item.** A grant's `Change` names its holder in `Subject`, and
+  the library passes that to the state function. The state is then the holder's three roles on the
+  item: the newest entry's written, and the others removed. Without a `Subject` the state is the
+  item's links. So a grant writes no other holder's, and a move or a restrict writes no grant.
+  **Observed:** `TestAChangeWritesNoGrantButItsOwnHolders`.
+- The lock is still the item's, for a grant as for a move, so there is one lock to take and no order
+  to keep. The cost is that applies of two holders' grants on one item wait for each other.
+- **The newest entry is the one with the highest sequence number**, not the latest time or commit.
+  Two racing changes can commit in the opposite order to their numbers. The log then still gives one
+  answer, and every apply after both commits writes it.
+- **A grant with no entry is left alone**, so an imported one stays until the service changes it.
+  **Observed:** `TestAnImportedGrantStaysUntilItIsChanged`.
+- **A membership is logged and applied the same way**, with the group as the item, the member as the
+  holder, and `member` as the only role. So one log, one state function, and one kind of lock serve
+  both, and no table lists a group's current users. [A group in a group](#nested-groups) is logged
+  too, and has a record of its own. A member with no entry is left alone. **Observed:**
+  `TestAnImportedMemberStaysUntilItIsChanged`. The lock is the group's, so a change to a group's
+  members waits for another there, and not for a grant to the group, whose lock is the item's.
+- **A group being granted to, being added to another, or having a member added or removed, exists at
+  the commit.** The change takes a shared lock on the group's row, and a delete or a rename of the
+  group waits for it. The service makes each group's id, so no id is used twice. **Observed:** a
+  delete waits for a grant to the group and for an add of a user to it to commit, and without the
+  lock it doesn't. For an add of a group to another, it waits either way, because the link's row
+  references both groups (`TestAGroupsDeleteWaitsForAChangeThatNamesItToCommit`). A grant and an add
+  of the group to another that waited for its delete are refused
+  (`TestAChangeThatNamesAGroupWaitsForItsDeleteAndIsRefused`). Nothing in the service deletes a
+  group yet.
+- **A program that writes groups to SpiceDB records their names first**, with
+  [`groups.Service.Ensure`](../internal/groups/service.go), when the service must know them. It
+  returns the id to write under. The scenario does this. The generated dataset doesn't, because only
+  the lists run over it, and they need no record of its groups.
+- **Every holder the service records can be applied.** A write that SpiceDB always refuses would
+  hold up every later event, so a holder's id is checked before anything is recorded, against the
+  rule SpiceDB's API has for an object id, without its wildcard. **Observed:** ids of every allowed
+  character, and of 1,024, are granted and revoked (`TestEveryHolderIDTheServiceTakesIsApplied`).
+- **No decision and no list reads the log, or the nested groups.** **Observed:** with both tables
+  gone, opens, lists, access lists, and lists of groups and members answer as before
+  (`TestNoDecisionAndNoListReadsTheAccessLogOrTheNestedGroups`). An apply reads the log, and so does
+  the rule below, which can refuse a change and never allows anyone anything.
+- **The root keeps an owner who is a user.** The owners are in SpiceDB, imported ones included, and
+  a removal can be in the log alone. So a change to the root's grants takes a lock that lasts until
+  its commit. One that would take a user's `owner` role then reads the root's owners, fully
+  consistent, and leaves out each whose newest entry is a revoke or a lower role. It refuses the
+  change if no other user is left. **Observed:** of two owners who remove each other at once, the
+  second waits and is refused; without the lock both commit, and the root has no owner
+  (`TestTwoRacingRemovalsNeverTakeTheRootsLastOwner`). A removal that SpiceDB missed counts as made
+  (`TestAnOwnersRemovalCountsOnceItIsRecorded`).
+- The transaction and its lock stay open for that read, which has at most 2 seconds. It stops at the
+  first other owner, so it is long only when many of the root's owners are groups.
+- **What remains.** A program that writes SpiceDB itself, such as an import, doesn't take the lock,
+  so it can remove the owner that a change through the service counted on.
+- Rejected: no log. Nothing would then correct a timed-out grant that lands after its revoke.
+- Rejected: a table of the current grants, which would be a copy of SpiceDB's relationships.
+- Rejected: SpiceDB's Watch API, which reports changes and corrects nothing.
+
+### Nested groups
+
+PostgreSQL records which group is directly inside which, in a table that [package
+groups](../internal/groups/doc.go) keeps. It isn't a copy of SpiceDB's relationships: PostgreSQL
+owns it, and the `member` relationships between groups derive from it, as `parent` does from the
+tree.
+
+- A group's add or removal changes that record in the transaction that adds its log entry and its
+  event. The state function then requires `member` between the two when the record holds the link,
+  and otherwise requires that it be gone. It doesn't go by the log, which has no entry for a link an
+  import recorded.
+- **Both limits are checked in that transaction, from the record alone.** A recursive query walks up
+  from the outer group and down from the inner one. It keeps each group once for each distance it is
+  reached at, and stops at 10, so groups that share groups don't multiply its work. **Observed:** it
+  answers for 9 levels of 12 groups, each in every group of the level above
+  (`TestAGroupReachedByManyPathsIsCountedOnce`).
+- **Changes to nested groups take one lock**, held to the commit, so they run one at a time.
+  **Observed:** of two adds that together pass the cap, or make a cycle, the second waits and is
+  refused; without the lock both commit (`TestRacingChangesToNestedGroupsRunOneAtATime`).
+- **A removal takes the lock too**, though it can't break a limit. It can't see an add of the same
+  link that hasn't committed, so without the lock it would remove nothing. The link would stay, with
+  a removal as its newest entry.
+- The lock comes first, then the outer group's row, then the inner one's. No change takes it while
+  it holds a group's row, so no two wait for each other in a circle.
+- Deleting a group's row deletes its links' rows, so a group can be deleted with groups in it. An
+  event for a deleted link then requires that the link be gone.
+- **An import records the groups it nests.** Before it writes the memberships to SpiceDB, it calls
+  [`groups.Service.Ensure`](../internal/groups/service.go) for each group and `EnsureNested` for
+  each link, which refuses what the service refuses. The scenario does this
+  (`TestEnsureRecordsAGroupAndANestingOnce`). A link that only SpiceDB holds gives access and can be
+  removed through the service (`TestAnImportedNestingStaysUntilItIsRemoved`), but no limit counts
+  it, so an add beside it can leave a cycle or a chain too deep in SpiceDB for good.
+- Rejected: counting from SpiceDB. Its lookup of a group's subjects has no limit, and no lock would
+  cover the count and the write.
+
 ## The version guard
 
 A request's check and its commit are two steps, and what it checked can change between them. So each
@@ -192,9 +344,10 @@ commit, and a difference refuses the change.
 
 When a request restricts or unrestricts a directory, creates in it, or moves an item into it, the
 service reads the directory's version before the check, and the change compares it again
-([`tree.Service.Hold`](../internal/tree/service.go)). When a request renames or moves an item, its
-caller gives the item's version in `If-Match`, so the guard also catches a change made since the
-caller last opened the item. blobfs compares that version as it updates the item's row.
+([`tree.Service.Hold`](../internal/tree/service.go)). It does the same for the directory or the file
+that a request grants or revokes on. When a request renames or moves an item, its caller gives the
+item's version in `If-Match`, so the guard also catches a change made since the caller last opened
+the item. blobfs compares that version as it updates the item's row.
 
 - **What it covers.** At the commit, no guarded item or directory has been moved, renamed, or marked
   for deletion since its check. **Observed:** the service refuses a restrict and an unrestrict of a
@@ -204,26 +357,31 @@ caller last opened the item. blobfs compares that version as it updates the item
   marked for deletion (`TestTheServiceRefusesACreateInADirectoryThatChangedSinceItsCheck`). It
   refuses a rename and a move when the item changed after the check, and a move when the new
   directory did; without the guard it makes them after a rename or a move
-  (`TestTheServiceRefusesARenameOrMoveOfWhatChangedSinceItsCheck`). An edit that starts after the
-  comparison waits for the commit, and without the lock it doesn't
-  (`TestAnEditWaitsForAChangeToCommit`).
-- The directory's lock is shared, so changes to its restriction, and creates of files in it and
-  moves of files into it, don't wait on each other for it.
+  (`TestTheServiceRefusesARenameOrMoveOfWhatChangedSinceItsCheck`). It refuses a grant on a
+  directory or a file that any of the three changed, and without the guard it records and applies
+  the grant (`TestTheServiceRefusesAGrantOnAnItemThatChangedSinceItsCheck`). An edit that starts
+  after the comparison waits for the commit, and without the lock it doesn't
+  (`TestAnEditWaitsForAChangeToCommit`, and for a grant on a file
+  `TestAnEditOfAFileWaitsForAGrantOnItToCommit`).
+- The item's lock is shared, so grants on it, changes to a directory's restriction, and creates of
+  files in it and moves of files into it, don't wait on each other for it. Changes to the root's
+  grants do wait, for [the root's owners](#grants-and-the-access-log).
 - **The level limit needs a second lock.** A directory's level changes when any directory above it
   moves, which the version guard doesn't see. So a directory's create and its move first take
   blobfs's tree lock, and hold it until the commit. Each takes the tree lock, then the parent's row,
   then changes its own, so no two wait for each other in a circle. A directory's rename takes the
-  tree lock too, because blobfs renames by moving, though it changes no level. Under the lock, a move also reads
-  the links the directory leaves, and measures how deep its subtree now goes. A file has no level,
-  so its create and its move take no tree lock. **Observed:** while a move waits to commit, a
-  directory's create waits for it and a file's doesn't
+  tree lock too, because blobfs renames by moving, though it changes no level. Under the lock, a
+  move also reads the links the directory leaves, and measures how deep its subtree now goes. A file
+  has no level, so its create and its move take no tree lock. **Observed:** while a move waits to
+  commit, a directory's create waits for it and a file's doesn't
   (`TestADirectoryCreateWaitsForAMoveAndAFileCreateDoesNot`). When a create races a move, or two
   moves race, and either alone would fit the limit, the second to take the lock is refused; without
   the lock both commit, and a directory is below the limit
   (`TestRacingChangesNeverPassTheLevelLimitTogether`).
 - **What remains.** A request past its check can finish under access that its caller has just lost,
   because these can still change in between:
-  - A grant or a group membership is revoked. The next check sees it at once.
+  - A grant or a group membership is revoked. The next check sees it at once. So an owner whose own
+    access is being revoked can still finish a grant it had begun, to itself included.
   - A directory above is moved or restricted. The next check sees it once it is applied.
   - The directory or the item itself is restricted or unrestricted, which doesn't change its
     version. So an item can move into a directory restricted after the check, by a caller who can no
@@ -289,8 +447,8 @@ caller last opened the item. blobfs compares that version as it updates the item
 ## The conformance suite
 
 - `accesstest.Suite` is a struct whose `Run` method runs every case against a provider, through
-  `Authority` and `Relationships`, as a consumer does. It is in the base module and imports only the
-  standard library beyond it.
+  `Authority`, `Inspector`, and `Relationships`, as a consumer does. It is in the base module and
+  imports only the standard library beyond it.
 - A provider's test fills the struct's three fields with what the suite can't know. `New` builds a
   provider whose engine holds the suite's model. `NewWrongKey` builds one with a key the engine
   refuses. `Bulk` is a count of evaluations past what the provider sends in one request.
@@ -313,18 +471,22 @@ caller last opened the item. blobfs compares that version as it updates the item
 | Every write returns a token, and a read at that token reflects it | 4 |
 | A bulk check answers in order, split past the provider's cap | 6 |
 | A lookup keeps one limit along its cursor | 6 |
+| A read of relationships pages through a resource's own, each once | none |
+| A read of relationships keeps to its limit, which can change along its token | 6 |
+| A read of relationships reflects the last write | none |
 | An unknown permission is an error | 3 |
 | A mistyped id is refused, not an error | none |
 | A wrong key is an error, not a refusal | none |
 
-- The last two cases prove behavior that no rule covers. **Observed:** SpiceDB refuses a mistyped id
-  and fails a wrong preshared key with `PermissionDenied`
-  ([Errors and refused checks](spicedb-setup.md#errors-and-refused-checks)).
+- Four cases prove behavior that no rule covers. Of the last two, **Observed:** SpiceDB refuses a
+  mistyped id and fails a wrong preshared key with `PermissionDenied` ([Errors and refused
+  checks](spicedb-setup.md#errors-and-refused-checks)).
 - The suite proves rule 3 only in part: neither it nor the tier refuses an action that names a
   relation.
-- The suite proves no other rule. The service enforces rule 1 for a directory's create and move, and
-  nothing enforces it for groups yet; the tier holds rule 5 by offering no relationship read; and
-  the service's UUIDs and the check's schema validation hold rule 7.
+- The suite proves no other rule. The service enforces rule 1, for a directory's create and move and
+  for [a nested group](#nested-groups); the tier holds rule 5 by [keeping its one relationship
+  read](#reading-relationships) out of `Authority`; and the service's UUIDs and the check's schema
+  validation hold rule 7.
 
 ## Left out of the tier
 
@@ -369,6 +531,8 @@ caller last opened the item. blobfs compares that version as it updates the item
 [authzen]: https://openid.net/specs/authorization-api-1_0.html
 [best]: https://authzed.com/docs/spicedb/best-practices
 [consistency]: https://authzed.com/docs/spicedb/concepts/consistency
+[middleware]: https://github.com/authzed/spicedb/blob/v1.58.0/pkg/middleware/consistency/consistency.go
+[gc]: https://github.com/authzed/spicedb/blob/v1.58.0/pkg/cmd/datastore/datastore.go#L120
 [fdw]: https://authzed.com/docs/spicedb/ops/postgres-fdw
 [sqlate]: https://github.com/standards-lab/sqlate/blob/v0.9.0/docs/concepts.md#patterns-and-includes
 [page]: ../internal/lists/statements/directory_page.sql

@@ -49,6 +49,14 @@ Each operation has a permission of its own, defined from one base permission:
 - **Observed:** `TestEveryOperationAtTheCaps` checks every operation's permission on a directory 32
   levels below the root and on a file in it, for a viewer, an editor, and an owner of the root
   reached through 10 nested groups. Each answers as its base permission does.
+- `administer_groups`, defined from `manage`, is the permission to create and rename groups and to
+  list and change their members. Groups belong to no directory, so the service asks it on the root
+  alone, and an owner of the root has it. The schema has no type for the root, so SpiceDB also
+  answers it on any other directory, as it answers `manage` there. That answer means nothing, and
+  the service never asks for it. **Observed:** in the assertions, it is allowed on the root to an
+  owner and to an owner through a group, and refused to an editor, a viewer, and someone with no
+  access there, an owner of a directory below included. `TestOnlyAnOwnerOfTheRootAdministersGroups`
+  gets the same answers from the service.
 - A move takes two checks: `move` on the item and `create` on the destination. The schema can't
   join them into one permission, because the destination isn't a relation of the item.
 
@@ -77,10 +85,11 @@ Each operation has a permission of its own, defined from one base permission:
 
 The service keeps its tree in PostgreSQL and its relationships in SpiceDB, and the two share no
 transaction. [Package changes](../internal/changes/doc.go) runs the create, the move, the restrict,
-and the unrestrict, which [the service](service.md#changes) serves. Each commits to PostgreSQL
-first, with an event that names it, then writes SpiceDB
-[from what PostgreSQL records](libraries.md#derived-relationships). A change that stops between the
-two leaves SpiceDB as it was:
+the unrestrict, the grant, the revoke, and the add and the removal of a group's member, a user or
+another group, which [the service](service.md#changes) serves. Each commits to PostgreSQL first,
+with an event that names it, then writes SpiceDB [from what PostgreSQL
+records](libraries.md#derived-relationships). A change that stops between the two leaves SpiceDB as
+it was:
 
 - **Create** commits the new item, then writes its `parent` and, for a directory, its
   `access_parent`, in one SpiceDB write. A new directory always inherits. Stopped partway, it leaves
@@ -94,18 +103,31 @@ two leaves SpiceDB as it was:
   directory.
 - **Unrestrict** removes the restriction, then writes `parent` and `access_parent` in one SpiceDB
   write. Stopped partway, it leaves less access: the readers above are still refused.
+- **Grant** commits an entry in the access log, then writes the holder's new role on the item and
+  removes its other two in one SpiceDB write. Stopped partway, it leaves the old access: the holder
+  keeps the role it had, or none.
+- **Revoke** commits an entry too, then removes all three roles in one SpiceDB write. Stopped
+  partway, it leaves more access: the holder keeps the role it had.
+- **Add a member** commits an entry in the access log, then writes `member` on the group in one
+  SpiceDB write. When the member is a group, the same commit records that it is inside the other.
+  Stopped partway, it leaves less access: the member hasn't what the group was granted.
+- **Remove a member** commits an entry too, and for a group the end of that record, then removes
+  `member`. Stopped partway, it leaves more access: the member keeps what the group was granted. A
+  group's removal can also leave [a cycle or a chain past the cap](#a-removal-not-yet-applied).
 
 A failed SpiceDB write is an error that says the change is recorded and not yet applied. The relay
 over the outbox, which runs in the service, applies it later, once SpiceDB answers. Running a
-restrict or an unrestrict again finishes it sooner; a create can't be run again, because its name is
-taken, nor a move, because the item is already there.
+restrict, an unrestrict, a grant, a revoke, an add, or a removal again finishes it sooner; a create
+can't be run again, because its name is taken, nor a move, because the item is already there.
 
-A rename changes no relationship, so it writes nothing to SpiceDB.
+A rename changes no relationship, so it writes nothing to SpiceDB. Neither does creating a group.
 
-Grants and groups live in SpiceDB alone, so these changes write nothing to PostgreSQL:
+SpiceDB holds the grants and the memberships, and every decision reads them there. PostgreSQL [logs
+only the changes the service makes to them](libraries.md#grants-and-the-access-log), so one written
+straight to SpiceDB has no entry. It also records the groups, and [which is inside
+which](libraries.md#nested-groups).
 
-- **A grant or a revoke** is one SpiceDB write.
-- **Deleting a group** removes its members first, then its grants.
+**Planned:** deleting a group removes its members first, then its grants.
 
 The integration suite checks the state these changes leave, finished or stopped partway:
 
@@ -144,6 +166,18 @@ The integration suite checks the state these changes leave, finished or stopped 
   one SpiceDB write: both links of an inheriting directory, and the `parent` of a restricted
   directory and of a file. Afterward the old place's viewer and owner are refused, the new place's
   owner manages, and the new place's viewer reads the item unless it is restricted.
+- **Observed:** `TestTheServiceGrantsOneRoleAndRevokesIt` gives one user each role in turn through
+  the service, on the root, a directory, a restricted directory, and a file, then revokes it. After
+  each change SpiceDB holds that role alone, or none, and the user can do what the role allows.
+- **Observed:** `TestAddingAMemberOpensWhatTheGroupWasGranted` grants a group roles on a restricted
+  directory's file and on an inheriting directory, then adds a user to it and removes it through the
+  service. After each change the user may open what the group was granted, or nothing.
+- **Observed:** `TestAPersonInTheInnermostGroupOpensWhatTheOutermostWasGranted` puts a user in the
+  innermost of 10 groups that the service nested, and grants roles to the outermost. The user opens
+  what they reach, loses it when a link in the middle is removed, and has it back once the link is
+  added again.
+- **Observed:** `TestAnOwnerAboveARestrictedDirectoryGrantsItselfAccess` has the root's owner,
+  refused on a restricted directory and on what it holds, grant itself `viewer` there and open them.
 - **Observed:** `TestGrantAndRevokeAtTheNextCheck` grants and revokes on a directory and a file, to
   a user and to a group's members. Each takes effect at the next check that carries the write's
   token.
@@ -154,7 +188,10 @@ The integration suite checks the state these changes leave, finished or stopped 
   nested ones included, and once its grants are removed, a user added under its ID gets nothing.
 
 When the stores disagree, PostgreSQL decides where an item is and whether a directory is restricted.
-`parent` and `access_parent` are derived from it.
+`parent` and `access_parent` are derived from it. It also decides what a holder has on an item, and
+who is in a group, once the service has changed that grant or that membership. For a grant and a
+user it goes by the access log, and for a group in a group by its record of nested groups. Where the
+service changed nothing, SpiceDB decides.
 
 One leftover `access_parent` leaks access. **Observed:** `TestMoveLeavingTheOldAccessParentLeaks`
 moves a directory by replacing its `parent` and adding the new `access_parent`, and leaves the old
@@ -193,8 +230,14 @@ the item checked, or the groups nested between a grant and its member.
   (`TestTheServiceRefusesA33rdLevel`, `TestTheServiceTakesALowerLevelLimit`). A directory with two
   levels beneath it moves to level 30 and not to level 31
   (`TestAMoveCountsWhatItsDirectoryHoldsAgainstTheLevelLimit`).
-- Nothing enforces the cap on groups yet. The later task `sharing` will refuse an 11th nested group
-  and a group inside itself.
+- Package changes enforces the cap on groups when a group is added to another. It counts the groups
+  in the longest chain the new link would be part of, above and below it, and refuses an 11th. It
+  also refuses a group inside itself, directly or through others. **Observed:** through the service,
+  an 11th is refused wherever the link goes: at the top, at the bottom, between two chains, and
+  where a group is reached by a long path and a short one. A link already there is taken again at
+  the cap (`TestTheServiceRefusesAnEleventhNestedGroup`, `TestTheServiceRefusesAGroupInsideItself`).
+- Both limits count the links PostgreSQL records. One written straight to SpiceDB isn't counted, so
+  [an import records its own](libraries.md#nested-groups).
 - **Documented:** `zed validate`, which the check runs, stops a check at 25 steps
   ([assertions.go][zed-depth]), so depth is tested only in the integration suite. zed 1.2.1 embeds
   a SpiceDB from just after v1.56.0 ([go.mod][zed-mod]), while the stack runs v1.58.0.
@@ -210,6 +253,30 @@ the item checked, or the groups nested between a grant and its member.
 - **Documented:** SpiceDB v1.58.0 answers a union, such as `view`'s grants, with the first of its
   branches to decide: an error, or a branch that allows ([check.go][union]). A depth error beside a
   valid shallow grant is possible, so the 400 allowed checks are evidence, not a guarantee.
+
+## A removal not yet applied
+
+**Open:** PostgreSQL can allow a nesting that SpiceDB, for a while, can't evaluate. Take a group B
+inside a group A. B is removed from A, and the SpiceDB write fails. A is then added to B. PostgreSQL
+holds one link and no cycle, but SpiceDB holds both links until the relay applies the removal.
+
+- **Observed:** while SpiceDB holds that cycle, nobody gains more than the two links give, but some
+  requests fail (`TestAGroupsRemovalNotYetAppliedCanLeaveACycleInSpiceDB`). On what A is
+  granted, a caller who would be refused gets the depth error, which the service answers with a 503.
+  A member of either group got in on 200 of 200 tries, though, as for a chain too deep, that isn't a
+  guarantee. Its `shared` list and its search can be 503. Items that neither group reaches answer as
+  before.
+- **Observed:** once the relay applies the removal, each caller gets the answer PostgreSQL's record
+  gives. An apply makes no check, so the cycle can't stop it.
+- The same can leave a chain past the cap, because one such link can join two full chains into 20
+  groups. By [the boundary](#depth), that answers down to 26 levels, and is the depth error below.
+  **Observed:** one level down, a person at the bottom of the 20 still has what the top was granted,
+  until the relay applies the removal
+  (`TestAGroupsRemovalNotYetAppliedCanLeaveAChainPastTheCapInSpiceDB`).
+- It lasts until the relay reaches the removal: at least 5 seconds after it was recorded, and longer
+  if an event before it is failing. Repeating the removal ends it as soon as SpiceDB answers.
+- It isn't prevented. An add would have to wait for every earlier removal to be applied, so one
+  that fails would stop all nesting.
 
 [schema]: ../schema/schema.zed
 [assertions]: ../schema/assertions.yaml

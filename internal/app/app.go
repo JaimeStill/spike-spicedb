@@ -11,6 +11,7 @@ import (
 
 	access "github.com/JaimeStill/spike-spicedb/go-access"
 	"github.com/JaimeStill/spike-spicedb/go-access/spicedb"
+	"github.com/JaimeStill/spike-spicedb/internal/groups"
 	"github.com/JaimeStill/spike-spicedb/internal/settings"
 	"github.com/JaimeStill/spike-spicedb/internal/tree"
 	"github.com/JaimeStill/spike-spicedb/schema"
@@ -47,6 +48,10 @@ func run(ctx context.Context, stdout io.Writer) (err error) {
 	if err := t.Start(ctx); err != nil {
 		return fmt.Errorf("open the tree: %w", err)
 	}
+	known, err := groups.New(t.DB())
+	if err != nil {
+		return fmt.Errorf("open the groups: %w", err)
+	}
 	provider, err := spicedb.New(cfg.SpiceDBEndpoint, cfg.SpiceDBKey)
 	if err != nil {
 		return fmt.Errorf("open the access authority: %w", err)
@@ -58,6 +63,7 @@ func run(ctx context.Context, stdout io.Writer) (err error) {
 
 	s := scenario{
 		tree:          t,
+		groups:        known,
 		authority:     access.New(provider),
 		relationships: access.NewRelationships(provider),
 		out:           stdout,

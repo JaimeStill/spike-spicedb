@@ -85,7 +85,7 @@ func TestTheServerStartsAfterEveryStep(t *testing.T) {
 	}
 }
 
-func TestStartupVerifiesTheApplierTheListsAndTheItems(t *testing.T) {
+func TestStartupVerifiesEveryPackagesStatements(t *testing.T) {
 	a := service.New(config(t), io.Discard)
 	pool, recorder := sqltest.Open(t)
 	a.Graph().Replace(a.Nodes().Database, func(s *graph.Scope) (*database.DB, error) {
@@ -102,9 +102,11 @@ func TestStartupVerifiesTheApplierTheListsAndTheItems(t *testing.T) {
 		t.Fatalf("Start: %v, want %v", err, refusal)
 	}
 	for name, statement := range map[string]string{
-		"the applier's lock":   "lock_item",
-		"the lists' search":    "search",
-		"the items' open file": "open_file",
+		"the applier's lock":      "lock_item",
+		"the lists' search":       "search",
+		"the items' open file":    "open_file",
+		"the access log's newest": "newest",
+		"the groups' hold":        "hold",
 	} {
 		if !strings.Contains(err.Error(), statement+": refused") {
 			t.Errorf("a database that refuses every statement doesn't refuse %s, %s:\n%v", name, statement, err)
@@ -186,7 +188,8 @@ func TestEveryRouteButTheProbesNeedsACaller(t *testing.T) {
 	handler := routed(t, &reader{})
 	const id = "/01a2b3c4-0000-4000-8000-0000000000d1"
 	for _, path := range []string{
-		"/api/directories" + id, "/api/directories" + id + "/entries", "/api/files" + id, "/api/files/malformed", "/api/shared", "/api/search",
+		"/api/directories" + id, "/api/directories" + id + "/entries", "/api/directories" + id + "/access", "/api/files" + id, "/api/files" + id + "/access", "/api/files/malformed", "/api/shared", "/api/search",
+		"/api/groups", "/api/groups" + id + "/members",
 	} {
 		if w := get(t, handler, path, ""); w.Code != http.StatusUnauthorized {
 			t.Errorf("GET %s without a caller: %d, want 401", path, w.Code)
@@ -195,6 +198,18 @@ func TestEveryRouteButTheProbesNeedsACaller(t *testing.T) {
 	for _, operation := range []string{"/restrict", "/unrestrict", "/directories", "/files"} {
 		if w := send(t, handler, http.MethodPost, "/api/directories"+id+operation, ""); w.Code != http.StatusUnauthorized {
 			t.Errorf("POST %s without a caller: %d, want 401", operation, w.Code)
+		}
+	}
+	for _, path := range []string{"/api/directories" + id, "/api/files" + id} {
+		for _, operation := range []string{"/grant", "/revoke"} {
+			if w := send(t, handler, http.MethodPost, path+operation, ""); w.Code != http.StatusUnauthorized {
+				t.Errorf("POST %s%s without a caller: %d, want 401", path, operation, w.Code)
+			}
+		}
+	}
+	for _, path := range []string{"/api/groups", "/api/groups" + id + "/rename", "/api/groups" + id + "/add", "/api/groups" + id + "/remove"} {
+		if w := send(t, handler, http.MethodPost, path, ""); w.Code != http.StatusUnauthorized {
+			t.Errorf("POST %s without a caller: %d, want 401", path, w.Code)
 		}
 	}
 	for path, want := range map[string]int{web.HealthPath: http.StatusOK, web.ReadyPath: http.StatusServiceUnavailable} {

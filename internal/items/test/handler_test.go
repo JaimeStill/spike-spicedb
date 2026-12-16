@@ -20,9 +20,11 @@ import (
 	"github.com/standards-lab/sqlate/sqltest"
 
 	access "github.com/JaimeStill/spike-spicedb/go-access"
+	"github.com/JaimeStill/spike-spicedb/internal/groups"
 	"github.com/JaimeStill/spike-spicedb/internal/identity"
 	"github.com/JaimeStill/spike-spicedb/internal/items"
 	"github.com/JaimeStill/spike-spicedb/internal/lists"
+	"github.com/JaimeStill/spike-spicedb/internal/sharing"
 )
 
 const (
@@ -31,6 +33,7 @@ const (
 	directoryID = "01a2b3c4-0000-4000-8000-0000000000d1"
 	childID     = "01a2b3c4-0000-4000-8000-0000000000d2"
 	fileID      = "01a2b3c4-0000-4000-8000-0000000000f1"
+	groupID     = "01a2b3c4-0000-4000-8000-0000000000a1"
 
 	directoryVersion = int64(3)
 	fileVersion      = int64(5)
@@ -46,9 +49,17 @@ type read struct {
 type engine struct {
 	allowed map[string]bool
 	found   []string
+	held    []access.Relationship
 	err     error
 	failAt  string
 	reads   []read
+}
+
+const relationshipsRead = "relationships"
+
+func (e *engine) ReadRelationships(_ context.Context, f access.Freshness, q access.Inspection) (access.RelationshipPage, error) {
+	_, err := e.answer(f, access.Subject{}, relationshipsRead, q.Resource.Type+":"+q.Resource.ID)
+	return access.RelationshipPage{Relationships: e.held}, err
 }
 
 func (e *engine) answer(freshness access.Freshness, subject access.Subject, permission, on string) (bool, error) {
@@ -79,7 +90,9 @@ func (e *engine) Search(_ context.Context, f access.Freshness, q access.Search) 
 	return access.Page{IDs: e.found}, err
 }
 
-func (e *engine) Limits() access.Limits { return access.Limits{MaxSearch: 1_000} }
+func (e *engine) Limits() access.Limits {
+	return access.Limits{MaxSearch: 1_000, MaxRelationships: 1_000}
+}
 
 func serve(t *testing.T, e *engine, target string, responses ...sqltest.Response) (*httptest.ResponseRecorder, *sqltest.Recorder) {
 	t.Helper()
@@ -101,7 +114,17 @@ func newService(t *testing.T, e *engine, st *store, responses ...sqltest.Respons
 	if err != nil {
 		t.Fatal(err)
 	}
-	service, err := items.New(db, authority, lister, st.changes(db))
+	sharer, err := sharing.New(db, access.NewInspector(e))
+	if err != nil {
+		t.Fatal(err)
+	}
+	known, err := groups.New(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, err := items.New(items.Dependencies{
+		DB: db, Authority: authority, Lists: lister, Changes: st.changes(db), Groups: known, Sharing: sharer,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -375,6 +398,12 @@ func TestAMalformedRequestAsksNothing(t *testing.T) {
 		page + "?page=2",
 		page + "?sort=name",
 		page + "?q=audits",
+		"/api/directories/payroll/access",
+		"/api/directories/" + directoryID + "/access?size=0",
+		"/api/directories/" + directoryID + "/access?size=1001",
+		"/api/directories/" + directoryID + "/access?page=2",
+		"/api/files/" + fileID + "/access?sort=role",
+		"/api/files/" + fileID + "/access?role=owner",
 		"/api/shared?size=-1",
 		"/api/shared?cursor=forged",
 		"/api/shared?q=audits",

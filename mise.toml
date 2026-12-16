@@ -37,7 +37,7 @@ description = "Stop the development PostgreSQL and SpiceDB and delete their data
 run = "docker compose down -v"
 
 [tasks.scenario]
-description = "Build the scenario's tree in the development PostgreSQL on POSTGRES_PORT (default 5446) and its relationships in SpiceDB on SPICEDB_PORT (default 50051), and print each check's expected and actual answer, exiting nonzero on a mismatch; a repeat gives the same result unless the service renamed, moved, restricted, or unrestricted part of that tree"
+description = "Build the scenario's tree in the development PostgreSQL on POSTGRES_PORT (default 5446) and its relationships in SpiceDB on SPICEDB_PORT (default 50051), and print each check's expected and actual answer, exiting nonzero on a mismatch; a repeat gives the same result unless the service renamed, moved, restricted, or unrestricted part of that tree, changed a grant on it, or renamed one of its groups or changed its members"
 env = { SPIKE_DATABASE_HOST = "127.0.0.1", SPIKE_DATABASE_PORT = "{{ get_env(name='POSTGRES_PORT', default='5446') }}", SPIKE_DATABASE_NAME = "app", SPIKE_DATABASE_USER = "app", SPIKE_DATABASE_PASSWORD = "app", SPICEDB_ENDPOINT = "127.0.0.1:{{ get_env(name='SPICEDB_PORT', default='50051') }}", SPICEDB_KEY = "spike-spicedb" }
 run = "go run ./cmd/scenario"
 

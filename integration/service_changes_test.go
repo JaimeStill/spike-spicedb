@@ -158,17 +158,22 @@ func TestTheServiceRecordsNothingWhenItCannotCheck(t *testing.T) {
 
 func (s *servedTree) sendAsSpiceDBFails(t *testing.T, spice *processtest.Forwarder, path, what string, send func(requests running) *webtest.Response) web.Problem {
 	t.Helper()
+	return s.sendAsSpiceDBFailsHolding(t, spice, "blobfs_directory", s.id(path), what, send)
+}
+
+func (s *servedTree) sendAsSpiceDBFailsHolding(t *testing.T, spice *processtest.Forwarder, table, id, what string, send func(requests running) *webtest.Response) web.Problem {
+	t.Helper()
 	blocking, err := s.pool.BeginTx(t.Context(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = blocking.Rollback() }()
-	if _, err := blocking.ExecContext(t.Context(), "SELECT 1 FROM blobfs_directory WHERE id = $1 FOR UPDATE", s.id(path)); err != nil {
+	if _, err := blocking.ExecContext(t.Context(), "SELECT 1 FROM "+table+" WHERE id = $1 FOR UPDATE", id); err != nil {
 		t.Fatal(err)
 	}
 
 	answered := s.concurrently(send)
-	processtest.WaitFor(t, "the checked "+what+" to wait for the directory", func() bool {
+	processtest.WaitFor(t, "the checked "+what+" to wait for the row of "+table, func() bool {
 		return lockAwaited(t.Context(), t, s.pool)
 	})
 	spice.Sever()

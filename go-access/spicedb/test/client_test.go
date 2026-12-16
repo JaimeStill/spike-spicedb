@@ -29,6 +29,7 @@ func TestNew_CallsNothing(t *testing.T) {
 	s := &standIn{}
 	client := serve(t, s)
 	access.New(client)
+	access.NewInspector(client)
 	access.NewRelationships(client)
 	if len(s.keys) != 0 {
 		t.Errorf("SpiceDB called %d times, want 0", len(s.keys))

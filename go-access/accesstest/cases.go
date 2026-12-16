@@ -2,6 +2,7 @@ package accesstest
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"uuid"
@@ -13,6 +14,7 @@ const (
 	tokenRounds = 5
 	searchLimit = 2
 	searchPages = 100
+	readLimit   = 2
 )
 
 func preconditionDecides(t *testing.T, s fronts) {
@@ -170,6 +172,66 @@ func lookupKeepsLimit(t *testing.T, s fronts) {
 	}
 }
 
+func authored(document access.Resource, author access.Subject) access.Relationship {
+	return access.Relationship{Resource: document, Relation: "author", Subject: author}
+}
+
+func relationshipsPage(t *testing.T, s fronts) {
+	read, other, team := document(), document(), group()
+	author := authored(read, user())
+	viewers := []access.Relationship{views(read, members(team)), views(read, user()), views(read, user()), views(read, user())}
+	s.write(t, touch(append(slices.Clone(viewers), author, views(other, user()), authored(other, user()),
+		access.Relationship{Resource: team, Relation: "member", Subject: user()})...))
+	for _, c := range []struct {
+		name     string
+		relation string
+		want     []access.Relationship
+	}{
+		{"every relation", "", append(slices.Clone(viewers), author)},
+		{"viewer alone", "viewer", viewers},
+		{"author alone", "author", []access.Relationship{author}},
+	} {
+		got := s.inspect(t, access.Consistent(), access.Inspection{Resource: read, Relation: c.relation}, 1)
+		expectRelationships(t, c.name, got, c.want)
+	}
+	expectRelationships(t, "a resource with none", s.inspect(t, access.Consistent(), access.Inspection{Resource: document()}, 1), nil)
+}
+
+func relationshipsKeepLimit(t *testing.T, s fronts) {
+	read := document()
+	var want []access.Relationship
+	for range 4 * readLimit {
+		want = append(want, views(read, user()))
+	}
+	s.write(t, touch(want...))
+	for _, limits := range [][]int{{readLimit}, {1, 2 * readLimit, readLimit}, {s.inspector.Limits().MaxRelationships}} {
+		got := s.inspect(t, access.Consistent(), access.Inspection{Resource: read}, limits...)
+		expectRelationships(t, fmt.Sprintf("at the limits %v", limits), got, want)
+	}
+}
+
+func relationshipsReflect(t *testing.T, s fronts) {
+	read, viewer := document(), user()
+	kept := views(read, user())
+	s.write(t, touch(kept))
+	for range tokenRounds {
+		for _, c := range []struct {
+			name  string
+			write access.Write
+			want  []access.Relationship
+		}{
+			{"touch", touch(views(read, viewer)), []access.Relationship{kept, views(read, viewer)}},
+			{"delete", remove(views(read, viewer)), []access.Relationship{kept}},
+		} {
+			at := access.AtLeast(s.write(t, c.write))
+			for name, freshness := range map[string]access.Freshness{"fully consistent": access.Consistent(), "at the token": at} {
+				got := s.inspect(t, freshness, access.Inspection{Resource: read}, readLimit)
+				expectRelationships(t, name+" after a "+c.name, got, c.want)
+			}
+		}
+	}
+}
+
 func unknownPermissionFails(t *testing.T, s fronts) {
 	viewer, viewed := user(), document()
 	at := access.AtLeast(s.write(t, touch(views(viewed, viewer))))
@@ -208,7 +270,9 @@ func (s Suite) wrongKeyFails(t *testing.T, right fronts) {
 
 	wrong := front(s.NewWrongKey(t))
 	wrong.expectEveryReadFails(t, at, question(viewer, viewed))
-	_, err := wrong.relationships.Write(t.Context(), remove(views(viewed, viewer)))
+	_, err := wrong.inspector.Relationships(t.Context(), at, access.Inspection{Resource: viewed, Limit: 1})
+	expectFailure(t, "read of relationships", err)
+	_, err = wrong.relationships.Write(t.Context(), remove(views(viewed, viewer)))
 	expectFailure(t, "write", err)
 	right.expect(t, access.Consistent(), question(viewer, viewed), true)
 }
@@ -254,6 +318,44 @@ func (s fronts) search(t *testing.T, freshness access.Freshness, viewer access.S
 	}
 	t.Fatalf("search: no last page in %d pages", searchPages)
 	return nil
+}
+
+func (s fronts) inspect(t *testing.T, freshness access.Freshness, inspection access.Inspection, limits ...int) []access.Relationship {
+	t.Helper()
+	var found []access.Relationship
+	for i := range searchPages {
+		inspection.Limit = min(limits[i%len(limits)], s.inspector.Limits().MaxRelationships)
+		page, err := s.inspector.Relationships(t.Context(), freshness, inspection)
+		if err != nil {
+			t.Fatalf("read of relationships after %d: %v", len(found), err)
+		}
+		if len(page.Relationships) > inspection.Limit {
+			t.Errorf("page of relationships: got %d, want at most %d", len(page.Relationships), inspection.Limit)
+		}
+		found = append(found, page.Relationships...)
+		if page.Token == "" {
+			return found
+		}
+		inspection.Token = page.Token
+	}
+	t.Fatalf("read of relationships: no last page in %d pages", searchPages)
+	return nil
+}
+
+func expectRelationships(t *testing.T, what string, got, want []access.Relationship) {
+	t.Helper()
+	times := map[access.Relationship]int{}
+	for _, r := range got {
+		times[r]++
+	}
+	for _, r := range want {
+		times[r]--
+	}
+	for r, n := range times {
+		if n != 0 {
+			t.Errorf("relationships, %s: got %+v %d times more than wanted", what, r, n)
+		}
+	}
 }
 
 func (s fronts) expectEveryReadFails(t *testing.T, freshness access.Freshness, evaluation access.Evaluation) {

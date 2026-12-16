@@ -33,12 +33,16 @@ func (c constant) Search(context.Context, access.Freshness, access.Search) (acce
 	return access.Page{}, c.err
 }
 
+func (c constant) ReadRelationships(context.Context, access.Freshness, access.Inspection) (access.RelationshipPage, error) {
+	return access.RelationshipPage{}, c.err
+}
+
 func (c constant) Write(context.Context, access.Write) (string, error) {
 	return "token", c.err
 }
 
 func (constant) Limits() access.Limits {
-	return access.Limits{MaxSearch: 10, MaxUpdates: 10, MaxPreconditions: 10}
+	return access.Limits{MaxSearch: 10, MaxRelationships: 10, MaxUpdates: 10, MaxPreconditions: 10}
 }
 
 const childEnv = "ACCESSTEST_BROKEN_PROVIDER"
@@ -48,6 +52,9 @@ var cases = []string{
 	"every_write_returns_a_token,_and_a_read_at_that_token_reflects_it",
 	"a_bulk_check_answers_in_order,_split_past_the_provider's_cap",
 	"a_lookup_keeps_one_limit_along_its_cursor",
+	"a_read_of_relationships_pages_through_a_resource's_own,_each_once",
+	"a_read_of_relationships_keeps_to_its_limit,_which_can_change_along_its_token",
+	"a_read_of_relationships_reflects_the_last_write",
 	"an_unknown_permission_is_an_error",
 	"a_mistyped_id_is_refused,_not_an_error",
 	"a_wrong_key_is_an_error,_not_a_refusal",

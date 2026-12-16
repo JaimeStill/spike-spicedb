@@ -19,10 +19,10 @@ measurement, and [internal/service](internal/service) for the service. Every oth
 `go-access`'s interface.
 
 [The libraries as designed](docs/libraries.md) records why they are shaped as they are.
-[internal/changes](internal/changes) creates, renames, and moves a directory or a file, and
-restricts and unrestricts a directory. It applies each change but a rename to SpiceDB through
-`go-access/postgres`, and [internal/relay](internal/relay) applies that change again from its event.
-The service runs both packages.
+[internal/changes](internal/changes) changes the tree, its grants, and its groups. It applies each
+change that touches a relationship to SpiceDB through `go-access/postgres`, and
+[internal/relay](internal/relay) applies that change again from its event. The service runs both
+packages.
 
 ## Run the stack
 
@@ -54,30 +54,30 @@ With the stack running:
 mise run scenario
 ```
 
-The program in [cmd/scenario](cmd/scenario) creates directories and files through blobfs, writes the
-schema, the tree's relationships, and the grants to SpiceDB, then asks SpiceDB who may do what. It
-starts with a matrix of each user's permissions on each path, then prints each check's expected and
-actual answer. Last, it revokes one grant, which the matrix still shows, and repeats that grant's
-check. It exits nonzero if any answer differs from the expected one. The tree and the expected
-answers are in [internal/app/scenario.go](internal/app/scenario.go). While only
-this program has changed its tree, you can run it again at any time: it gives the same result, and
-finishes a run that was interrupted.
+The program in [cmd/scenario](cmd/scenario) creates directories and files through blobfs, records
+its groups, writes the schema, the tree's relationships, and the grants to SpiceDB, then asks
+SpiceDB who may do what. It starts with a matrix of each user's permissions on each path, then
+prints each check's expected and actual answer. Last, it revokes one grant, which the matrix still
+shows, and repeats that grant's check. It exits nonzero if any answer differs from the expected one.
+The tree and the expected answers are in [internal/app/scenario.go](internal/app/scenario.go). While
+only this program has changed its tree, you can run it again: it gives the same result, and finishes
+a run that was interrupted.
 
 Start from an empty stack, with `mise run db:reset` and then `mise run db:up`, in two cases:
 
 - You removed a grant or changed the tree in that file. The program deletes the one grant it revokes
   and nothing else.
-- You renamed, moved, restricted, or unrestricted part of its tree through
-  [the service](#run-the-service). The program writes its own tree's links without reading what the
-  service changed, so it can let the readers above into a directory recorded as restricted.
+- You changed its tree, the grants on it, or its groups through [the service](#run-the-service). The
+  program writes its own links, grants, and members without reading what the service changed, so it
+  can open a restricted directory, or give back what was revoked or removed. It makes a new group in
+  place of one that was renamed.
 
 ## Run the service
 
-The service reads the tree over HTTP, creates, renames, and moves directories and files in it, and
-restricts and unrestricts its directories. In the same process, a relay applies each recorded change
-to SpiceDB again, so a change that SpiceDB missed still reaches it. The service writes no grant, so
-run the scenario first: it makes `olivia` the root's owner.
-Then, with the stack running:
+The service reads and changes the tree, who has access to it, and the groups, over HTTP. In the same
+process, a relay applies each recorded change to SpiceDB again, so a change that SpiceDB missed
+still reaches it. Run the scenario first: it makes `olivia` the root's owner. Then, with the stack
+running:
 
 ```sh
 mise run serve
@@ -156,18 +156,12 @@ mise run test:integration
   creates a database of its own.
 - The integration suite, [integration](integration), checks the schema, the changes, the lists, and
   the service. It checks permissions at 32 directory levels and 10 nested groups, at SpiceDB's depth
-  limit, and past it. It checks them again as directories are restricted and moved, grants change,
-  and items, users, and groups are deleted. It restricts and unrestricts directories through
-  [internal/changes](internal/changes), each test in a database of its own, and stalls one request
-  while a later one changes the same directory. It runs the relay one pass at a time: over events
-  out of order or replayed, after SpiceDB was unreachable, and after a timed-out write lands late.
-  It compares each list with SpiceDB's own checks. It runs the service and reads a tree through it
-  as callers who may and may not see each item, with SpiceDB reachable and cut off. It creates
-  directories and files through the service, down to the level limit, renames and moves them, races
-  moves and creates at that limit, restricts and unrestricts directories, changes an item between a
-  request's check and its commit, and interrupts the built program while its relay holds an event.
-  It prints the depth it measured and how a shallow grant beside a chain too deep answered, which
-  [the ontology](docs/ontology.md) records.
+  limit, and past it, and again as the tree, grants, and groups change. It calls the service as
+  callers who may and may not see each item, and compares each list, who has access included, with
+  SpiceDB's own checks. It stalls, races, and replays changes, cuts SpiceDB off, and interrupts the
+  built program while its relay holds an event. [The ontology](docs/ontology.md), [the libraries as
+  designed](docs/libraries.md), and [the lists](docs/lists.md) record what its tests show. It prints
+  the depth it measured and how a shallow grant beside a chain too deep answered.
 
 The mise task builds and starts two stacks of PostgreSQL and SpiceDB, because the conformance and
 integration suites each write a schema, and one replaces the other. The `go-access/postgres` suite
