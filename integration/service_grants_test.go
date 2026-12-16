@@ -294,19 +294,26 @@ func TestEveryHolderIDTheServiceTakesIsApplied(t *testing.T) {
 	}
 }
 
-func TestNoDecisionAndNoListReadsTheAccessLog(t *testing.T) {
+func TestNoDecisionAndNoListReadsTheAccessLogOrTheNestedGroups(t *testing.T) {
 	t.Parallel()
 	s := serveTree(t)
 	holder := userSubject(newID())
 	s.grantRole(t, s.owner, s.paths["/projects"], holder, "viewer").Expect(t, http.StatusNoContent)
 	staff := s.createGroup(t, "staff")
 	s.add(t, s.owner, staff, holder).Expect(t, http.StatusNoContent)
-	processtest.WaitFor(t, "the relay to apply the grant again", func() bool { return s.unpublishedEvents(t) == 0 })
-	if _, err := s.pool.ExecContext(t.Context(), "ALTER TABLE spike_access_log RENAME TO spike_access_log_away"); err != nil {
-		t.Fatal(err)
+	engineering, inner := s.createGroup(t, "engineering"), userSubject(newID())
+	s.add(t, s.owner, engineering, inner).Expect(t, http.StatusNoContent)
+	s.nest(t, staff, engineering)
+	s.grantRole(t, s.owner, s.paths["/projects"], sharing.Group(staff), "viewer").Expect(t, http.StatusNoContent)
+	processtest.WaitFor(t, "the relay to apply each change again", func() bool { return s.unpublishedEvents(t) == 0 })
+	for _, table := range []string{"spike_access_log", "spike_nested_group"} {
+		if _, err := s.pool.ExecContext(t.Context(), "ALTER TABLE "+table+" RENAME TO "+table+"_away"); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for _, path := range []string{"/projects", "/projects/roadmap.md"} {
 		s.as(t, holder.ID, s.paths[path]).Expect(t, http.StatusOK)
+		s.as(t, inner.ID, s.paths[path]).Expect(t, http.StatusOK)
 		s.as(t, s.stranger, s.paths[path]).Expect(t, http.StatusNotFound)
 		s.as(t, s.owner, s.paths[path]+"/access").Expect(t, http.StatusOK)
 	}
@@ -317,6 +324,7 @@ func TestNoDecisionAndNoListReadsTheAccessLog(t *testing.T) {
 	s.change(t, s.owner, "/projects", "restrict").Expect(t, http.StatusNoContent)
 	_ = s.grantRole(t, s.owner, s.paths["/projects"], holder, "editor").Problem(t, http.StatusInternalServerError)
 	_ = s.remove(t, s.owner, staff, holder).Problem(t, http.StatusInternalServerError)
+	_ = s.remove(t, s.owner, staff, sharing.Group(engineering)).Problem(t, http.StatusInternalServerError)
 }
 
 func TestTheServiceRefusesAGrantOnAnItemThatChangedSinceItsCheck(t *testing.T) {

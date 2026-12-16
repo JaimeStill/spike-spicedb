@@ -22,6 +22,7 @@ import (
 const (
 	onRoot      = "directory:" + blobfs.RootID
 	groupTarget = "/api/groups/" + groupID
+	innerID     = "01a2b3c4-0000-4000-8000-0000000000b1"
 )
 
 var administers = map[string]bool{"administer_groups": true}
@@ -48,6 +49,12 @@ var groupOperations = map[string]struct {
 		[]string{"hold group " + groupID, `log that olivia made user:nora# "member" on ` + groupID, "record " + groupID, "apply " + groupID}},
 	"a removal": {http.MethodPost, groupTarget + "/remove", memberBody("user", "nora"), http.StatusNoContent, "",
 		[]string{"hold group " + groupID, `log that olivia made user:nora# "" on ` + groupID, "record " + groupID, "apply " + groupID}},
+	"a nesting": {http.MethodPost, groupTarget + "/add", memberBody("group", innerID), http.StatusNoContent, "",
+		[]string{"hold group " + groupID, "hold group " + innerID, "nest " + innerID + " in " + groupID,
+			"log that olivia made group:" + innerID + `#member "member" on ` + groupID, "record " + groupID, "apply " + groupID}},
+	"an unnesting": {http.MethodPost, groupTarget + "/remove", memberBody("group", innerID), http.StatusNoContent, "",
+		[]string{"hold group " + groupID, "take " + innerID + " out of " + groupID,
+			"log that olivia made group:" + innerID + `#member "" on ` + groupID, "record " + groupID, "apply " + groupID}},
 	"the members": {http.MethodGet, groupTarget + "/members", "", http.StatusOK,
 		`{"items":[{"kind":"group","id":"engineering"},{"kind":"user","id":"nora"}],"page":1,"size":50,"more":false}`, nil},
 }
@@ -134,6 +141,27 @@ func TestATakenNameIsAConflict(t *testing.T) {
 	}
 }
 
+func TestANestingThatWouldPassALimitIsAConflict(t *testing.T) {
+	for reason, refusal := range map[string]error{"inside itself": groups.ErrCycle, "more than 10 groups": groups.ErrChainTooLong} {
+		t.Run(reason, func(t *testing.T) {
+			c := groupOperations["a nesting"]
+			w := sendGroup(t, &engine{allowed: administers}, &store{nestErr: refusal}, c.method, c.target, c.body)
+			expectProblem(t, w, http.StatusConflict)
+			if !strings.Contains(w.Body.String(), reason) {
+				t.Errorf("the problem doesn't say %q: %s", reason, w.Body)
+			}
+		})
+	}
+}
+
+func TestARemovedGroupNeedsNoUUID(t *testing.T) {
+	st := &store{}
+	w := sendGroup(t, &engine{allowed: administers}, st, http.MethodPost, groupTarget+"/remove", memberBody("group", "legacy/team"))
+	if w.Code != http.StatusNoContent {
+		t.Errorf("status %d, want %d: %s", w.Code, http.StatusNoContent, w.Body)
+	}
+}
+
 func TestListingGroupsAsksNothing(t *testing.T) {
 	const second = "01a2b3c4-0000-4000-8000-0000000000a2"
 	e := &engine{}
@@ -155,8 +183,11 @@ func TestAMalformedRequestAboutGroupsAsksNothing(t *testing.T) {
 		"a rename to nothing":              {http.MethodPost, groupTarget + "/rename", `{"name":""}`, "name"},
 		"a rename of no UUID":              {http.MethodPost, "/api/groups/staff/rename", `{"name":"everyone"}`, ""},
 		"an add with no member":            {http.MethodPost, groupTarget + "/add", `{}`, "member.kind"},
-		"an add of a group":                {http.MethodPost, groupTarget + "/add", memberBody("group", groupID), "member.kind"},
-		"a removal of a group":             {http.MethodPost, groupTarget + "/remove", memberBody("group", groupID), "member.kind"},
+		"an add of a directory":            {http.MethodPost, groupTarget + "/add", memberBody("directory", directoryID), "member.kind"},
+		"a removal of a directory":         {http.MethodPost, groupTarget + "/remove", memberBody("directory", directoryID), "member.kind"},
+		"an add of a group by its name":    {http.MethodPost, groupTarget + "/add", memberBody("group", "staff"), "member.id"},
+		"an add of a group in capitals":    {http.MethodPost, groupTarget + "/add", memberBody("group", strings.ToUpper(innerID)), "member.id"},
+		"a removal of every group":         {http.MethodPost, groupTarget + "/remove", memberBody("group", "*"), "member.id"},
 		"an add of every user":             {http.MethodPost, groupTarget + "/add", memberBody("user", "*"), "member.id"},
 		"an add of no one":                 {http.MethodPost, groupTarget + "/add", memberBody("user", ""), "member.id"},
 		"an add with a role":               {http.MethodPost, groupTarget + "/add", `{"member":{"kind":"user","id":"nora"},"role":"owner"}`, ""},
@@ -182,7 +213,7 @@ func TestAMalformedRequestAboutGroupsAsksNothing(t *testing.T) {
 }
 
 func TestAChangeToAMembershipThatStopsPartwaySaysWhatWasRecorded(t *testing.T) {
-	for _, name := range []string{"an add", "a removal"} {
+	for _, name := range []string{"an add", "a removal", "a nesting", "an unnesting"} {
 		c := groupOperations[name]
 		t.Run(name+" SpiceDB doesn't take", func(t *testing.T) {
 			w := sendGroup(t, &engine{allowed: administers}, &store{applyErr: errors.New("down")}, c.method, c.target, c.body)

@@ -23,6 +23,11 @@ const (
 	createGroup = "create the group"
 	renameGroup = "rename the group"
 	holdGroup   = "hold the group"
+	lockNesting = "lock the nesting"
+	nestGroup   = "nest the group"
+	unnestGroup = "take the group out"
+
+	innerID = "01a275db-9d2e-70a4-ac85-90dc5cc3327b"
 )
 
 type known struct {
@@ -30,6 +35,9 @@ type known struct {
 	missing bool
 	taken   bool
 	err     error
+	nestErr error
+	nested  bool
+	links   [][2]string
 }
 
 func (k *known) refusal() error {
@@ -68,6 +76,29 @@ func (k *known) Hold(ctx context.Context, session sqlate.Session, _ string) erro
 		return err
 	}
 	return k.refusal()
+}
+
+func (k *known) LockNesting(ctx context.Context, tx *sqlate.Tx) error {
+	return k.step(ctx, tx, lockNesting)
+}
+
+func (k *known) Nest(ctx context.Context, session sqlate.Session, groupID, memberID string) error {
+	k.inTransaction(session, nestGroup)
+	k.links = append(k.links, [2]string{groupID, memberID})
+	if err := k.step(ctx, session, nestGroup); err != nil {
+		return err
+	}
+	return k.nestErr
+}
+
+func (k *known) Unnest(ctx context.Context, session sqlate.Session, groupID, memberID string) error {
+	k.inTransaction(session, unnestGroup)
+	k.links = append(k.links, [2]string{groupID, memberID})
+	return k.step(ctx, session, unnestGroup)
+}
+
+func (k *known) Nested(context.Context, sqlate.Session, string, string) (bool, error) {
+	return k.nested, k.err
 }
 
 var recorded = map[string]struct {
@@ -130,21 +161,46 @@ func TestAGroupsRecordThatIsRefusedOrFailsSaysSo(t *testing.T) {
 	}
 }
 
-var memberships = map[string]sharing.Entry{
-	"an add":    {On: sharing.GroupResource(groupID), Holder: sharing.User("nora"), Role: sharing.RoleMember, By: "olivia"},
-	"a removal": {On: sharing.GroupResource(groupID), Holder: sharing.User("nora"), Role: sharing.NoRole, By: "olivia"},
+var memberships = map[string]struct {
+	entry  sharing.Entry
+	record []string
+}{
+	"an add": {
+		sharing.Entry{On: sharing.GroupResource(groupID), Holder: sharing.User("nora"), Role: sharing.RoleMember, By: "olivia"},
+		[]string{holdGroup},
+	},
+	"a removal": {
+		sharing.Entry{On: sharing.GroupResource(groupID), Holder: sharing.User("nora"), Role: sharing.NoRole, By: "olivia"},
+		[]string{holdGroup},
+	},
+	"an add of a group": {
+		sharing.Entry{On: sharing.GroupResource(groupID), Holder: sharing.Group(innerID), Role: sharing.RoleMember, By: "olivia"},
+		[]string{lockNesting, holdGroup, holdGroup, nestGroup},
+	},
+	"a removal of a group": {
+		sharing.Entry{On: sharing.GroupResource(groupID), Holder: sharing.Group(innerID), Role: sharing.NoRole, By: "olivia"},
+		[]string{lockNesting, holdGroup, unnestGroup},
+	},
 }
 
 func TestAChangeToAMembershipCommitsItsEntryWithItsEventThenIsApplied(t *testing.T) {
-	for name, e := range memberships {
+	for name, c := range memberships {
+		e := c.entry
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
 			token, err := f.service.ChangeMember(t.Context(), e)
 			if err != nil || token != "written" {
 				t.Fatalf("%q, %v, want the apply's token", token, err)
 			}
-			if want := []string{"begin", holdGroup, recordEntry, recordEvent, "commit", apply}; !slices.Equal(f.steps(), want) {
+			if want := slices.Concat([]string{"begin"}, c.record, []string{recordEntry, recordEvent, "commit", apply}); !slices.Equal(f.steps(), want) {
 				t.Errorf("steps %q, want %q", f.steps(), want)
+			}
+			var links [][2]string
+			if e.Holder.Type == "group" {
+				links = [][2]string{{groupID, innerID}}
+			}
+			if !slices.Equal(f.known.links, links) {
+				t.Errorf("the links changed are %q, want %q", f.known.links, links)
 			}
 			if !slices.Equal(f.grants.entries, []sharing.Entry{e}) {
 				t.Errorf("recorded %+v, want %+v once", f.grants.entries, e)
@@ -165,16 +221,16 @@ func TestAChangeToAMembershipCommitsItsEntryWithItsEventThenIsApplied(t *testing
 }
 
 func TestAChangeToAMembershipThatDoesNotCommitIsNotApplied(t *testing.T) {
-	steps := []string{"begin", holdGroup, recordEntry, recordEvent}
-	for name, e := range memberships {
-		for i, failing := range steps[1:] {
+	for name, c := range memberships {
+		e, steps := c.entry, slices.Concat([]string{"begin"}, c.record, []string{recordEntry, recordEvent})
+		for _, failing := range slices.Compact(slices.Clone(steps[1:])) {
 			t.Run(name+" fails to "+failing, func(t *testing.T) {
 				f := newFixture(t)
 				f.failing = failing
 				if token, err := f.service.ChangeMember(t.Context(), e); err == nil || errors.Is(err, changes.ErrNotApplied) || errors.Is(err, changes.ErrUncertain) || token != "" {
 					t.Errorf("%q, %v, want no token and an error that says nothing was recorded", token, err)
 				}
-				if want := append(slices.Clone(steps[:i+2]), "rollback"); !slices.Equal(f.steps(), want) {
+				if want := append(slices.Clone(steps[:slices.Index(steps, failing)+1]), "rollback"); !slices.Equal(f.steps(), want) {
 					t.Errorf("steps %q, want %q", f.steps(), want)
 				}
 			})
@@ -185,7 +241,7 @@ func TestAChangeToAMembershipThatDoesNotCommitIsNotApplied(t *testing.T) {
 			if _, err := f.service.ChangeMember(t.Context(), e); !errors.Is(err, groups.ErrNotFound) {
 				t.Errorf("error %v, want groups.ErrNotFound", err)
 			}
-			if want := []string{"begin", holdGroup, "rollback"}; !slices.Equal(f.steps(), want) {
+			if want := slices.Concat(steps[:slices.Index(steps, holdGroup)+1], []string{"rollback"}); !slices.Equal(f.steps(), want) {
 				t.Errorf("steps %q, want %q", f.steps(), want)
 			}
 		})
@@ -196,6 +252,53 @@ func TestAChangeToAMembershipThatDoesNotCommitIsNotApplied(t *testing.T) {
 				t.Errorf("error %v, want ErrNotApplied wrapping %v", err, errApply)
 			}
 		})
+	}
+}
+
+func TestARefusedNestingRecordsNothing(t *testing.T) {
+	for _, refusal := range []error{groups.ErrCycle, groups.ErrChainTooLong} {
+		t.Run(refusal.Error(), func(t *testing.T) {
+			f := newFixture(t)
+			f.known.nestErr = refusal
+			if _, err := f.service.ChangeMember(t.Context(), memberships["an add of a group"].entry); !errors.Is(err, refusal) || errors.Is(err, changes.ErrUncertain) {
+				t.Errorf("error %v, want %v and no ErrUncertain", err, refusal)
+			}
+			if want := []string{"begin", lockNesting, holdGroup, holdGroup, nestGroup, "rollback"}; !slices.Equal(f.steps(), want) {
+				t.Errorf("steps %q, want %q", f.steps(), want)
+			}
+		})
+	}
+}
+
+func TestStateRequiresANestingAsTheRecordHoldsIt(t *testing.T) {
+	staff, inner := sharing.GroupResource(groupID), sharing.Group(innerID)
+	unreachable := errors.New("the database is unreachable")
+	for name, c := range map[string]struct {
+		known known
+		want  access.Operation
+		err   error
+	}{
+		"nested":     {known{nested: true}, access.Touch, nil},
+		"not nested": {known{}, access.Delete, nil},
+		"no answer":  {known{err: unreachable}, 0, unreachable},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var want []access.Update
+			if c.err == nil {
+				want = []access.Update{{Operation: c.want, Relationship: access.Relationship{Resource: staff, Relation: "member", Subject: inner}}}
+			}
+			g := &grants{}
+			got, err := changes.State(&records{}, &c.known, g)(t.Context(), nil, staff, inner)
+			if !errors.Is(err, c.err) || !slices.Equal(got, want) {
+				t.Errorf("requires %+v, %v, want %+v, %v", got, err, want, c.err)
+			}
+			if len(g.asked) != 0 {
+				t.Errorf("the log was asked about %+v", g.asked)
+			}
+		})
+	}
+	if got, err := changes.State(&records{}, &known{missing: true}, &grants{})(t.Context(), nil, staff, inner); err != nil || got != nil {
+		t.Errorf("of a missing group it requires %+v, %v, want nothing", got, err)
 	}
 }
 

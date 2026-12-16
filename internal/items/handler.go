@@ -71,9 +71,9 @@ type handler struct {
 //     /groups/{id}/rename renames one and answers 204. Each takes a JSON
 //     object, a [NameGroup].
 //   - GET /groups/{id}/members is one page of a group's direct members.
-//   - POST /groups/{id}/add puts a user in a group, and POST
-//     /groups/{id}/remove takes one out. Each takes a JSON object, a
-//     [ChangeMember], and answers 204.
+//   - POST /groups/{id}/add puts a user or a group in a group, and POST
+//     /groups/{id}/remove takes one out. Each takes a JSON object, an
+//     [AddMember] or a [RemoveMember], and answers 204.
 //
 // Each list takes a size and the cursor its last page returned, and refuses
 // any other parameter. logger receives the cause of every 5xx. Routes panics
@@ -512,6 +512,10 @@ func problem(err error) (web.Problem, bool) {
 		return web.Problem{Status: http.StatusConflict, Detail: "the name is taken in that directory"}, true
 	case errors.Is(err, groups.ErrNameTaken):
 		return web.Problem{Status: http.StatusConflict, Detail: "another group has the name"}, true
+	case errors.Is(err, groups.ErrCycle):
+		return web.Problem{Status: http.StatusConflict, Detail: "a group can't be inside itself, directly or through other groups"}, true
+	case errors.Is(err, groups.ErrChainTooLong):
+		return web.Problem{Status: http.StatusConflict, Detail: fmt.Sprintf("a chain of nested groups would hold more than %d groups", groups.MaxChain)}, true
 	case errors.Is(err, groups.ErrNotFound):
 		return web.Problem{Status: http.StatusNotFound, Detail: "no group has that id"}, true
 	case errors.Is(err, ErrNotFound), errors.Is(err, blobfs.ErrNotFound), errors.Is(err, sharing.ErrNotFound):

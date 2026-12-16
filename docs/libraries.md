@@ -113,8 +113,8 @@ tier offers one paged read of the relationships written on one resource,
 record: first by the request that changes the tree, then again by a relay. [Package
 changes](../internal/changes/doc.go) creates and moves a directory or a file this way, and restricts
 and unrestricts a directory. It grants and revokes, and changes a group's members, this way too,
-from [the access log](#grants-and-the-access-log) in place of the tree, and [package
-relay](../internal/relay/doc.go) wires the relay, which runs in [the
+from [the access log](#grants-and-the-access-log) or [the nested groups](#nested-groups) in place of
+the tree, and [package relay](../internal/relay/doc.go) wires the relay, which runs in [the
 service](../internal/service/doc.go).
 
 - The transaction that changes the tree also inserts one event into go-messaging's outbox. Right
@@ -124,8 +124,8 @@ service](../internal/service/doc.go).
   hold. A restrict ends the directory's `access_parent`; an unrestrict and a create end nothing. A
   move ends the item's `parent` and, for a directory, its `access_parent`, restricted or not. A
   grant and a revoke end nothing, and their event names the holder too. An add or a removal of a
-  group's member names the group as its item and the member as its holder. A restrict and an
-  unrestrict are recorded and applied even when the directory is already as asked.
+  group's member names the group as its item and the member, a user or a group, as its holder. A
+  restrict and an unrestrict are recorded and applied even when the directory is already as asked.
 - A rename changes no relationship, so it commits to PostgreSQL alone, with no event. Neither does
   creating a group (`TestAnyCallerListsEveryGroupByName`). **Observed:**
   renaming a directory and a file leaves no outbox row and makes no SpiceDB write, where a move
@@ -173,7 +173,8 @@ service](../internal/service/doc.go).
 | The same over SpiceDB, through package changes: a create's or an earlier move's event applied again after later moves, for a directory and a file | `TestAnEarlierEventReplayedAfterAMoveLeavesTheLatestDirectoryAlone` | a write of the recorded change links the item to two directories |
 | A grant that stalls before its commit, after it, or in its SpiceDB write, while a revoke commits | `TestAStalledGrantNeverOutlivesALaterRevoke` | requests that apply their recorded changes leave the grant in place |
 | A timed-out grant that lands after its revoke | `TestTheRelayTakesBackAGrantThatLandsAfterItsRevoke` | with no relay pass, the grant stays |
-| A timed-out add to a group that lands after the member's removal | `TestTheRelayTakesBackAnAddThatLandsAfterItsRemoval` | with no relay pass, the member stays |
+| A timed-out add to a group, of a user or of a group, that lands after the member's removal | `TestTheRelayTakesBackAnAddThatLandsAfterItsRemoval` | with no relay pass, the member stays |
+| A group's removal from another while its add hasn't committed | `TestRacingChangesToNestedGroupsRunOneAtATime` | with no lock, the removal finds nothing to remove, and the group stays nested |
 | SpiceDB unreachable for the request | `TestTheRelayAppliesAChangeRecordedWhileSpiceDBWasUnreachable` | with no relay, SpiceDB keeps the old link |
 | A timed-out write that lands after a newer one | `TestTheRelayCorrectsATimedOutWriteThatLandsAfterANewerOne` | a relay that doesn't wait runs too early, and the directory stays open |
 
@@ -216,6 +217,9 @@ service](../internal/service/doc.go).
     write SpiceDB always refuses. The relay never drops the event, so the fix is to correct the
     code. At each pass it gives the failure to the `Report` function its caller supplies, and
     nothing else records it. The service's writes it to the log.
+  - A nesting allowed while the removal of another isn't applied yet. SpiceDB can then hold a cycle
+    or a chain past the cap, and [some requests fail](ontology.md#a-removal-not-yet-applied) until
+    the relay applies the removal.
   - A change whose request stopped or failed before applying it. Access stays wrong until the relay
     applies it, at least 5 seconds after it was recorded, and `proof` will measure for how long.
 - `context/auth-strategy.md` §9, in standards-lab/org, plans for grant writes to emit events through
@@ -250,15 +254,16 @@ records its event, and the log is only ever added to.
   **Observed:** `TestAnImportedGrantStaysUntilItIsChanged`.
 - **A membership is logged and applied the same way**, with the group as the item, the member as the
   holder, and `member` as the only role. So one log, one state function, and one kind of lock serve
-  both, and no table lists a group's current members. A member with no entry is left alone.
-  **Observed:** `TestAnImportedMemberStaysUntilItIsChanged`. The lock is the group's, so a change to
-  a group's members waits for another there, and not for a grant to the group, whose lock is the
-  item's.
-- **A group being granted to, or having a member added or removed, exists at the commit.** The
-  change takes a shared lock on the group's row, which the row's delete conflicts with. Creating one
-  makes its id, so no id is used twice. **Observed:** a delete waits for a grant and for an add to
-  commit, and without the lock it doesn't (`TestAGroupsDeleteWaitsForAChangeThatNamesItToCommit`). A
-  grant that waited for a delete is refused
+  both, and no table lists a group's current users. [A group in a group](#nested-groups) is logged
+  too, and has a record of its own. A member with no entry is left alone. **Observed:**
+  `TestAnImportedMemberStaysUntilItIsChanged`. The lock is the group's, so a change to a group's
+  members waits for another there, and not for a grant to the group, whose lock is the item's.
+- **A group being granted to, being added to another, or having a member added or removed, exists at
+  the commit.** The change takes a shared lock on the group's row, which the row's delete conflicts
+  with. Creating one makes its id, so no id is used twice. **Observed:** a delete waits for a grant
+  and for an add to commit, and without the lock it doesn't
+  (`TestAGroupsDeleteWaitsForAChangeThatNamesItToCommit`). A grant and an add of the group to
+  another that waited for its delete are refused
   (`TestAChangeThatNamesAGroupWaitsForItsDeleteAndIsRefused`). Nothing in the service deletes a
   group yet.
 - **A program that writes groups to SpiceDB records their names first**, with
@@ -269,10 +274,10 @@ records its event, and the log is only ever added to.
   hold up every later event, so a holder's id is checked before anything is recorded, against the
   rule SpiceDB's API has for an object id, without its wildcard. **Observed:** ids of every allowed
   character, and of 1,024, are granted and revoked (`TestEveryHolderIDTheServiceTakesIsApplied`).
-- **No decision and no list reads the log.** **Observed:** with the table gone, opens, lists, access
-  lists, and lists of groups and members answer as before
-  (`TestNoDecisionAndNoListReadsTheAccessLog`). An apply reads it, and so does the rule below, which
-  can refuse a change and never allows anyone anything.
+- **No decision and no list reads the log, or the nested groups.** **Observed:** with both tables
+  gone, opens, lists, access lists, and lists of groups and members answer as before
+  (`TestNoDecisionAndNoListReadsTheAccessLogOrTheNestedGroups`). An apply reads the log, and so does
+  the rule below, which can refuse a change and never allows anyone anything.
 - **The root keeps an owner who is a user.** The owners are in SpiceDB, imported ones included, and
   a removal can be in the log alone. So a change to the root's grants takes a lock that lasts until
   its commit. One that would take a user's `owner` role then reads the root's owners, fully
@@ -285,6 +290,41 @@ records its event, and the log is only ever added to.
   first other owner, so it is long only when many of the root's owners are groups.
 - **What remains.** A program that writes SpiceDB itself, such as an import, doesn't take the lock,
   so it can remove the owner that a change through the service counted on.
+
+### Nested groups
+
+PostgreSQL records which group is directly inside which, in a table that [package
+groups](../internal/groups/doc.go) keeps. It isn't a copy of SpiceDB's relationships: PostgreSQL
+owns it, and the `member` relationships between groups derive from it, as `parent` does from the
+tree.
+
+- A group's add or removal changes that record in the transaction that adds its log entry and its
+  event. The state function then requires `member` between the two when the record holds the link,
+  and otherwise requires that it be gone. It doesn't go by the log, which has no entry for a link an
+  import recorded.
+- **Both limits are checked in that transaction, from the record alone.** A recursive query walks up
+  from the outer group and down from the inner one. It keeps each group once for each distance it is
+  reached at, and stops at 10, so groups that share groups don't multiply its work. **Observed:** it
+  answers for 9 levels of 12 groups, each in every group of the level above
+  (`TestAGroupReachedByManyPathsIsCountedOnce`).
+- **Changes to nested groups take one lock**, held to the commit, so they run one at a time.
+  **Observed:** of two adds that together pass the cap, or make a cycle, the second waits and is
+  refused; without the lock both commit (`TestRacingChangesToNestedGroupsRunOneAtATime`).
+- **A removal takes the lock too**, though it can't break a limit. It can't see an add of the same
+  link that hasn't committed, so without the lock it would remove nothing. The link would stay, with
+  a removal as its newest entry.
+- The lock comes first, then the outer group's row, then the inner one's. No change takes it while
+  it holds a group's row, so no two wait for each other in a circle.
+- Deleting a group's row deletes its links' rows, so a group can be deleted with groups in it. An
+  event for a deleted link then requires that the link be gone.
+- **An import records the groups it nests.** Before it writes the memberships to SpiceDB, it calls
+  [`groups.Service.Ensure`](../internal/groups/service.go) for each group and `EnsureNested` for
+  each link, which refuses what the service refuses. The scenario does this
+  (`TestEnsureRecordsAGroupAndANestingOnce`). A link that only SpiceDB holds gives access and can be
+  removed through the service (`TestAnImportedNestingStaysUntilItIsRemoved`), but no limit counts
+  it, so an add beside it can leave a cycle or a chain too deep in SpiceDB for good.
+- Rejected: counting from SpiceDB. Its lookup of a group's subjects has no limit, and no lock would
+  cover the count and the write.
 
 ## The version guard
 
@@ -433,8 +473,8 @@ the item. blobfs compares that version as it updates the item's row.
   checks](spicedb-setup.md#errors-and-refused-checks)).
 - The suite proves rule 3 only in part: neither it nor the tier refuses an action that names a
   relation.
-- The suite proves no other rule. The service enforces rule 1 for a directory's create and move, and
-  nothing enforces it for groups yet; the tier holds rule 5 by [keeping its one relationship
+- The suite proves no other rule. The service enforces rule 1, for a directory's create and move and
+  for [a nested group](#nested-groups); the tier holds rule 5 by [keeping its one relationship
   read](#reading-relationships) out of `Authority`; and the service's UUIDs and the check's schema
   validation hold rule 7.
 

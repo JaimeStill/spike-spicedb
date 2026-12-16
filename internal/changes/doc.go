@@ -5,13 +5,13 @@
 //
 //   - Service creates, renames, and moves a directory or a file, and restricts
 //     and unrestricts a directory, and changes a holder's grant on either. It
-//     creates and renames a group, and adds and removes its members. New builds
-//     it over its Dependencies: the database, a Tree, the Groups, the Grants, a
-//     Recorder, and an Applier. Options holds its level limit, and
-//     MaxLevelLimit is the greatest one.
+//     creates and renames a group, and adds and removes its members, users and
+//     groups. New builds it over its Dependencies: the database, a Tree, the
+//     Groups, the Grants, a Recorder, and an Applier. Options holds its level
+//     limit, and MaxLevelLimit is the greatest one.
 //   - Tree is the record of the tree the Service reads and writes.
-//   - Groups is the record of which groups exist, package groups' Service in a
-//     running program.
+//   - Groups is the record of which groups exist and which are inside which,
+//     package groups' Service in a running program.
 //   - Grants is the log of changes to grants and memberships, package sharing's
 //     Service in a running program.
 //   - Applier is what brings an item's relationships to its record,
@@ -21,7 +21,8 @@
 //     parent and access_parent a directory must and must not have, and the
 //     parent a file must have, or, for a change to a grant, the one role its
 //     holder must have on the item, and for a change to a membership, whether
-//     the member must be in the group.
+//     the member must be in the group: as the Grants say for a user, and as the
+//     Groups do for a group.
 //   - ErrRoot is the refusal to rename, move, restrict, or unrestrict the root.
 //   - ErrAlreadyThere is the refusal to move an item to the directory it is in.
 //   - ErrTooDeep is the refusal to create a directory below the level limit, or
@@ -37,7 +38,8 @@
 // parent for a create, the directory for a restrict or an unrestrict, the item
 // for a rename or a change to a grant, and the item and its new parent for a
 // move. A group has no version: a group being granted to or gaining or losing a
-// member must exist at the commit, and may have another name by then.
+// member must exist at the commit, as must a group being added to one, and may
+// have another name by then.
 //
 // The event's data is go-access/postgres's Change as JSON, the item and the
 // relationships the change ended, or the item and the holder whose grant
@@ -53,7 +55,9 @@
 // the member still has, or still lacks, what the group was granted. The relay
 // finishes it from its event. Running a restrict, an unrestrict, or a change to
 // a grant or a membership again finishes it too, but a create's name is then
-// taken, and a moved item is already there.
+// taken, and a moved item is already there. Until a group's removal from
+// another is applied, its old link and those added since can leave a group
+// inside itself in SpiceDB, or a chain past groups.MaxChain.
 //
 // See docs/ontology.md
 package changes

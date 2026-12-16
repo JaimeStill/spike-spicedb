@@ -65,10 +65,10 @@ type Tree interface {
 	Unrestrict(ctx context.Context, session sqlate.Session, directoryID string) error
 }
 
-// Groups is the record in PostgreSQL of which groups exist, which package
-// groups keeps, through the session it is given. A missing group is
-// groups.ErrNotFound to Rename, Find, and Hold, and a name another group has
-// groups.ErrNameTaken to Create and Rename.
+// Groups is the record in PostgreSQL of which groups exist and which are inside
+// which, which package groups keeps, through the session it is given. A missing
+// group is groups.ErrNotFound to Rename, Find, and Hold, and a name another
+// group has groups.ErrNameTaken to Create and Rename.
 type Groups interface {
 	Create(ctx context.Context, session sqlate.Session, name string) (groups.Group, error)
 	Rename(ctx context.Context, session sqlate.Session, groupID, name string) error
@@ -76,6 +76,23 @@ type Groups interface {
 
 	// Hold keeps the group from being deleted until session's transaction ends.
 	Hold(ctx context.Context, session sqlate.Session, groupID string) error
+
+	// LockNesting makes changes to which groups are nested run one at a time
+	// until tx ends. A change that also calls Hold calls LockNesting first.
+	LockNesting(ctx context.Context, tx *sqlate.Tx) error
+
+	// Nest records the member, a group, as directly inside the group. It is
+	// groups.ErrCycle when a group would be inside itself, and
+	// groups.ErrChainTooLong when a chain would pass groups.MaxChain. Its answer
+	// needs the lock of LockNesting, and both groups held.
+	Nest(ctx context.Context, session sqlate.Session, groupID, memberID string) error
+
+	// Unnest removes that record, if there is one, under the lock of
+	// LockNesting.
+	Unnest(ctx context.Context, session sqlate.Session, groupID, memberID string) error
+
+	// Nested reports whether the member, a group, is directly inside the group.
+	Nested(ctx context.Context, session sqlate.Session, groupID, memberID string) (bool, error)
 }
 
 // Grants is the log of changes to grants and memberships in PostgreSQL, which
@@ -125,7 +142,7 @@ type Dependencies struct {
 	// Tree is the record of the tree.
 	Tree Tree
 
-	// Groups is the record of which groups exist.
+	// Groups is the record of which groups exist and which are nested.
 	Groups Groups
 
 	// Grants is the log of changes to grants and memberships.
@@ -506,13 +523,23 @@ func (s *Service) RenameGroup(ctx context.Context, id, name string) error {
 // log with the event, which names the group and the member. A change already
 // made is recorded and applied again.
 //
-// A group that the Groups don't hold is groups.ErrNotFound, with no entry and
-// no event, and the group can't be deleted before the commit. An error matching
-// [ErrNotApplied] means the change is recorded and the member may still have
-// what it had, and one matching [ErrUncertain] that it may be recorded.
+// A group that the Groups don't hold is groups.ErrNotFound, and the group can't
+// be deleted before the commit. When e.Holder is a group, the Groups record the
+// link too, and the two groups must exist when one is added to the other.
+// Adding is then groups.ErrCycle when a group would be inside itself, and
+// groups.ErrChainTooLong when a chain of nested groups would be too long.
+// Changes to nested groups run one at a time until each commits, so no two pass
+// either limit together, and the last to commit has the log's newest entry. A
+// removal doesn't look for the member, so it can take out an imported group.
+//
+// No refusal leaves an entry or an event. An error matching [ErrNotApplied]
+// means the change is recorded and the member may still have what it had, and
+// one matching [ErrUncertain] that it may be recorded. Until a group's removal
+// is applied, SpiceDB can hold its link beside those added since. See
+// docs/ontology.md
 func (s *Service) ChangeMember(ctx context.Context, e sharing.Entry) (string, error) {
 	token, err := s.commit(ctx, func(tx *sqlate.Tx) (accesspg.Change, error) {
-		if err := s.groups.Hold(ctx, tx, e.On.ID); err != nil {
+		if err := s.placeMember(ctx, tx, e); err != nil {
 			return accesspg.Change{}, err
 		}
 		return accesspg.Change{Item: e.On, Subject: e.Holder}, s.grants.Record(ctx, tx, e)
@@ -521,6 +548,25 @@ func (s *Service) ChangeMember(ctx context.Context, e sharing.Entry) (string, er
 		return "", fmt.Errorf("changes: change the membership of %s %s in %s: %w", e.Holder.Type, e.Holder.ID, e.On.ID, err)
 	}
 	return token, nil
+}
+
+func (s *Service) placeMember(ctx context.Context, tx *sqlate.Tx, e sharing.Entry) error {
+	if e.Holder.Type != group {
+		return s.groups.Hold(ctx, tx, e.On.ID)
+	}
+	if err := s.groups.LockNesting(ctx, tx); err != nil {
+		return err
+	}
+	if err := s.groups.Hold(ctx, tx, e.On.ID); err != nil {
+		return err
+	}
+	if e.Role == sharing.NoRole {
+		return s.groups.Unnest(ctx, tx, e.On.ID, e.Holder.ID)
+	}
+	if err := s.groups.Hold(ctx, tx, e.Holder.ID); err != nil {
+		return err
+	}
+	return s.groups.Nest(ctx, tx, e.On.ID, e.Holder.ID)
 }
 
 func (s *Service) hold(ctx context.Context, tx *sqlate.Tx, item access.Resource, version int64) error {
@@ -580,8 +626,10 @@ func transact[T any](ctx context.Context, db sqlate.Beginner, run func(tx *sqlat
 // and nothing once the item no longer exists.
 //
 // A group has no links, so with no subject it requires nothing. With one it
-// requires what grants does between the group and that member, and nothing once
-// the group no longer exists.
+// requires what grants does between the group and that member, a user. When the
+// member is a group, known decides instead: the membership must be there when
+// the one is recorded inside the other, and otherwise must not. Either way it
+// requires nothing once the group no longer exists.
 //
 // An item of another type is an error, so a relay would hold every later event
 // behind that item's; only directories, files, and groups may be recorded. A
@@ -604,6 +652,9 @@ func State(records Tree, known Groups, grants Grants) accesspg.State {
 			}
 			if err != nil {
 				return nil, err
+			}
+			if holder.Type == group {
+				return nesting(ctx, session, known, item, holder)
 			}
 			return grants.Required(ctx, session, item, holder)
 		}
@@ -630,6 +681,20 @@ func State(records Tree, known Groups, grants Grants) accesspg.State {
 		}
 		return append(required, access.Update{Operation: inherit, Relationship: link(item, "access_parent", *placement.ParentID)}), nil
 	}
+}
+
+func nesting(ctx context.Context, session sqlate.Session, known Groups, item access.Resource, member access.Subject) ([]access.Update, error) {
+	nested, err := known.Nested(ctx, session, item.ID, member.ID)
+	if err != nil {
+		return nil, err
+	}
+	operation := access.Delete
+	if nested {
+		operation = access.Touch
+	}
+	return []access.Update{{Operation: operation, Relationship: access.Relationship{
+		Resource: item, Relation: string(sharing.RoleMember), Subject: member,
+	}}}, nil
 }
 
 func placementOf(ctx context.Context, records Tree, session sqlate.Session, item access.Resource) (tree.Placement, error) {

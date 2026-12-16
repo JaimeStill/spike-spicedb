@@ -37,10 +37,11 @@ what it leaves open.
    [the lists at 100,000 items](../docs/lists.md).
 3. A failure in either store never leaves access wrong for good. This is proved for creating and
    moving directories and files, for granting and revoking access to them, for adding and removing a
-   group's members, and for restricting and unrestricting a directory, under forced interleavings
-   and a SpiceDB outage. [Derived relationships](../docs/libraries.md#derived-relationships) records
-   the tests and the cases that remain open. `proof` must still stop real processes and both stores
-   under load, and measure how long access stays wrong.
+   group's members, nested groups included, and for restricting and unrestricting a directory, under
+   forced interleavings and a SpiceDB outage. [Derived
+   relationships](../docs/libraries.md#derived-relationships) records the tests and the cases that
+   remain open. `proof` must still stop real processes and both stores under load, and measure how
+   long access stays wrong.
 4. A revoke applies the next time an item is opened, and the delay in lists is measured. The first
    half is proved: the service checks every open and every change with full consistency, and
    [a test](../docs/libraries.md#freshness) sees a revoke at the next open. `proof` must still
@@ -51,7 +52,7 @@ what it leaves open.
 6. The API rules in [the access model](access-model.md#the-api-rules) hold, in code or by a
    conformance test. This is proved in part, as [the conformance
    suite](../docs/libraries.md#the-conformance-suite) records. The service enforces rule 1 for
-   directories, and `sharing` must still enforce it for groups. The suite proves that the SpiceDB
+   directories and for nested groups. The suite proves that the SpiceDB
    provider holds rules 2, 4, and 6. Rule 3 is proved in part: the service's tests check that [each
    operation asks for its own permission](../internal/items/doc.go), and the provider fails an
    unknown one, but nothing refuses a relation in place of a permission. The interface holds rule 5
@@ -81,12 +82,12 @@ what it leaves open.
   the service's changes and its [relay](../internal/relay/doc.go) use it
 - **service** (built): [the service](../docs/service.md), which opens, lists, creates, renames, and
   moves directories and files over HTTP, restricts and unrestricts directories, grants and revokes
-  access, lists who has access to each, creates and renames groups, changes the users in them, and
-  runs the relay; it puts no group in a group, and deletes nothing
+  access, lists who has access to each, creates and renames groups, changes the users and groups in
+  them, and runs the relay; it deletes nothing
 - **sharing** (built): [who has access, who is in a group, and the log of changes to
-  both](../internal/sharing/doc.go), and [which groups exist](../internal/groups/doc.go)
-- **nested groups and deletes** (planned): groups in groups, with their nesting cap, and deletes,
-  through the service
+  both](../internal/sharing/doc.go), and [which groups exist and which are inside
+  which](../internal/groups/doc.go), with the cap on nesting
+- **deletes** (planned): deleting files, directories, and groups through the service
 - **proof** (planned): the independent evaluator, the 1M-item run, failures, delay, and operating
   cost
 

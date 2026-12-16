@@ -13,8 +13,8 @@
 //   - CreateDirectory and CreateFile are what creating takes, Rename what
 //     renaming does, and Move what moving does. Grant and Revoke are what
 //     those take, each with its Holder, a user or a group. NameGroup is what
-//     creating and renaming a group take, and ChangeMember what adding and
-//     removing a member do.
+//     creating and renaming a group take, and AddMember and RemoveMember are what
+//     adding and removing a member do.
 //   - Routes returns the HTTP routes, one group for each resource.
 //   - ErrNotFound and ErrForbidden are the two refusals, and ErrUnanswered
 //     reports a check that failed.

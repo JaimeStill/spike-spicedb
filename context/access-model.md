@@ -23,10 +23,10 @@ directory by name only, and leave it out of everyone else's pages and totals ([t
 lists](../docs/lists.md)). An owner above one can grant itself access. Every grant and revoke, and
 every change to a group's members, made through the service is [logged in
 PostgreSQL](../docs/libraries.md#grants-and-the-access-log). An owner of the root administers
-[groups](../docs/service.md#groups), and any owner can grant to them.
+[groups](../docs/service.md#groups), nested ones included, and any owner can grant to them.
 
-Planned beyond them, for the task `sharing`: the service puts a group in a group. Until then it
-refuses one as a member, because nothing enforces the cap on nesting.
+**Open:** a nesting made while another's removal isn't applied yet can [make some requests
+fail](../docs/ontology.md#a-removal-not-yet-applied) until it is.
 
 ## Lists
 
@@ -47,7 +47,8 @@ after the first:
 
 1. A create or a move past 32 directory levels is refused, as are an 11th nested group and a group
    inside itself. [The ontology](../docs/ontology.md#depth) measures the depth behind the limits,
-   and records that the create and the move are refused. `sharing` will refuse the groups.
+   and records that each is refused. The groups counted are those [PostgreSQL
+   records](../docs/libraries.md#nested-groups), so an import records its own.
 2. Relationships are written with `TOUCH`, with preconditions where order matters.
 3. Callers check permissions, never relations, and each operation names its own permission.
 4. Every write returns a freshness token, and every check accepts one.

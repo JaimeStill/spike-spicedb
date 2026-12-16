@@ -112,6 +112,36 @@ func TestATakenNameAndAMissingGroupSaySo(t *testing.T) {
 	}
 }
 
+func TestANestingIsRecordedWithinTheLimitsAlone(t *testing.T) {
+	const innerID = "01a275db-9d2e-70a4-ac85-90dc5cc3327b"
+	for name, c := range map[string]struct {
+		cycle  bool
+		groups int64
+		want   error
+	}{
+		"the longest chain":      {false, groups.MaxChain, nil},
+		"one group past it":      {false, groups.MaxChain + 1, groups.ErrChainTooLong},
+		"a cycle":                {true, 2, groups.ErrCycle},
+		"a cycle past the limit": {true, 2 * groups.MaxChain, groups.ErrCycle},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, db, recorder := newService(t, sqltest.Response{
+				Columns: []string{"cycle", "groups"}, Rows: [][]driver.Value{{c.cycle, c.groups}},
+			}, sqltest.Response{Affected: 1})
+			_, err := sqlate.Transact(t.Context(), db, func(tx *sqlate.Tx) (struct{}, error) {
+				return struct{}{}, s.Nest(t.Context(), tx, groupID, innerID)
+			}, nil)
+			if !errors.Is(err, c.want) {
+				t.Errorf("error %v, want %v", err, c.want)
+			}
+			written := slices.ContainsFunc(recorder.Calls(), func(call sqltest.Call) bool { return strings.Contains(call.SQL, "INSERT INTO spike_nested_group") })
+			if written != (c.want == nil) {
+				t.Errorf("the nesting was recorded: %v, want %v", written, c.want == nil)
+			}
+		})
+	}
+}
+
 func TestEnsureRefusesANameThatCannotBe(t *testing.T) {
 	s, _, recorder := newService(t)
 	if _, err := s.Ensure(t.Context(), ""); !errors.As(err, new(*groups.NameError)) {
@@ -143,7 +173,7 @@ func TestVerifyPreparesWhatTheListRuns(t *testing.T) {
 		t.Fatal(err)
 	}
 	prepared := strings.Join(recorder.SQL(sqltest.OpPrepare), "\n")
-	for _, table := range []string{"INSERT INTO spike_group", "UPDATE spike_group", "FOR KEY SHARE", `COLLATE "C"`} {
+	for _, table := range []string{"INSERT INTO spike_group", "UPDATE spike_group", "FOR KEY SHARE", "INSERT INTO spike_nested_group", "DELETE FROM spike_nested_group", `COLLATE "C"`} {
 		if !strings.Contains(prepared, table) {
 			t.Errorf("Verify prepared nothing with %s:\n%s", table, prepared)
 		}

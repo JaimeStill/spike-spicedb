@@ -32,11 +32,12 @@
 //
 // The log is only ever added to, and its newest entry for a holder on an item
 // is what the access engine must hold between the two. For a membership, the
-// item is the group and the holder its member. A grant or a membership with no
-// entry, such as an imported one, stays as it is. No access decision and no
-// list reads the log. Two things do: Required, to apply a change, and
-// KeepOwner, which can refuse a change on the root and never allows anyone
-// anything.
+// item is the group and the holder its member. A group's membership of another
+// is logged too, but package groups' record of it is what the engine must hold.
+// A grant or a membership with no entry, such as an imported one, stays as it
+// is. No access decision and no list reads the log. Two things do: Required, to
+// apply a change, and KeepOwner, which can refuse a change on the root and
+// never allows anyone anything.
 //
 // Package changes calls Record, Required, LockOwners, and KeepOwner, and commits
 // each entry with its event. The tree package's migrations create the table.

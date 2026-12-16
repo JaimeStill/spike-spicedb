@@ -12,16 +12,16 @@ import (
 	"github.com/standards-lab/sqlate/query"
 )
 
-// Service is the record of groups in PostgreSQL. Its methods are safe for
-// concurrent use.
+// Service is the record in PostgreSQL of the groups and of which are inside
+// which. Its methods are safe for concurrent use.
 type Service struct {
-	db    sqlate.Session
+	db    *sqlate.DB
 	store *store
 }
 
 // New returns the Service over the tree's database, and panics when db is nil.
 // It compiles the statements and performs no I/O.
-func New(db sqlate.Session) (*Service, error) {
+func New(db *sqlate.DB) (*Service, error) {
 	if db == nil {
 		panic("groups: New requires a DB")
 	}
@@ -116,6 +116,93 @@ func found(err error) error {
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
+	return err
+}
+
+// LockNesting takes the lock on which groups are nested until tx ends, so
+// changes to that run one at a time. [Service.Nest], [Service.Unnest], and the
+// commit that follows either need it. A transaction that also calls
+// [Service.Hold] takes this lock first.
+func (s *Service) LockNesting(ctx context.Context, tx *sqlate.Tx) error {
+	if err := s.store.lockNesting(ctx, tx); err != nil {
+		return fmt.Errorf("groups: lock the nesting: %w", err)
+	}
+	return nil
+}
+
+// Nest records the group with memberID as directly inside the group with
+// groupID, through session, whose transaction holds the lock of
+// [Service.LockNesting] and both groups. One already there stays.
+//
+// It is [ErrCycle] when the two are one group, or the outer is already inside
+// the inner, and [ErrChainTooLong] when the longest chain through both would
+// hold more than [MaxChain] groups. It counts the groups recorded here alone,
+// so not a link that only the access engine holds. Neither refusal records
+// anything.
+func (s *Service) Nest(ctx context.Context, session sqlate.Session, groupID, memberID string) error {
+	err := s.nest(ctx, session, groupID, memberID)
+	if err != nil {
+		return fmt.Errorf("groups: nest %s in %s: %w", memberID, groupID, err)
+	}
+	return nil
+}
+
+func (s *Service) nest(ctx context.Context, session sqlate.Session, groupID, memberID string) error {
+	made, err := s.store.chain(ctx, session, groupID, memberID, MaxChain)
+	if err != nil {
+		return err
+	}
+	if made.cycle {
+		return ErrCycle
+	}
+	if made.groups > MaxChain {
+		return ErrChainTooLong
+	}
+	return s.store.nest(ctx, session, groupID, memberID)
+}
+
+// Unnest removes the record that the group with memberID is directly inside the
+// group with groupID, through session, whose transaction holds the lock of
+// [Service.LockNesting]. Removing one that isn't recorded succeeds, whatever
+// its id.
+//
+// A removal breaks no limit. It needs the lock because it can't see an add of
+// the same link that hasn't committed: it would remove nothing, and the add
+// would then outlive it.
+func (s *Service) Unnest(ctx context.Context, session sqlate.Session, groupID, memberID string) error {
+	if err := s.store.unnest(ctx, session, groupID, memberID); err != nil {
+		return fmt.Errorf("groups: take %s out of %s: %w", memberID, groupID, err)
+	}
+	return nil
+}
+
+// Nested reports whether the group with memberID is recorded as directly inside
+// the group with groupID, read through session.
+func (s *Service) Nested(ctx context.Context, session sqlate.Session, groupID, memberID string) (bool, error) {
+	nested, err := s.store.nested(ctx, session, groupID, memberID)
+	if err != nil {
+		return false, fmt.Errorf("groups: whether %s is in %s: %w", memberID, groupID, err)
+	}
+	return nested, nil
+}
+
+// EnsureNested records the group with memberID as directly inside the group with
+// groupID, in a transaction of its own, and is how a program that writes that
+// membership to the access engine itself makes it known to the service. It
+// refuses what [Service.Nest] refuses, and a missing group is [ErrNotFound], so
+// a program calls it before it writes the membership.
+func (s *Service) EnsureNested(ctx context.Context, groupID, memberID string) error {
+	_, err := s.db.Transact(ctx, func(tx *sqlate.Tx) (struct{}, error) {
+		if err := s.LockNesting(ctx, tx); err != nil {
+			return struct{}{}, err
+		}
+		for _, id := range []string{groupID, memberID} {
+			if err := s.Hold(ctx, tx, id); err != nil {
+				return struct{}{}, err
+			}
+		}
+		return struct{}{}, s.Nest(ctx, tx, groupID, memberID)
+	}, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	return err
 }
 

@@ -55,13 +55,13 @@ mise run scenario
 ```
 
 The program in [cmd/scenario](cmd/scenario) creates directories and files through blobfs, records
-its groups' names, writes the schema, the tree's relationships, and the grants to SpiceDB, then asks
+its groups, writes the schema, the tree's relationships, and the grants to SpiceDB, then asks
 SpiceDB who may do what. It starts with a matrix of each user's permissions on each path, then
 prints each check's expected and actual answer. Last, it revokes one grant, which the matrix still
 shows, and repeats that grant's check. It exits nonzero if any answer differs from the expected one.
 The tree and the expected answers are in [internal/app/scenario.go](internal/app/scenario.go). While
-only this program has changed its tree, you can run it again at any time: it gives the same result,
-and finishes a run that was interrupted.
+only this program has changed its tree, you can run it again: it gives the same result, and finishes
+a run that was interrupted.
 
 Start from an empty stack, with `mise run db:reset` and then `mise run db:up`, in two cases:
 
@@ -164,11 +164,12 @@ mise run test:integration
   tree through it as callers who may and may not see each item, with SpiceDB reachable and cut off.
   It compares each list, who has access included, with SpiceDB's own checks. It grants and revokes
   access, stalls a grant while its revoke commits, and races two removals of the root's owners. It
-  creates groups and changes their members. It creates directories and files down to the level
-  limit, renames and moves them, races moves and creates at that limit, restricts and unrestricts
-  directories, changes an item between a request's check and its commit, and interrupts the built
-  program while its relay holds an event. It prints the depth it measured and how a shallow grant
-  beside a chain too deep answered, which [the ontology](docs/ontology.md) records.
+  creates groups, changes their members, and races nestings at the cap. It creates directories and
+  files down to the level limit, renames and moves them, races moves and creates at that limit,
+  restricts and unrestricts directories, changes an item between a request's check and its commit,
+  and interrupts the built program while its relay holds an event. It prints the depth it measured
+  and how a shallow grant beside a chain too deep answered, which [the ontology](docs/ontology.md)
+  records.
 
 The mise task builds and starts two stacks of PostgreSQL and SpiceDB, because the conformance and
 integration suites each write a schema, and one replaces the other. The `go-access/postgres` suite

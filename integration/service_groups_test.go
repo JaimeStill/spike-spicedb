@@ -143,18 +143,22 @@ func TestAddingAMemberOpensWhatTheGroupWasGranted(t *testing.T) {
 func TestAChangeAlreadyMadeToAMembershipIsAppliedAgain(t *testing.T) {
 	t.Parallel()
 	s := serveTree(t)
-	group, nora := s.createGroup(t, "staff"), userSubject(newID())
-	staff := sharing.GroupResource(group)
-	s.add(t, s.owner, group, nora).Expect(t, http.StatusNoContent)
-	processtest.WaitFor(t, "the relay to finish the add", func() bool { return s.unpublishedEvents(t) == 0 })
-	s.grant(t, access.Delete, staff, "member", nora)
-	s.add(t, s.owner, group, nora).Expect(t, http.StatusNoContent)
-	expectRoles(t, staff, nora, "member")
-	s.remove(t, s.owner, group, nora).Expect(t, http.StatusNoContent)
-	processtest.WaitFor(t, "the relay to finish the removal", func() bool { return s.unpublishedEvents(t) == 0 })
-	s.grant(t, access.Touch, staff, "member", nora)
-	s.remove(t, s.owner, group, nora).Expect(t, http.StatusNoContent)
-	expectRoles(t, staff, nora)
+	group, inner := s.createGroup(t, "staff"), s.createGroup(t, "engineering")
+	staff, members := sharing.GroupResource(group), []access.Subject{userSubject(newID()), sharing.Group(inner)}
+	repeated := func(operation string, undo access.Operation, want ...string) {
+		t.Helper()
+		for _, member := range members {
+			s.changeMember(t, s.owner, group, operation, member).Expect(t, http.StatusNoContent)
+		}
+		processtest.WaitFor(t, "the relay to finish each "+operation, func() bool { return s.unpublishedEvents(t) == 0 })
+		for _, member := range members {
+			s.grant(t, undo, staff, "member", member)
+			s.changeMember(t, s.owner, group, operation, member).Expect(t, http.StatusNoContent)
+			expectRoles(t, staff, member, want...)
+		}
+	}
+	repeated("add", access.Delete, "member")
+	repeated("remove", access.Touch)
 }
 
 func TestAnImportedMemberStaysUntilItIsChanged(t *testing.T) {
@@ -282,6 +286,8 @@ func TestOnlyAnOwnerOfTheRootAdministersGroups(t *testing.T) {
 			s.as(t, caller, groupPath(on)+"/members"),
 			s.add(t, caller, on, member),
 			s.remove(t, caller, on, member),
+			s.add(t, caller, on, sharing.Group(admins)),
+			s.remove(t, caller, on, sharing.Group(admins)),
 		} {
 			_ = response.Problem(t, want)
 		}
@@ -297,11 +303,6 @@ func TestOnlyAnOwnerOfTheRootAdministersGroups(t *testing.T) {
 		})
 	}
 	t.Run("the root's owner on a missing group", func(t *testing.T) { attempt(t, s.owner, newID(), http.StatusNotFound) })
-	t.Run("a group as a member", func(t *testing.T) {
-		for _, operation := range []string{"add", "remove"} {
-			_ = s.changeMember(t, s.owner, group, operation, sharing.Group(admins)).Problem(t, http.StatusBadRequest)
-		}
-	})
 	if got := s.allGroups(t, s.owner, 10); !slices.Equal(got, before) {
 		t.Errorf("after the refusals the groups are %v, want %v", got, before)
 	}
@@ -356,23 +357,30 @@ func TestTheServicesRelayAppliesAMembershipSpiceDBMissed(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
 		operation     string
+		nested        bool
 		before, after []string
 		opens         int
 	}{
-		{"add", nil, []string{"member"}, http.StatusOK},
-		{"remove", []string{"member"}, nil, http.StatusNotFound},
+		{"add", false, nil, []string{"member"}, http.StatusOK},
+		{"remove", false, []string{"member"}, nil, http.StatusNotFound},
+		{"add", true, nil, []string{"member"}, http.StatusOK},
+		{"remove", true, []string{"member"}, nil, http.StatusNotFound},
 	} {
-		t.Run(c.operation, func(t *testing.T) {
+		t.Run(fmt.Sprintf("%s, of a group %v", c.operation, c.nested), func(t *testing.T) {
 			t.Parallel()
 			s, spice := serveTreeThroughForwarder(t)
 			group, nora := s.createGroup(t, "staff"), userSubject(newID())
-			staff := sharing.GroupResource(group)
+			staff, member := sharing.GroupResource(group), nora
+			if c.nested {
+				member = sharing.Group(s.createGroup(t, "engineering"))
+				s.grant(t, access.Touch, sharing.GroupResource(member.ID), "member", nora)
+			}
 			s.grant(t, access.Touch, s.resource("/payroll"), "viewer", sharing.Group(group))
 			for _, relation := range c.before {
-				s.grant(t, access.Touch, staff, relation, nora)
+				s.grant(t, access.Touch, staff, relation, member)
 			}
 			p := s.sendAsSpiceDBFailsHolding(t, spice, "spike_group", group, c.operation, func(requests running) *webtest.Response {
-				return requests.changeMember(t, s.owner, group, c.operation, nora)
+				return requests.changeMember(t, s.owner, group, c.operation, member)
 			})
 			if p.Type != items.NotAppliedType || p.Extras["id"] != group {
 				t.Errorf("%+v, want %s about %s", p, items.NotAppliedType, group)
@@ -380,11 +388,11 @@ func TestTheServicesRelayAppliesAMembershipSpiceDBMissed(t *testing.T) {
 			if log, events := s.logOf(t, staff), s.eventsAbout(t, group); len(log) != 1 || events != 1 {
 				t.Errorf("the entries %v and %d events, want one of each", log, events)
 			}
-			expectRoles(t, staff, nora, c.before...)
+			expectRoles(t, staff, member, c.before...)
 
 			spice.Restore(t)
 			processtest.WaitFor(t, "the relay to apply the "+c.operation, func() bool { return s.unpublishedEvents(t) == 0 })
-			expectRoles(t, staff, nora, c.after...)
+			expectRoles(t, staff, member, c.after...)
 			processtest.WaitFor(t, "a check to be answered once SpiceDB is back", func() bool {
 				return s.as(t, nora.ID, s.paths["/payroll"]).Status == c.opens
 			})
@@ -395,27 +403,36 @@ func TestTheServicesRelayAppliesAMembershipSpiceDBMissed(t *testing.T) {
 func TestTheRelayTakesBackAnAddThatLandsAfterItsRemoval(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
-		name string
-		pass func(s *subject)
-		left []string
+		name   string
+		nested bool
+		pass   func(s *subject)
+		left   []string
 	}{
-		{"with the relay", func(s *subject) { s.expectPass(s.applier(provider)) }, nil},
-		{"without it", func(*subject) {}, []string{"member"}},
+		{"a user's, with the relay", false, func(s *subject) { s.expectPass(s.applier(provider)) }, nil},
+		{"a user's, without it", false, func(*subject) {}, []string{"member"}},
+		{"a group's, with the relay", true, func(s *subject) { s.expectPass(s.applier(provider)) }, nil},
+		{"a group's, without it", true, func(*subject) {}, []string{"member"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			s, nora := newSubject(t), userSubject(newID())
-			group, err := s.known.Ensure(t.Context(), "staff")
-			if err != nil {
-				t.Fatal(err)
+			s, member := newSubject(t), userSubject(newID())
+			ensure := func(name string) string {
+				group, err := s.known.Ensure(t.Context(), name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return group.ID
 			}
-			staff := sharing.GroupResource(group.ID)
+			staff := sharing.GroupResource(ensure("staff"))
+			if c.nested {
+				member = sharing.Group(ensure("engineering"))
+			}
 			change := func(a applier, role sharing.Role) error {
-				_, err := s.service(a).ChangeMember(t.Context(), sharing.Entry{On: staff, Holder: nora, Role: role, By: "integration"})
+				_, err := s.service(a).ChangeMember(t.Context(), sharing.Entry{On: staff, Holder: member, Role: role, By: "integration"})
 				return err
 			}
 			writer := lateWriter{provider, make(chan access.Write, 1)}
-			err = change(s.applierWith(writer, accesspg.Options{Timeout: 100 * time.Millisecond}), sharing.RoleMember)
+			err := change(s.applierWith(writer, accesspg.Options{Timeout: 100 * time.Millisecond}), sharing.RoleMember)
 			if !errors.Is(err, changes.ErrNotApplied) || !errors.Is(err, context.DeadlineExceeded) {
 				t.Fatalf("add: %v, want changes.ErrNotApplied for its deadline", err)
 			}
@@ -423,13 +440,13 @@ func TestTheRelayTakesBackAnAddThatLandsAfterItsRemoval(t *testing.T) {
 			if err := change(s.applier(provider), sharing.NoRole); err != nil {
 				t.Fatalf("remove: %v", err)
 			}
-			expectRoles(t, staff, nora)
+			expectRoles(t, staff, member)
 			if _, err := provider.Write(t.Context(), timedOut); err != nil {
 				t.Fatalf("land the timed-out add: %v", err)
 			}
-			expectRoles(t, staff, nora, "member")
+			expectRoles(t, staff, member, "member")
 			c.pass(s)
-			expectRoles(t, staff, nora, c.left...)
+			expectRoles(t, staff, member, c.left...)
 		})
 	}
 }
@@ -444,14 +461,21 @@ func (g unheldGroups) Hold(ctx context.Context, session sqlate.Session, id strin
 func TestAGroupsDeleteWaitsForAChangeThatNamesItToCommit(t *testing.T) {
 	t.Parallel()
 	for _, change := range []struct {
-		name string
-		send func(t *testing.T, s *servedTree, requests running, group string) *webtest.Response
+		name  string
+		keyed bool
+		send  func(t *testing.T, s *servedTree, requests running, group string) *webtest.Response
 	}{
-		{"a grant to it", func(t *testing.T, s *servedTree, requests running, group string) *webtest.Response {
+		{"a grant to it", false, func(t *testing.T, s *servedTree, requests running, group string) *webtest.Response {
 			return requests.grantRole(t, s.owner, s.paths["/projects"], sharing.Group(group), "viewer")
 		}},
-		{"an add to it", func(t *testing.T, s *servedTree, requests running, group string) *webtest.Response {
+		{"an add to it", false, func(t *testing.T, s *servedTree, requests running, group string) *webtest.Response {
 			return requests.add(t, s.owner, group, userSubject(s.stranger))
+		}},
+		{"an add of a group to it", true, func(t *testing.T, s *servedTree, requests running, group string) *webtest.Response {
+			return requests.add(t, s.owner, group, sharing.Group(s.createGroup(t, "inner")))
+		}},
+		{"an add of it to a group", true, func(t *testing.T, s *servedTree, requests running, group string) *webtest.Response {
+			return requests.add(t, s.owner, s.createGroup(t, "outer"), sharing.Group(group))
 		}},
 	} {
 		for _, held := range []bool{true, false} {
@@ -475,8 +499,8 @@ func TestAGroupsDeleteWaitsForAChangeThatNamesItToCommit(t *testing.T) {
 				processtest.WaitFor(t, "the delete to finish or wait for the change", func() bool {
 					return len(deleted) > 0 || lockAwaited(t.Context(), t, s.pool)
 				})
-				if waited := len(deleted) == 0; waited != held {
-					t.Errorf("the delete waited: %v, want %v", waited, held)
+				if waited := len(deleted) == 0; waited != (held || change.keyed) {
+					t.Errorf("the delete waited: %v, want %v", waited, held || change.keyed)
 				}
 				committing.release()
 				_ = receive(t, "answer to the change", answered)
@@ -491,31 +515,44 @@ func TestAGroupsDeleteWaitsForAChangeThatNamesItToCommit(t *testing.T) {
 func TestAChangeThatNamesAGroupWaitsForItsDeleteAndIsRefused(t *testing.T) {
 	t.Parallel()
 	s := serveTree(t)
-	group := s.createGroup(t, "staff")
-	deleting, err := s.pool.BeginTx(t.Context(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = deleting.Rollback() }()
-	if _, err := deleting.ExecContext(t.Context(), "DELETE FROM spike_group WHERE id = $1", group); err != nil {
-		t.Fatal(err)
-	}
-	answered := s.concurrently(func(requests running) *webtest.Response {
-		return requests.grantRole(t, s.owner, s.paths["/projects"], sharing.Group(group), "viewer")
-	})
-	processtest.WaitFor(t, "the grant to wait for the delete", func() bool { return lockAwaited(t.Context(), t, s.pool) })
-	if err := deleting.Commit(); err != nil {
-		t.Fatal(err)
-	}
-	if p := receive(t, "answer to the grant", answered).Problem(t, http.StatusNotFound); p.Detail != noGroupDetail {
-		t.Errorf("refused as %q, want %q", p.Detail, noGroupDetail)
-	}
-	if log, events := s.logOf(t, s.resource("/projects")), s.recorded(t).events; len(log) != 0 || events != 0 {
-		t.Errorf("the refusal left the entries %v and %d events", log, events)
+	outer := s.createGroup(t, "outer")
+	for name, c := range map[string]struct {
+		on   access.Resource
+		send func(requests running, group string) *webtest.Response
+	}{
+		"a grant to it": {s.resource("/projects"), func(requests running, group string) *webtest.Response {
+			return requests.grantRole(t, s.owner, s.paths["/projects"], sharing.Group(group), "viewer")
+		}},
+		"an add of it to a group": {sharing.GroupResource(outer), func(requests running, group string) *webtest.Response {
+			return requests.add(t, s.owner, outer, sharing.Group(group))
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			group := s.createGroup(t, name)
+			deleting, err := s.pool.BeginTx(t.Context(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = deleting.Rollback() }()
+			if _, err := deleting.ExecContext(t.Context(), "DELETE FROM spike_group WHERE id = $1", group); err != nil {
+				t.Fatal(err)
+			}
+			answered := s.concurrently(func(requests running) *webtest.Response { return c.send(requests, group) })
+			processtest.WaitFor(t, "the change to wait for the delete", func() bool { return lockAwaited(t.Context(), t, s.pool) })
+			if err := deleting.Commit(); err != nil {
+				t.Fatal(err)
+			}
+			if p := receive(t, "answer to the change", answered).Problem(t, http.StatusNotFound); p.Detail != noGroupDetail {
+				t.Errorf("refused as %q, want %q", p.Detail, noGroupDetail)
+			}
+			if log, events := s.logOf(t, c.on), s.recorded(t).events; len(log) != 0 || events != 0 {
+				t.Errorf("the refusal left the entries %v and %d events", log, events)
+			}
+		})
 	}
 }
 
-func TestEnsureKeepsAGroupsID(t *testing.T) {
+func TestEnsureRecordsAGroupAndANestingOnce(t *testing.T) {
 	t.Parallel()
 	s := newSubject(t)
 	first, err := s.known.Ensure(t.Context(), "staff")
@@ -526,7 +563,22 @@ func TestEnsureKeepsAGroupsID(t *testing.T) {
 	if err != nil || again != first {
 		t.Errorf("ensured %+v, %v, want %+v", again, err, first)
 	}
-	if other, err := s.known.Ensure(t.Context(), "sales"); err != nil || other.ID == first.ID {
+	other, err := s.known.Ensure(t.Context(), "sales")
+	if err != nil || other.ID == first.ID {
 		t.Errorf("ensured %+v, %v, want a group of its own", other, err)
+	}
+	for range 2 {
+		if err := s.known.EnsureNested(t.Context(), first.ID, other.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if nested, err := s.known.Nested(t.Context(), s.records.DB(), first.ID, other.ID); err != nil || !nested {
+		t.Errorf("after it is ensured, the group is nested: %v, %v", nested, err)
+	}
+	if err := s.known.EnsureNested(t.Context(), other.ID, first.ID); !errors.Is(err, groups.ErrCycle) {
+		t.Errorf("the reverse: %v, want groups.ErrCycle", err)
+	}
+	if err := s.known.EnsureNested(t.Context(), first.ID, newID()); !errors.Is(err, groups.ErrNotFound) {
+		t.Errorf("a group that isn't recorded: %v, want groups.ErrNotFound", err)
 	}
 }

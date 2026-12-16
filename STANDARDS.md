@@ -28,7 +28,8 @@ These pages in the architecture repository apply:
 - The schema names relations with nouns, and an arrow points at a permission.
 - Nothing copies SpiceDB's relationships into the service's database. The one exception is the
   access log, an append-only record of the changes to grants and group memberships that no access
-  decision and no list reads.
+  decision and no list reads. Which group is inside which is PostgreSQL's own record, as the tree
+  is, and SpiceDB's memberships between groups derive from it.
 
 ## Dependencies and references
 

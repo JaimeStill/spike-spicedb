@@ -178,6 +178,9 @@ func (s *scenario) run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("record the groups: %w", err)
 	}
+	if err := s.recordNesting(ctx, ids); err != nil {
+		return fmt.Errorf("record which groups are nested: %w", err)
+	}
 	written, err := s.write(ctx, access.Touch, append(structure, assignments(objects, ids)...)...)
 	if err != nil {
 		return fmt.Errorf("write the relationships: %w", err)
@@ -219,6 +222,18 @@ func (s *scenario) recordGroups(ctx context.Context) (map[string]string, error) 
 		ids[name] = g.ID
 	}
 	return ids, nil
+}
+
+func (s *scenario) recordNesting(ctx context.Context, ids map[string]string) error {
+	for _, m := range memberships {
+		if m.subject.Type != "group" {
+			continue
+		}
+		if err := s.groups.EnsureNested(ctx, ids[m.group], ids[m.subject.ID]); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *scenario) buildTree(ctx context.Context) (map[string]access.Resource, []access.Relationship, error) {

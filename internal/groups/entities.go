@@ -13,6 +13,11 @@ import (
 // MaxNameLength is the most characters a group's name has.
 const MaxNameLength = 255
 
+// MaxChain is the most groups in one chain, each directly inside the next.
+// SpiceDB answers every check at it and at the level limit together. See
+// docs/ontology.md
+const MaxChain = 10
+
 // Group is a group's record.
 type Group struct {
 	// ID is the UUID the service made for the group, which is its id in the

@@ -429,28 +429,32 @@ func (s *Service) Members(ctx context.Context, caller, id string, page sharing.M
 	return s.deps.Sharing.Members(ctx, id, page)
 }
 
-// AddMember puts c.Member in the group with id, for a caller who may administer
-// groups. The member then has what the group is granted. Adding one already
-// there succeeds and applies it again.
+// AddMember puts a.Member, a user or a group, in the group with id, for a
+// caller who may administer groups. The member then has what the group is
+// granted, and so has every member of a group that is put in it. Adding one
+// already there succeeds and applies it again.
 //
 // A command that doesn't validate is an [InvalidError], before any check, and a
-// missing group groups.ErrNotFound. Neither records anything. A
+// missing group, either of the two, groups.ErrNotFound. A group that would be
+// inside itself is groups.ErrCycle, and a chain of nested groups that would be
+// too long groups.ErrChainTooLong. None of them records anything. A
 // [NotAppliedError] means the change is recorded, and a changes.ErrUncertain
 // that it may be.
-func (s *Service) AddMember(ctx context.Context, caller, id string, c ChangeMember) error {
-	return s.changeMember(ctx, id, c, sharing.Entry{Role: sharing.RoleMember, By: caller})
+func (s *Service) AddMember(ctx context.Context, caller, id string, a AddMember) error {
+	return s.changeMember(ctx, id, a, sharing.Entry{Holder: a.Member.subject(), Role: sharing.RoleMember, By: caller})
 }
 
-// RemoveMember takes c.Member out of the group with id, for a caller who may
+// RemoveMember takes r.Member out of the group with id, for a caller who may
 // administer groups. What the member is granted itself, or through another
-// group, stays. Removing a user who isn't in the group succeeds. Its errors are
+// group, stays. Removing one that isn't in the group succeeds, as does removing
+// a group the service has no record of. Its errors are otherwise
 // [Service.AddMember]'s.
-func (s *Service) RemoveMember(ctx context.Context, caller, id string, c ChangeMember) error {
-	return s.changeMember(ctx, id, c, sharing.Entry{Role: sharing.NoRole, By: caller})
+func (s *Service) RemoveMember(ctx context.Context, caller, id string, r RemoveMember) error {
+	return s.changeMember(ctx, id, r, sharing.Entry{Holder: r.Member.subject(), Role: sharing.NoRole, By: caller})
 }
 
-func (s *Service) changeMember(ctx context.Context, id string, c ChangeMember, e sharing.Entry) error {
-	e.On, e.Holder = sharing.GroupResource(id), c.Member.subject()
+func (s *Service) changeMember(ctx context.Context, id string, c command, e sharing.Entry) error {
+	e.On = sharing.GroupResource(id)
 	err := s.administerGroups(ctx, e.By, c, func() error {
 		_, err := s.deps.Changes.ChangeMember(ctx, e)
 		return outcome(id, err)

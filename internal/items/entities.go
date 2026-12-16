@@ -121,6 +121,13 @@ func (h Holder) validate(field string) error {
 	return nil
 }
 
+func (h Holder) validateGroup(field string) error {
+	if id, err := uuid.Parse(h.ID); h.Kind == groupKind && (err != nil || id.String() != h.ID) {
+		return &InvalidError{Field: field + ".id", Reason: "must be a group's id, a UUID in lower case"}
+	}
+	return nil
+}
+
 func (h Holder) subject() access.Subject {
 	if h.Kind == groupKind {
 		return sharing.Group(h.ID)
@@ -143,8 +150,8 @@ func (g Grant) Validate() error {
 	if err := g.Holder.Validate(); err != nil {
 		return err
 	}
-	if id, err := uuid.Parse(g.Holder.ID); g.Holder.Kind == groupKind && (err != nil || id.String() != g.Holder.ID) {
-		return &InvalidError{Field: "holder.id", Reason: "must be a group's id, a UUID in lower case"}
+	if err := g.Holder.validateGroup("holder"); err != nil {
+		return err
 	}
 	if !g.Role.Valid() {
 		return &InvalidError{Field: "role", Reason: "must be viewer, editor, or owner"}
@@ -179,23 +186,29 @@ func (n NameGroup) Validate() error {
 	return err
 }
 
-// ChangeMember is what adding a member to a group takes, and what removing one
-// does.
-type ChangeMember struct {
+// AddMember is what adding a member to a group takes.
+type AddMember struct {
+	// Member is a user, or a group whose members are members too.
 	Member Holder `json:"member"`
 }
 
-// Validate refuses a member as [Holder.Validate] refuses a holder, and a member
-// that is a group, because the service changes the membership of users alone. A
-// refusal is an [InvalidError].
-func (c ChangeMember) Validate() error {
-	if err := c.Member.validate("member"); err != nil {
+// Validate refuses a member as [Grant.Validate] refuses a holder.
+func (a AddMember) Validate() error {
+	if err := a.Member.validate("member"); err != nil {
 		return err
 	}
-	if c.Member.Kind != userKind {
-		return &InvalidError{Field: "member.kind", Reason: "must be user: the service doesn't change which groups are in a group"}
-	}
-	return nil
+	return a.Member.validateGroup("member")
+}
+
+// RemoveMember is what removing a member from a group takes.
+type RemoveMember struct {
+	Member Holder `json:"member"`
+}
+
+// Validate refuses a member as [Holder.Validate] refuses a holder. A group's id
+// needn't be a UUID, because an imported one's may not be.
+func (r RemoveMember) Validate() error {
+	return r.Member.validate("member")
 }
 
 func (m Move) destination() (access.Resource, error) {

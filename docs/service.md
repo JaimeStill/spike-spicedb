@@ -26,7 +26,7 @@ how a request names its caller.
 | `GET /api/groups/{id}/members` | one page of the group's direct members ([A group's members](#a-groups-members)) |
 | `POST /api/groups` | 201: the id and the name of the group created |
 | `POST /api/groups/{id}/rename` | 204: the group has the new name |
-| `POST /api/groups/{id}/add`, `POST /api/groups/{id}/remove` | 204: the user is, or isn't, a direct member of the group |
+| `POST /api/groups/{id}/add`, `POST /api/groups/{id}/remove` | 204: the user or the group is, or isn't, a direct member of the group |
 | `GET /healthz`, `GET /readyz` | whether the process is up, and whether it is ready; neither needs a caller |
 
 The root directory's id is `00000000-0000-0000-0000-000000000000`. Opening, creating, renaming, or
@@ -138,8 +138,8 @@ whether or not the group exists. Each takes a JSON object with no other members 
 | create, rename | `{"name": "engineering"}` |
 | add, remove | `{"member": {"kind": "user", "id": "nora"}}` |
 
-- PostgreSQL records which groups exist and their names. SpiceDB holds who is in each, and
-  PostgreSQL keeps no copy of that.
+- PostgreSQL records which groups exist, their names, and which group is inside which. SpiceDB holds
+  which users are in each, and PostgreSQL keeps no copy of that.
 - A name is 1 to 255 characters, with no control character and no white space at either end. No two
   groups have the same name, because the name is how people tell them apart. Names that differ only
   in case are different. A taken name is 409, which reveals nothing, because every caller may list
@@ -147,16 +147,23 @@ whether or not the group exists. Each takes a JSON object with no other members 
 - A new group has no members and no grants, and its creator isn't put in it. A rename changes no
   one's access, so it takes no version, and the last one wins.
 - A member gets what the group is granted, and a removed one loses it at the next check. What the
-  user is granted directly, or through another group, stays.
-- An added or removed member is a `user`, whose `id` follows [the rules of a
-  holder's](#granting-and-revoking). A `group` is 400.
+  member is granted directly, or through another group, stays.
+- A member is a `user` or a `group`, whose `id` follows [the rules of a
+  holder's](#granting-and-revoking). The members of a group inside another get what the outer one is
+  granted.
+- A group can't be inside itself, directly or through others, and a chain of groups, each inside the
+  next, holds at most 10. An add that would break either is 409, and records nothing. The chain
+  counts every group above and below the new link.
+- Adding a group that the service has no record of is 404. Removing one doesn't look for it, so an
+  imported group can be taken out, whatever its id.
 - Adding or removing the same member again succeeds, is recorded, and is applied again.
 - Each add and removal makes one entry in the access log: the group, the member, whether it was
   added or removed, the caller, and the time. Creating or renaming a group makes none.
 - A membership the service never changed, such as an imported one, has no entry. It stays as it is
-  until the service changes it.
-- A group that the service has no record of is 404, and nothing is recorded. That includes one whose
-  members were written straight to SpiceDB.
+  until the service changes it. The limits on nesting don't count [a nested group written straight
+  to SpiceDB](libraries.md#nested-groups).
+- Changing the members of a group that the service has no record of is 404, and nothing is recorded.
+  That includes one whose members were written straight to SpiceDB.
 
 After [the scenario](../README.md#run-the-scenario), `staff` reads `/projects`, and `olivia` owns
 the root. List the groups, add `sam` to `staff` by its id, and search as `sam` before and after:
@@ -197,8 +204,9 @@ after a restrict, readers above can still open the directory; after a create, no
 new item; and after a move, the item is still open to the readers of the directory it left, and not
 to those of its new one. After a grant or a revoke, the holder still has the role it had before, or
 none. After an add, the member doesn't have what the group is granted yet, and after a removal, it
-still does. Don't repeat a create or a move: the name is taken, or the item has a new version. Any
-other change can be repeated.
+still does. After a group's removal, adding groups before it is applied can make [some checks and
+lists fail](ontology.md#a-removal-not-yet-applied) with a 503 until then. Don't repeat a create or a
+move: the name is taken, or the item has a new version. Any other change can be repeated.
 
 ### Nothing recorded
 
@@ -300,11 +308,11 @@ Errors are [problem documents](https://www.rfc-editor.org/rfc/rfc9457):
 
 | Status | When |
 |---|---|
-| 400 | the id, the body, a name, a type, a holder, a member, a role, `If-Match`, the size, the cursor, or another parameter is malformed; a group is added to a group, or removed from one; the root is renamed, moved, restricted, or unrestricted; or an item is moved to the directory it is in |
+| 400 | the id, the body, a name, a type, a holder, a member, a role, `If-Match`, the size, the cursor, or another parameter is malformed; the root is renamed, moved, restricted, or unrestricted; or an item is moved to the directory it is in |
 | 401 | the header is missing, repeated, or malformed |
 | 403 | the operation is refused to a caller who may open or manage the item ([What a refusal reveals](#what-a-refusal-reveals)), or the caller may not administer [groups](#groups) |
-| 404 | the item, or the directory it would move into, is missing, pending, or being deleted, or the caller may neither open nor manage it; or the group is missing |
-| 409 | the caller holds more than 10,000 grants, so a list would be partial; an item changed while a grant or a revoke on it was being checked; a directory changed while a change to it, or a create in it or a move into it, was being checked; the root's last owner who is a user would be revoked or given a lower role; the name is taken, by an item or by another group; a directory would move into itself or beneath itself; a directory would be below the level limit; or the directories above an item changed between two pages of who has access to it |
+| 404 | the item, or the directory it would move into, is missing, pending, or being deleted, or the caller may neither open nor manage it; or the group, or a group being added to it, is missing |
+| 409 | the caller holds more than 10,000 grants, so a list would be partial; an item changed while a grant or a revoke on it was being checked; a directory changed while a change to it, or a create in it or a move into it, was being checked; the root's last owner who is a user would be revoked or given a lower role; the name is taken, by an item or by another group; a directory would move into itself or beneath itself; a directory would be below the level limit; a group would be inside itself; a chain of nested groups would hold more than 10; or the directories above an item changed between two pages of who has access to it |
 | 412 | the item to rename or move isn't at the version in `If-Match` |
 | 413 | the body is over 16 KiB |
 | 428 | a rename or a move has no `If-Match` |

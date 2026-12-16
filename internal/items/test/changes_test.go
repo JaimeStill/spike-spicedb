@@ -36,6 +36,7 @@ type store struct {
 	moveErr   error
 	ownerErr  error
 	groupErr  error
+	nestErr   error
 	done      []string
 }
 
@@ -64,6 +65,22 @@ func (g groupStore) Find(_ context.Context, _ sqlate.Session, id string) (groups
 func (g groupStore) Hold(_ context.Context, _ sqlate.Session, id string) error {
 	g.step("hold group", id)
 	return g.groupErr
+}
+
+func (g groupStore) LockNesting(context.Context, *sqlate.Tx) error { return nil }
+
+func (g groupStore) Nest(_ context.Context, _ sqlate.Session, groupID, memberID string) error {
+	g.step("nest "+memberID+" in", groupID)
+	return g.nestErr
+}
+
+func (g groupStore) Unnest(_ context.Context, _ sqlate.Session, groupID, memberID string) error {
+	g.step("take "+memberID+" out of", groupID)
+	return nil
+}
+
+func (g groupStore) Nested(context.Context, sqlate.Session, string, string) (bool, error) {
+	return false, nil
 }
 
 func (s *store) step(name, id string) {

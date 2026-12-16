@@ -92,9 +92,20 @@
 //     that a member opens what its group was granted, leave an imported member
 //     alone and then remove it, walk both lists at every page size, and cut the
 //     service off from SpiceDB before a check and during an add and a removal.
-//     They land a timed-out add after its removal, and delete a group while a
-//     grant to it or an add to it commits. Those two have a counterpart without
-//     what protects them.
+//     Each of those is for a user and for a group. They land a timed-out add
+//     after its removal, and delete a group while a grant to it, or an add to
+//     it or of it, commits. Those two have a counterpart without what protects
+//     them.
+//   - the service nesting tests put groups in groups over HTTP and take them
+//     out. A person in the innermost of ten opens what the outermost was
+//     granted. They refuse a group inside itself and an 11th in a chain,
+//     wherever the new link goes and by whatever path, count groups that share
+//     many groups, refuse a group the service doesn't know, and take out
+//     imported ones. They race two adds that together pass the cap, two that
+//     make a cycle, and a removal with the add of its link, each with a
+//     counterpart without the lock. They keep a removal from SpiceDB, nest the
+//     groups the other way or into full chains, and check who is answered
+//     before and after the relay applies it.
 //   - the service create tests create directories and files over HTTP, allowed
 //     and refused, in inheriting and restricted directories, and compare what
 //     each reader, editor, and owner may do with the new item. They check that

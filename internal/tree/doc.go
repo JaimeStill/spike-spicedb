@@ -25,9 +25,9 @@
 // blobfs's store, never alters them, and keys spike_restricted_directory to
 // blobfs_directory. A directory without a row there inherits access. The record
 // of the tree holds no SpiceDB relationship; the changes package derives an
-// item's from its Placement. Two more tables of the set are other packages',
+// item's from its Placement. Three more tables of the set are other packages',
 // each alone in reading and writing its own: spike_access_log is the sharing
-// package's, and spike_group the groups package's.
+// package's, and spike_group and spike_nested_group are the groups package's.
 //
 // EnsureFile discards a file's contents, since no check reads them, and
 // CreateFile takes none.
