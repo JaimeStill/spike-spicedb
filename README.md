@@ -151,9 +151,10 @@ mise run test:integration
 - The `go-access/postgres` suite, [go-access/postgres/test](go-access/postgres/test), applies
   changes over a real PostgreSQL and a stand-in for SpiceDB that a test can hold or fail. It checks
   that two applies of one item never overlap, and that different items don't wait on each other. It
-  checks that a caller who gives up stops waiting for the lock but doesn't cancel a SpiceDB write in
-  flight, and that an earlier move's event, handled again, leaves the later move in place. Each test
-  creates a database of its own.
+  checks that an item's clearing and its applies never overlap either. It checks that a caller who
+  gives up stops waiting for the lock but doesn't cancel a SpiceDB write in flight, and that an
+  earlier move's event, handled again, leaves the later move in place. Each test creates a database
+  of its own.
 - The integration suite, [integration](integration), checks the schema, the changes, the lists, and
   the service. It checks permissions at 32 directory levels and 10 nested groups, at SpiceDB's depth
   limit, and past it, and again as the tree, grants, and groups change. It calls the service as

@@ -12,6 +12,9 @@ import (
 	"strings"
 	"testing"
 
+	v1 "github.com/authzed/authzed-go/proto/authzed/api/v1"
+	authzed "github.com/authzed/authzed-go/v1"
+
 	access "github.com/JaimeStill/spike-spicedb/go-access"
 	"github.com/JaimeStill/spike-spicedb/go-access/accesstest"
 	"github.com/JaimeStill/spike-spicedb/go-access/spicedb"
@@ -226,6 +229,81 @@ func (p readsNothingOnFailure) ReadRelationships(ctx context.Context, freshness 
 	return page, nil
 }
 
+type clearsBy struct {
+	*spicedb.Client
+	api     *authzed.Client
+	deletes func(access.Resource) []*v1.DeleteRelationshipsRequest
+}
+
+func (p clearsBy) Clear(ctx context.Context, object access.Resource) (token string, err error) {
+	for _, request := range p.deletes(object) {
+		response, err := p.api.DeleteRelationships(ctx, request)
+		if err != nil {
+			return "", err
+		}
+		token = response.DeletedAt.Token
+	}
+	return token, nil
+}
+
+func byResource(object access.Resource) *v1.DeleteRelationshipsRequest {
+	return &v1.DeleteRelationshipsRequest{RelationshipFilter: &v1.RelationshipFilter{ResourceType: object.Type, OptionalResourceId: object.ID}}
+}
+
+func bySubject(object access.Resource) *v1.DeleteRelationshipsRequest {
+	return &v1.DeleteRelationshipsRequest{RelationshipFilter: &v1.RelationshipFilter{
+		OptionalSubjectFilter: &v1.SubjectFilter{SubjectType: object.Type, OptionalSubjectId: object.ID},
+	}}
+}
+
+func clearsAfter(change func(resource, subject *v1.DeleteRelationshipsRequest)) func(access.Resource) []*v1.DeleteRelationshipsRequest {
+	return func(object access.Resource) []*v1.DeleteRelationshipsRequest {
+		resource, subject := byResource(object), bySubject(object)
+		change(resource, subject)
+		return []*v1.DeleteRelationshipsRequest{resource, subject}
+	}
+}
+
+type losesTheClearingsToken struct{ *spicedb.Client }
+
+func (p losesTheClearingsToken) Clear(ctx context.Context, object access.Resource) (string, error) {
+	_, err := p.Client.Clear(ctx, object)
+	return "", err
+}
+
+type returnsATokenFromBeforeTheClearing struct{ *spicedb.Client }
+
+func (p returnsATokenFromBeforeTheClearing) Clear(ctx context.Context, object access.Resource) (string, error) {
+	before, err := p.Client.Clear(ctx, access.Resource{Type: object.Type, ID: "unnamed"})
+	if err != nil {
+		return "", err
+	}
+	_, err = p.Client.Clear(ctx, object)
+	return before, err
+}
+
+type failsWithNothingToClear struct {
+	*spicedb.Client
+	api *authzed.Client
+}
+
+func (p failsWithNothingToClear) Clear(ctx context.Context, object access.Resource) (string, error) {
+	var deleted uint64
+	var token string
+	for _, request := range []*v1.DeleteRelationshipsRequest{byResource(object), bySubject(object)} {
+		response, err := p.api.DeleteRelationships(ctx, request)
+		if err != nil {
+			return "", err
+		}
+		deleted += response.RelationshipsDeletedCount
+		token = response.DeletedAt.Token
+	}
+	if deleted == 0 {
+		return "", errors.New("no such object")
+	}
+	return token, nil
+}
+
 const defectEnv = "CONFORMANCE_DEFECT"
 
 func TestConformance_FailsADefect(t *testing.T) {
@@ -237,10 +315,15 @@ func TestConformance_FailsADefect(t *testing.T) {
 		pages         = "a_read_of_relationships_pages_through_a_resource's_own,_each_once"
 		limits        = "a_read_of_relationships_keeps_to_its_limit,_which_can_change_along_its_token"
 		reflects      = "a_read_of_relationships_reflects_the_last_write"
+		clears        = "a_clearing_removes_every_relationship_that_names_an_object,_and_no_other"
 		unknown       = "an_unknown_permission_is_an_error"
 		mistyped      = "a_mistyped_id_is_refused,_not_an_error"
 		wrongKey      = "a_wrong_key_is_an_error,_not_a_refusal"
 	)
+	api := direct(t)
+	clearing := func(deletes func(access.Resource) []*v1.DeleteRelationshipsRequest) func(*spicedb.Client) accesstest.Provider {
+		return func(c *spicedb.Client) accesstest.Provider { return clearsBy{c, api, deletes} }
+	}
 	defects := map[string]struct {
 		provider func(*spicedb.Client) accesstest.Provider
 		failed   string
@@ -262,9 +345,40 @@ func TestConformance_FailsADefect(t *testing.T) {
 		"binds a read's limit":     {func(c *spicedb.Client) accesstest.Provider { return bindsTheReadsLimit{c} }, limits},
 		"reads at any freshness":   {func(c *spicedb.Client) accesstest.Provider { return readsRelationshipsAtAnyFreshness{c} }, reflects},
 		"reads nothing, wrong key": {func(c *spicedb.Client) accesstest.Provider { return readsNothingOnFailure{c} }, wrongKey},
-		"refuses an unknown":       {func(c *spicedb.Client) accesstest.Provider { return refusesOnFailure{c} }, unknown},
-		"fails on a mistyped id":   {func(c *spicedb.Client) accesstest.Provider { return failsOnRefusal{c} }, mistyped},
-		"refuses a wrong key":      {func(c *spicedb.Client) accesstest.Provider { return refusesOnFailure{c} }, wrongKey},
+		"clears as resource alone": {clearing(func(object access.Resource) []*v1.DeleteRelationshipsRequest {
+			return []*v1.DeleteRelationshipsRequest{byResource(object)}
+		}), clears},
+		"clears as subject alone": {clearing(func(object access.Resource) []*v1.DeleteRelationshipsRequest {
+			return []*v1.DeleteRelationshipsRequest{bySubject(object)}
+		}), clears},
+		"clears no subject through a relation": {clearing(clearsAfter(func(_, subject *v1.DeleteRelationshipsRequest) {
+			subject.RelationshipFilter.OptionalSubjectFilter.OptionalRelation = &v1.SubjectFilter_RelationFilter{}
+		})), clears},
+		"clears from one resource type": {clearing(clearsAfter(func(_, subject *v1.DeleteRelationshipsRequest) {
+			subject.RelationshipFilter.ResourceType = "document"
+		})), clears},
+		"clears through one relation": {clearing(clearsAfter(func(_, subject *v1.DeleteRelationshipsRequest) {
+			subject.RelationshipFilter.OptionalRelation = "viewer"
+		})), clears},
+		"clears every id it is a prefix of": {clearing(clearsAfter(func(resource, _ *v1.DeleteRelationshipsRequest) {
+			filter := resource.RelationshipFilter
+			filter.OptionalResourceIdPrefix, filter.OptionalResourceId = filter.OptionalResourceId, ""
+		})), clears},
+		"clears every type's equal id": {clearing(clearsAfter(func(resource, _ *v1.DeleteRelationshipsRequest) {
+			resource.RelationshipFilter.ResourceType = ""
+		})), clears},
+		"clears one batch as resource": {clearing(clearsAfter(func(resource, _ *v1.DeleteRelationshipsRequest) {
+			resource.OptionalLimit, resource.OptionalAllowPartialDeletions = 1_000, true
+		})), clears},
+		"clears one batch as subject": {clearing(clearsAfter(func(_, subject *v1.DeleteRelationshipsRequest) {
+			subject.OptionalLimit, subject.OptionalAllowPartialDeletions = 1_000, true
+		})), clears},
+		"loses the clearing's token":  {func(c *spicedb.Client) accesstest.Provider { return losesTheClearingsToken{c} }, clears},
+		"returns an earlier token":    {func(c *spicedb.Client) accesstest.Provider { return returnsATokenFromBeforeTheClearing{c} }, clears},
+		"fails with nothing to clear": {func(c *spicedb.Client) accesstest.Provider { return failsWithNothingToClear{c, api} }, clears},
+		"refuses an unknown":          {func(c *spicedb.Client) accesstest.Provider { return refusesOnFailure{c} }, unknown},
+		"fails on a mistyped id":      {func(c *spicedb.Client) accesstest.Provider { return failsOnRefusal{c} }, mistyped},
+		"refuses a wrong key":         {func(c *spicedb.Client) accesstest.Provider { return refusesOnFailure{c} }, wrongKey},
 	}
 	if name, ok := os.LookupEnv(defectEnv); ok {
 		conformance(defects[name].provider).Run(t)

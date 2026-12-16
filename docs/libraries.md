@@ -38,6 +38,7 @@ Each section states its decisions and the alternatives they reject, and marks it
   not enough. **Observed:** SpiceDB returns `FailedPrecondition` both for an unmet precondition
   ([Write batches](spicedb-setup.md#write-batches)) and for an unknown permission
   ([Errors and refused checks](spicedb-setup.md#errors-and-refused-checks)).
+- Removing everything that names one object is [an operation of its own](#clearing-an-object).
 - Typed operations, such as a move or a restrict, and the caps on depth and group nesting are the
   service's, built on the tier.
 - Rejected: SpiceDB's own vocabulary, renamed to be neutral. It would carry one engine's shape
@@ -73,6 +74,43 @@ tier offers one paged read of the relationships written on one resource,
   decisions.
 - Rejected: a list of every person with access, from SpiceDB's `LookupSubjects`, which has no limit
   or cursor.
+
+## Clearing an object
+
+Deleting an object for good means removing every relationship that names it: those written on it,
+and those where it is the subject, such as what a group was granted, through `group:x#member`.
+[`Relationships.Clear`](../go-access/relationships.go) does both, for an object of any type, and
+every provider implements it. Nothing in the service calls it yet.
+
+- It removes any number of relationships, succeeds when there are none, and returns the provider's
+  token. A read at that token sees every removal. It refuses an object with no type or no id with
+  `ErrIncompleteObject`, because SpiceDB takes an empty field to mean any value.
+- **It may be partly done after an error**, unlike a write, so the caller repeats it until it
+  succeeds. The SpiceDB provider makes two deletes, each a transaction: first the relationships on
+  the object, then those where it is the subject. If the first fails, everything may remain. If the
+  second fails, only those where the object is the subject may. A delete whose answer is lost may
+  still have been applied.
+- **It marks nothing as deleted.** A relationship written while it runs may stay, and one written
+  afterward does.
+- **Two filters cover every type in the schema.** **Documented:** SpiceDB's filter needs
+  [no resource type][filter], and one that names only a subject's type and id matches that subject
+  under every resource type, with or without a relation. So the provider never reads the schema.
+- **SpiceDB's limit of 1,000 doesn't apply.** **Documented:** it caps the limit a delete
+  [asks for][delete], and the provider asks for none.
+- **Observed:** SpiceDB clears a user, a group, and a document, and leaves every other object's
+  relationships, those of an id that begins with the cleared one included. It clears 1,001
+  relationships on an object, and 1,001 that name one as the subject (`TestConformance`).
+- [`Applier.Clear`](../go-access/postgres/applier.go) clears an item under the lock its applies
+  take. **Observed:** it waits for an apply that is already writing, and removes what that wrote
+  (`TestClear_WaitsForAnApplyAlreadyWritingAndRemovesWhatItWrote`). An apply that waits for it reads
+  the item's record afterward (`TestClear_HoldsBackAnApplyThatThenReadsTheStateAfterIt`). So the
+  record must say that the item is gone before it is cleared.
+- **What remains.** The lock is the cleared item's alone, so an apply of another item can still
+  write a relationship that names the cleared one as its subject. And a write that timed out can
+  land after the clearing. Only another clearing removes either.
+- Rejected: a method of the SpiceDB provider alone, outside the tier.
+- Rejected: reading the relationships and deleting each. The tier reads them only by resource, so it
+  can't find those where the object is the subject.
 
 ## The schema
 
@@ -474,6 +512,7 @@ the item. blobfs compares that version as it updates the item's row.
 | A read of relationships pages through a resource's own, each once | none |
 | A read of relationships keeps to its limit, which can change along its token | 6 |
 | A read of relationships reflects the last write | none |
+| A clearing removes every relationship that names an object, and no other | 4 |
 | An unknown permission is an error | 3 |
 | A mistyped id is refused, not an error | none |
 | A wrong key is an error, not a refusal | none |
@@ -532,6 +571,8 @@ the item. blobfs compares that version as it updates the item's row.
 [best]: https://authzed.com/docs/spicedb/best-practices
 [consistency]: https://authzed.com/docs/spicedb/concepts/consistency
 [middleware]: https://github.com/authzed/spicedb/blob/v1.58.0/pkg/middleware/consistency/consistency.go
+[filter]: https://github.com/authzed/spicedb/blob/v1.58.0/internal/services/v1/relationships.go#L783
+[delete]: https://github.com/authzed/spicedb/blob/v1.58.0/internal/services/v1/relationships.go#L546
 [gc]: https://github.com/authzed/spicedb/blob/v1.58.0/pkg/cmd/datastore/datastore.go#L120
 [fdw]: https://authzed.com/docs/spicedb/ops/postgres-fdw
 [sqlate]: https://github.com/standards-lab/sqlate/blob/v0.9.0/docs/concepts.md#patterns-and-includes

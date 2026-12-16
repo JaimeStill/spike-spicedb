@@ -185,6 +185,18 @@ func (b bearer) GetRequestMetadata(context.Context, ...string) (map[string]strin
 
 func (bearer) RequireTransportSecurity() bool { return false }
 
+func direct(t *testing.T) *authzed.Client {
+	t.Helper()
+	api, err := authzed.NewClient(environment(t, "SPICEDB_ENDPOINT"),
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithPerRPCCredentials(bearer(environment(t, "SPICEDB_KEY"))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = api.Close() })
+	return api
+}
+
 func TestSpiceDBRefusesACursorUnderAnotherLimit(t *testing.T) {
 	client := engine(t)
 	who, relationships := grants(1)
@@ -199,15 +211,9 @@ func TestSpiceDBRefusesACursorUnderAnotherLimit(t *testing.T) {
 	if _, err := access.NewRelationships(client).Write(t.Context(), write); err != nil {
 		t.Fatal(err)
 	}
-	direct, err := authzed.NewClient(environment(t, "SPICEDB_ENDPOINT"),
-		grpc.WithTransportCredentials(insecure.NewCredentials()),
-		grpc.WithPerRPCCredentials(bearer(environment(t, "SPICEDB_KEY"))))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = direct.Close() })
+	api := direct(t)
 	first := func(limit uint32, cursor *v1.Cursor) (*v1.ReadRelationshipsResponse, error) {
-		stream, err := direct.ReadRelationships(t.Context(), &v1.ReadRelationshipsRequest{
+		stream, err := api.ReadRelationships(t.Context(), &v1.ReadRelationshipsRequest{
 			Consistency:        fullyConsistent,
 			RelationshipFilter: &v1.RelationshipFilter{ResourceType: read.Type, OptionalResourceId: read.ID},
 			OptionalLimit:      limit,

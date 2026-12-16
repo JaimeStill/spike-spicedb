@@ -9,8 +9,8 @@
 //   - [Client], the provider, built by [New] and released by
 //     [Client.Close], with the reads [Client.Evaluate],
 //     [Client.Evaluations], [Client.Search], and
-//     [Client.ReadRelationships], the write [Client.Write], and its bounds
-//     from [Client.Limits].
+//     [Client.ReadRelationships], the writes [Client.Write] and
+//     [Client.Clear], and its bounds from [Client.Limits].
 //   - [Client.WriteSchema], the schema step the composition root runs
 //     before the first read or write.
 //   - [EvaluationBatch], the most evaluations one request carries.

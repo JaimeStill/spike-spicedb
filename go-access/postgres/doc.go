@@ -8,7 +8,8 @@
 // The package exports:
 //
 //   - [Applier], which applies changes, built by [New], with the startup
-//     check [Applier.Verify], the apply [Applier.Apply], the event handler
+//     check [Applier.Verify], the apply [Applier.Apply], the clearing of an
+//     item whose record is gone [Applier.Clear], the event handler
 //     [Applier.Handle], and the handler's bound [Applier.HandleBound].
 //   - [Options] sets the Applier's timeout and the handler's delay.
 //   - [State] is the service's function that reads an item's record.
@@ -34,4 +35,8 @@
 // late. Apply and Handle take the same path, so neither can undo a later
 // change. A write that reaches the engine after Handle has run is not
 // corrected until the item is next applied.
+//
+// Once the service has committed that an item is gone, it calls Clear, which
+// takes the same lock as an apply. No event carries a clearing, so the service
+// repeats one that failed.
 package postgres

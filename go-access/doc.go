@@ -38,7 +38,8 @@
 // # Writes
 //
 //   - [Relationships] is the front callers write through, built by
-//     [NewRelationships] over a Writer, with the write [Relationships.Write]
+//     [NewRelationships] over a Writer, with the write [Relationships.Write],
+//     the removal of everything that names one object [Relationships.Clear],
 //     and the provider's bounds from [Relationships.Limits].
 //   - [Writer] is the write interface a provider implements.
 //   - [Write] is one write of updates under preconditions.
@@ -61,4 +62,5 @@
 //     and [ErrOverCap] refuse a read.
 //   - [ErrNoUpdates], [ErrDuplicateRelationship], [ErrTooManyUpdates],
 //     [ErrTooManyPreconditions], and [ErrPreconditionFailed] refuse a write.
+//   - [ErrIncompleteObject] refuses a clearing.
 package access

@@ -3,7 +3,7 @@ package access
 import "errors"
 
 // Each sentinel names one read an [Authority] or an [Inspector], or one write
-// a [Relationships], refuses before any provider call, except three:
+// or clearing a [Relationships], refuses before any provider call, except three:
 // [ErrOverCap], which [Authority.Gather] returns once its pages pass its cap,
 // [ErrInvalidToken], which a [RelationshipReader] also returns, and
 // [ErrPreconditionFailed], which a [Writer] returns. A refusal is its sentinel
@@ -50,4 +50,8 @@ var (
 	// ErrPreconditionFailed refuses a write one of whose preconditions does
 	// not hold; nothing of the write applied. No other failure matches it.
 	ErrPreconditionFailed = errors.New("access: precondition failed")
+
+	// ErrIncompleteObject refuses the clearing of an object with no type or no
+	// id, which an engine could take to mean any.
+	ErrIncompleteObject = errors.New("access: incomplete object")
 )

@@ -2,6 +2,7 @@ package spicedb_test
 
 import (
 	"errors"
+	"slices"
 	"testing"
 
 	v1 "github.com/authzed/authzed-go/proto/authzed/api/v1"
@@ -129,6 +130,60 @@ func TestWrite_RefusesWhatItCannotSend(t *testing.T) {
 			if len(s.writes) != 0 {
 				t.Errorf("SpiceDB called %d times, want 0", len(s.writes))
 			}
+		})
+	}
+}
+
+var (
+	asResource = &v1.DeleteRelationshipsRequest{RelationshipFilter: &v1.RelationshipFilter{ResourceType: "group", OptionalResourceId: "eng"}}
+	asSubject  = &v1.DeleteRelationshipsRequest{RelationshipFilter: &v1.RelationshipFilter{
+		OptionalSubjectFilter: &v1.SubjectFilter{SubjectType: "group", OptionalSubjectId: "eng"},
+	}}
+)
+
+func expectDeletes(t *testing.T, s *standIn, want ...*v1.DeleteRelationshipsRequest) {
+	t.Helper()
+	if !slices.EqualFunc(s.deletes, want, (*v1.DeleteRelationshipsRequest).EqualVT) {
+		t.Errorf("SpiceDB got the deletes %v, want %v", s.deletes, want)
+	}
+}
+
+func TestClear_DeletesAsResourceThenAsAnySubjectWithNoLimit(t *testing.T) {
+	s := &standIn{}
+	token, err := access.NewRelationships(serve(t, s)).Clear(t.Context(), access.Resource{Type: "group", ID: "eng"})
+	if err != nil || token != "deleted-2" {
+		t.Errorf("Clear: got %q, %v, want the second delete's token", token, err)
+	}
+	expectDeletes(t, s, asResource, asSubject)
+}
+
+func TestClear_StopsAtTheDeleteThatFails(t *testing.T) {
+	down := status.Error(codes.Unavailable, "down")
+	for name, c := range map[string]struct {
+		standIn *standIn
+		sent    []*v1.DeleteRelationshipsRequest
+	}{
+		"the first":  {&standIn{err: down}, []*v1.DeleteRelationshipsRequest{asResource}},
+		"the second": {&standIn{asSubjectErr: down}, []*v1.DeleteRelationshipsRequest{asResource, asSubject}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			token, err := access.NewRelationships(serve(t, c.standIn)).Clear(t.Context(), access.Resource{Type: "group", ID: "eng"})
+			if status.Code(err) != codes.Unavailable || token != "" {
+				t.Errorf("Clear: got %q, %v, want no token and Unavailable", token, err)
+			}
+			expectDeletes(t, c.standIn, c.sent...)
+		})
+	}
+}
+
+func TestClear_RefusesAnIncompleteObjectBeforeAnyCall(t *testing.T) {
+	for name, object := range map[string]access.Resource{"no type": {ID: "eng"}, "no id": {Type: "group"}} {
+		t.Run(name, func(t *testing.T) {
+			s := &standIn{}
+			if _, err := serve(t, s).Clear(t.Context(), object); !errors.Is(err, access.ErrIncompleteObject) {
+				t.Errorf("got %v, want ErrIncompleteObject", err)
+			}
+			expectDeletes(t, s)
 		})
 	}
 }

@@ -47,6 +47,36 @@ func (c *Client) Write(ctx context.Context, write access.Write) (string, error) 
 	return response.GetWrittenAt().GetToken(), nil
 }
 
+// Clear removes the object's relationships with two DeleteRelationships, first
+// those where it is the resource, then those where it is the subject of any
+// resource type and relation, and returns the second's ZedToken. Neither
+// sets a limit, so each removes all it matches in one transaction, however
+// many. After an error from the first, every relationship may remain; after
+// one from the second, at most those where the object is the subject do.
+// SpiceDB may apply a delete whose answer is lost, so fewer may remain than
+// the error suggests. Repeating Clear removes the rest.
+//
+// SpiceDB refuses a type its schema doesn't define. An object with an empty
+// type or id matches access.ErrIncompleteObject before any call, because
+// SpiceDB would match any value there.
+func (c *Client) Clear(ctx context.Context, object access.Resource) (string, error) {
+	if object.Type == "" || object.ID == "" {
+		return "", fmt.Errorf("spicedb: clear: %w: %+v", access.ErrIncompleteObject, object)
+	}
+	asResource := &v1.RelationshipFilter{ResourceType: object.Type, OptionalResourceId: object.ID}
+	if _, err := c.api.DeleteRelationships(ctx, &v1.DeleteRelationshipsRequest{RelationshipFilter: asResource}); err != nil {
+		return "", fmt.Errorf("spicedb: delete relationships of the resource: %w", err)
+	}
+	asSubject := &v1.RelationshipFilter{
+		OptionalSubjectFilter: &v1.SubjectFilter{SubjectType: object.Type, OptionalSubjectId: object.ID},
+	}
+	response, err := c.api.DeleteRelationships(ctx, &v1.DeleteRelationshipsRequest{RelationshipFilter: asSubject})
+	if err != nil {
+		return "", fmt.Errorf("spicedb: delete relationships of the subject: %w", err)
+	}
+	return response.GetDeletedAt().GetToken(), nil
+}
+
 func preconditionFailed(err error) bool {
 	for _, detail := range status.Convert(err).Details() {
 		info, ok := detail.(*errdetails.ErrorInfo)

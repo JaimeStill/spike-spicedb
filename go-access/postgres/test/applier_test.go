@@ -248,3 +248,92 @@ func TestApply_BoundsTheReadAndTheWriteTogether(t *testing.T) {
 		})
 	}
 }
+
+func unread(t *testing.T) postgres.State {
+	return func(context.Context, sqlate.Session, access.Resource, access.Subject) ([]access.Update, error) {
+		t.Error("the state was read")
+		return nil, nil
+	}
+}
+
+func TestClear_LocksTheItemAndClearsItWithoutItsState(t *testing.T) {
+	item := document("plan")
+	db, recorder := scripted(t)
+	e := newEngine(in(item, "a"), in(document("budget"), "a"))
+	got, err := postgres.New(db, access.NewRelationships(e), unread(t), postgres.Options{}).Clear(t.Context(), item)
+	if err != nil || got != clearing(1) {
+		t.Errorf("Clear: %q, %v, want %q", got, err, clearing(1))
+	}
+	expectClearings(t, e, item)
+	expectWrites(t, e, 0)
+	calls := recorder.Calls()
+	if len(calls) == 0 || calls[0].Op != sqltest.OpBegin || calls[0].TxOptions.Isolation != driver.IsolationLevel(sql.LevelReadCommitted) {
+		t.Errorf("PostgreSQL took %+v, want a begin at read committed first", calls)
+	}
+	if !slices.ContainsFunc(calls, func(c sqltest.Call) bool { return strings.Contains(c.SQL, "pg_advisory_xact_lock") }) {
+		t.Errorf("PostgreSQL took %+v, want the item's lock among them", calls)
+	}
+}
+
+func TestClear_ClearsNothingWithoutTheLock(t *testing.T) {
+	failure := errors.New("no server")
+	for name, script := range map[string]struct {
+		response sqltest.Response
+		begin    error
+	}{
+		"begin":    {begin: failure},
+		"the lock": {response: sqltest.Response{Err: failure}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			pool, recorder := sqltest.Open(t, script.response)
+			recorder.FailBegin = script.begin
+			e := newEngine()
+			_, err := postgres.New(sqlate.Wrap(pool, sqltest.Dialect{}), access.NewRelationships(e), unread(t), postgres.Options{}).
+				Clear(t.Context(), document("plan"))
+			if !errors.Is(err, failure) {
+				t.Errorf("Clear: %v, want it to wrap %v", err, failure)
+			}
+			expectClearings(t, e)
+		})
+	}
+}
+
+func TestClear_WithholdsTheTokenWhenTheLockMayHaveBeenLost(t *testing.T) {
+	failure := errors.New("connection lost")
+	db, recorder := scripted(t)
+	recorder.FailCommit = failure
+	got, err := postgres.New(db, access.NewRelationships(newEngine()), unread(t), postgres.Options{}).Clear(t.Context(), document("plan"))
+	if !errors.Is(err, failure) || got != "" {
+		t.Errorf("Clear: %q, %v, want no token and an error that wraps %v", got, err, failure)
+	}
+}
+
+func TestClear_RefusesAnIncompleteItem(t *testing.T) {
+	db, _ := scripted(t)
+	e := newEngine()
+	_, err := postgres.New(db, access.NewRelationships(e), unread(t), postgres.Options{}).Clear(t.Context(), access.Resource{Type: "document"})
+	if !errors.Is(err, access.ErrIncompleteObject) {
+		t.Errorf("Clear: %v, want ErrIncompleteObject", err)
+	}
+	expectClearings(t, e)
+}
+
+func TestClear_IsBoundedByTheTimeoutAlone(t *testing.T) {
+	db, _ := scripted(t)
+	e := newEngine()
+	ctx, giveUp := context.WithCancel(t.Context())
+	defer giveUp()
+	var deadline time.Time
+	e.before = func(clearing context.Context) error {
+		deadline, _ = clearing.Deadline()
+		giveUp()
+		return clearing.Err()
+	}
+	start := time.Now()
+	if _, err := postgres.New(db, access.NewRelationships(e), unread(t), postgres.Options{Timeout: time.Hour}).Clear(ctx, document("plan")); err != nil {
+		t.Errorf("Clear: %v, want a clearing under way to finish", err)
+	}
+	if end := time.Now(); deadline.Before(start.Add(time.Hour)) || deadline.After(end.Add(time.Hour)) {
+		t.Errorf("the clearing's deadline is %v after the start, want %v", deadline.Sub(start), time.Hour)
+	}
+}

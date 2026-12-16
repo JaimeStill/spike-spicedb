@@ -16,13 +16,19 @@ const (
 )
 
 type writer struct {
-	writes []access.Write
-	token  string
-	err    error
+	writes  []access.Write
+	cleared []access.Resource
+	token   string
+	err     error
 }
 
 func (w *writer) Write(_ context.Context, write access.Write) (string, error) {
 	w.writes = append(w.writes, write)
+	return w.token, w.err
+}
+
+func (w *writer) Clear(_ context.Context, object access.Resource) (string, error) {
+	w.cleared = append(w.cleared, object)
 	return w.token, w.err
 }
 
@@ -153,6 +159,48 @@ func TestWrite_WrapsAProviderError(t *testing.T) {
 	_, err := access.NewRelationships(&writer{err: failure}).Write(t.Context(), access.Write{Updates: touches(1)})
 	if !errors.Is(err, failure) {
 		t.Fatalf("got %v, want it to wrap %v", err, failure)
+	}
+	if err == failure {
+		t.Errorf("got the provider's error bare, want it wrapped")
+	}
+}
+
+func TestClear_PassesTheObjectAndReturnsTheToken(t *testing.T) {
+	w := &writer{token: "zed"}
+	object := access.Resource{Type: "document", ID: "plan"}
+	token, err := access.NewRelationships(w).Clear(t.Context(), object)
+	if err != nil || token != "zed" {
+		t.Errorf("Clear: got %q, %v, want %q", token, err, "zed")
+	}
+	if !slices.Equal(w.cleared, []access.Resource{object}) || len(w.writes) != 0 {
+		t.Errorf("provider cleared %+v and wrote %+v, want %+v cleared alone", w.cleared, w.writes, object)
+	}
+}
+
+func TestClear_RefusesAnIncompleteObject(t *testing.T) {
+	for name, object := range map[string]access.Resource{
+		"no type": {ID: "plan"},
+		"no id":   {Type: "document"},
+		"neither": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := &writer{}
+			_, err := access.NewRelationships(w).Clear(t.Context(), object)
+			if !errors.Is(err, access.ErrIncompleteObject) {
+				t.Errorf("got %v, want ErrIncompleteObject", err)
+			}
+			if len(w.cleared) != 0 {
+				t.Errorf("provider called %d times, want 0", len(w.cleared))
+			}
+		})
+	}
+}
+
+func TestClear_WrapsAProviderErrorAndWithholdsItsToken(t *testing.T) {
+	failure := errors.New("engine down")
+	token, err := access.NewRelationships(&writer{token: "zed", err: failure}).Clear(t.Context(), access.Resource{Type: "document", ID: "plan"})
+	if !errors.Is(err, failure) || token != "" {
+		t.Fatalf("got %q, %v, want no token and an error that wraps %v", token, err, failure)
 	}
 	if err == failure {
 		t.Errorf("got the provider's error bare, want it wrapped")
